@@ -1,0 +1,830 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Universal Browser Sync",
+    "description": "End-to-end encrypted browser sync API",
+    "license": {
+      "name": "AGPL-3.0-or-later",
+      "identifier": "AGPL-3.0-or-later"
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/v1/accounts": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Creates an account and registers the calling device.",
+        "operationId": "signup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Registration is closed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Login is taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Permanently deletes the account and all of its data.",
+        "operationId": "delete_account",
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/login": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Verifies the auth key and registers the calling device.",
+        "operationId": "login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown login or wrong passphrase",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/prelogin": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Returns the salt and KDF parameters needed to derive login keys.",
+        "description": "Unknown logins get a deterministic fake salt with default parameters, so\nthis endpoint cannot be used to check whether an account exists.",
+        "operationId": "prelogin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreloginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreloginResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/collections": {
+      "get": {
+        "tags": [
+          "records"
+        ],
+        "summary": "Lists the account's collections with their last-modified times.",
+        "operationId": "list_collections",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CollectionInfo"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      }
+    },
+    "/v1/collections/{name}": {
+      "get": {
+        "tags": [
+          "records"
+        ],
+        "summary": "Returns records changed after a cursor, oldest first, one page at a time.",
+        "operationId": "get_records",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/i64"
+            }
+          },
+          {
+            "name": "after_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/cbor": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordPage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "records"
+        ],
+        "summary": "Upserts a batch of records and tombstones. Every record in the batch gets\nthe same new `modified` timestamp, which is strictly greater than any\nearlier timestamp on the account.",
+        "description": "With `X-If-Unmodified-Since`, the upload is rejected with 412 if another\ndevice wrote to the collection after that time; the client should pull,\nmerge and retry.",
+        "operationId": "upload_records",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-If-Unmodified-Since",
+            "in": "header",
+            "description": "Reject if the collection changed after this time",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/cbor": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/RecordUpload"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/cbor": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadResult"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Collection modified since the given time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "records"
+        ],
+        "summary": "Deletes a collection and all of its records.",
+        "operationId": "delete_collection",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      }
+    },
+    "/v1/devices": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Lists the account's devices; `current` marks the caller.",
+        "operationId": "list",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Device"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      }
+    },
+    "/v1/devices/{id}": {
+      "delete": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Revokes a device: its token stops working immediately. Revoking the\ncalling device signs it out.",
+        "operationId": "revoke",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "devices"
+        ],
+        "operationId": "rename",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameDevice"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Browser": {
+        "type": "string",
+        "enum": [
+          "firefox",
+          "chrome",
+          "other"
+        ]
+      },
+      "CollectionInfo": {
+        "type": "object",
+        "required": [
+          "name",
+          "last_modified"
+        ],
+        "properties": {
+          "last_modified": {
+            "$ref": "#/components/schemas/i64"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "Device": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "browser",
+          "last_seen",
+          "current"
+        ],
+        "properties": {
+          "browser": {
+            "$ref": "#/components/schemas/Browser"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_seen": {
+            "$ref": "#/components/schemas/i64"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "ErrorBody": {
+        "type": "object",
+        "description": "Error body for every non-2xx response: a stable machine-readable `error`\ncode plus a human-readable `message`.",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "KdfParams": {
+        "type": "object",
+        "required": [
+          "m_cost",
+          "t_cost",
+          "p_cost"
+        ],
+        "properties": {
+          "m_cost": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "p_cost": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "t_cost": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "LoginRequest": {
+        "type": "object",
+        "required": [
+          "login",
+          "auth_key",
+          "device"
+        ],
+        "properties": {
+          "auth_key": {
+            "type": "string",
+            "format": "byte"
+          },
+          "device": {
+            "$ref": "#/components/schemas/NewDevice"
+          },
+          "login": {
+            "type": "string"
+          }
+        }
+      },
+      "NewDevice": {
+        "type": "object",
+        "required": [
+          "name",
+          "browser"
+        ],
+        "properties": {
+          "browser": {
+            "$ref": "#/components/schemas/Browser"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "PageCursor": {
+        "type": "object",
+        "required": [
+          "since",
+          "after_id"
+        ],
+        "properties": {
+          "after_id": {
+            "type": "string"
+          },
+          "since": {
+            "$ref": "#/components/schemas/i64"
+          }
+        }
+      },
+      "PreloginRequest": {
+        "type": "object",
+        "required": [
+          "login"
+        ],
+        "properties": {
+          "login": {
+            "type": "string"
+          }
+        }
+      },
+      "PreloginResponse": {
+        "type": "object",
+        "required": [
+          "salt",
+          "kdf"
+        ],
+        "properties": {
+          "kdf": {
+            "$ref": "#/components/schemas/KdfParams"
+          },
+          "salt": {
+            "type": "string",
+            "format": "byte"
+          }
+        }
+      },
+      "Record": {
+        "type": "object",
+        "description": "A stored record as returned by the server. `payload` is an encrypted\nenvelope, empty for tombstones.",
+        "required": [
+          "id",
+          "modified",
+          "schema",
+          "deleted",
+          "payload"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "modified": {
+            "$ref": "#/components/schemas/i64"
+          },
+          "payload": {
+            "type": "string",
+            "format": "binary"
+          },
+          "schema": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "RecordPage": {
+        "type": "object",
+        "description": "Records are paged in `(modified, id)` order using a keyset cursor. A record\nupdated while a client is paging moves to the end and is still returned,\nwhereas offset paging would shift every later row and skip one.",
+        "required": [
+          "records",
+          "last_modified"
+        ],
+        "properties": {
+          "last_modified": {
+            "$ref": "#/components/schemas/i64",
+            "description": "The collection's last-modified time. Use this, not the newest record seen,\nas the `X-If-Unmodified-Since` baseline: expired records are hidden, so\nthe two can differ."
+          },
+          "next": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PageCursor",
+                "description": "Pass back as the `since`/`after_id` query parameters to fetch the next page; `None` when done."
+              }
+            ]
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Record"
+            }
+          }
+        }
+      },
+      "RecordUpload": {
+        "type": "object",
+        "required": [
+          "id",
+          "schema",
+          "deleted",
+          "payload"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "string",
+            "format": "binary"
+          },
+          "schema": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "ttl_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Seconds until the server may purge the record; `None` keeps it forever.",
+            "minimum": 0
+          }
+        }
+      },
+      "RenameDevice": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "SessionResponse": {
+        "type": "object",
+        "description": "Returned by signup and login: everything a device needs to unlock and sync.",
+        "required": [
+          "account_id",
+          "device_id",
+          "device_token",
+          "wrapped_ak"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "device_token": {
+            "type": "string"
+          },
+          "wrapped_ak": {
+            "type": "string",
+            "format": "byte"
+          }
+        }
+      },
+      "SignupRequest": {
+        "type": "object",
+        "required": [
+          "login",
+          "salt",
+          "kdf",
+          "auth_key",
+          "wrapped_ak",
+          "wrapped_ak_recovery",
+          "device"
+        ],
+        "properties": {
+          "auth_key": {
+            "type": "string",
+            "format": "byte"
+          },
+          "device": {
+            "$ref": "#/components/schemas/NewDevice"
+          },
+          "invite": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kdf": {
+            "$ref": "#/components/schemas/KdfParams"
+          },
+          "login": {
+            "type": "string"
+          },
+          "salt": {
+            "type": "string",
+            "format": "byte"
+          },
+          "wrapped_ak": {
+            "type": "string",
+            "format": "byte"
+          },
+          "wrapped_ak_recovery": {
+            "type": "string",
+            "format": "byte"
+          }
+        }
+      },
+      "UploadResult": {
+        "type": "object",
+        "required": [
+          "modified"
+        ],
+        "properties": {
+          "modified": {
+            "$ref": "#/components/schemas/i64",
+            "description": "New last-modified time of the collection; also the `modified` of every uploaded record."
+          }
+        }
+      },
+      "i64": {
+        "type": "integer",
+        "format": "int64"
+      }
+    },
+    "securitySchemes": {
+      "device_token": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  }
+}

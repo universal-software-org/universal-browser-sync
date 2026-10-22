@@ -1,0 +1,118 @@
+//! `ubs`: a development client for exercising a server by hand.
+//!
+//! The session file holds the device token and the *unlocked account key* in
+//! plain text. It is a developer tool, not a way to use the service day to day.
+
+use std::path::PathBuf;
+
+use anyhow::Context;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use clap::{Parser, Subcommand};
+use serde::{Deserialize, Serialize};
+use ubs_client::{Client, Session};
+use ubs_crypto::AccountKey;
+use ubs_proto::{Browser, NewDevice};
+
+#[derive(Parser)]
+#[command(version, about = "Universal Browser Sync development client")]
+struct Cli {
+    /// Where the session (device token + unlocked account key) is stored.
+    #[arg(long, env = "UBS_SESSION_FILE", default_value = "ubs-session.json")]
+    session: PathBuf,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create an account and save the session.
+    Signup { #[arg(long)] server: String, #[arg(long)] login: String, #[arg(long, env = "UBS_PASSPHRASE")] passphrase: String },
+    /// Log in as a new device and save the session.
+    Login { #[arg(long)] server: String, #[arg(long)] login: String, #[arg(long, env = "UBS_PASSPHRASE")] passphrase: String },
+    /// List the account's devices.
+    Devices,
+    /// Revoke a device by ID.
+    Revoke { id: String },
+    /// List collections with their last-modified times.
+    Collections,
+    /// Encrypt and upload a record. The record ID is derived from `natural_id`.
+    Put { collection: String, natural_id: String, data: String },
+    /// Download and decrypt all records in a collection.
+    Get { collection: String, #[arg(long, default_value_t = 0)] since: i64 },
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedSession {
+    server: String,
+    device_id: String,
+    device_token: String,
+    account_key: String,
+}
+
+fn device() -> NewDevice {
+    NewDevice { name: format!("ubs-cli on {}", std::env::consts::OS), browser: Browser::Other }
+}
+
+fn save(path: &PathBuf, server: &str, s: &Session) -> anyhow::Result<()> {
+    let saved = SavedSession {
+        server: server.into(),
+        device_id: s.device_id.clone(),
+        device_token: s.device_token.clone(),
+        account_key: STANDARD.encode(s.account_key.as_bytes()),
+    };
+    std::fs::write(path, serde_json::to_vec_pretty(&saved)?)?;
+    eprintln!("session saved to {} (contains the unlocked account key)", path.display());
+    Ok(())
+}
+
+fn load(path: &PathBuf) -> anyhow::Result<Session> {
+    let saved: SavedSession = serde_json::from_slice(&std::fs::read(path).context("no session; run signup or login")?)?;
+    Ok(Session {
+        client: Client::new(&saved.server).with_token(&saved.device_token),
+        device_id: saved.device_id,
+        device_token: saved.device_token,
+        account_key: AccountKey::from_slice(&STANDARD.decode(saved.account_key)?)?,
+    })
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    match cli.command {
+        Command::Signup { server, login, passphrase } => {
+            let (session, recovery) = Session::signup(Client::new(&server), &login, &passphrase, device()).await?;
+            println!("Recovery key (store it somewhere safe, it is shown once):\n{recovery}");
+            save(&cli.session, &server, &session)?;
+        }
+        Command::Login { server, login, passphrase } => {
+            let session = Session::login(Client::new(&server), &login, &passphrase, device()).await?;
+            save(&cli.session, &server, &session)?;
+        }
+        Command::Devices => {
+            for d in load(&cli.session)?.client.devices().await? {
+                println!("{}{}  {:?}  {}", if d.current { "* " } else { "  " }, d.id, d.browser, d.name);
+            }
+        }
+        Command::Revoke { id } => load(&cli.session)?.client.revoke_device(&id).await?,
+        Command::Collections => {
+            for c in load(&cli.session)?.client.collections().await? {
+                println!("{}\t{}", c.name, c.last_modified);
+            }
+        }
+        Command::Put { collection, natural_id, data } => {
+            let s = load(&cli.session)?;
+            let id = s.account_key.collection_keys(&collection).record_id(&natural_id);
+            let result = s.push(&collection, &[(id.clone(), Some(data.into_bytes()))], None).await?;
+            println!("{id}\t{}", result.modified);
+        }
+        Command::Get { collection, since } => {
+            let pulled = load(&cli.session)?.pull(&collection, since, None).await?;
+            for r in pulled.records {
+                let data = if r.deleted { "<deleted>".into() } else { String::from_utf8_lossy(&r.data).into_owned() };
+                println!("{}\t{}\t{data}", r.id, r.modified);
+            }
+        }
+    }
+    Ok(())
+}

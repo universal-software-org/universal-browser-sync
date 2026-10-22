@@ -9,6 +9,10 @@ version.workspace = true
 base64.workspace = true
 serde.workspace = true
 serde_bytes.workspace = true
+utoipa = { workspace = true, optional = true }
+
+[features]
+openapi = ["dep:utoipa"]
 
 [dev-dependencies]
 serde_json.workspace = true

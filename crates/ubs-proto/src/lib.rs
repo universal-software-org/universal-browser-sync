@@ -20,6 +20,7 @@ pub type Timestamp = i64;
 // ---- accounts & auth (JSON) ----
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct KdfParams {
     pub m_cost: u32,
     pub t_cost: u32,
@@ -27,54 +28,67 @@ pub struct KdfParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PreloginRequest {
     pub login: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PreloginResponse {
     #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub salt: Vec<u8>,
     pub kdf: KdfParams,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SignupRequest {
     pub login: String,
     #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub salt: Vec<u8>,
     pub kdf: KdfParams,
     #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub auth_key: Vec<u8>,
     #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub wrapped_ak: Vec<u8>,
     #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub wrapped_ak_recovery: Vec<u8>,
     pub invite: Option<String>,
     pub device: NewDevice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct LoginRequest {
     pub login: String,
     #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub auth_key: Vec<u8>,
     pub device: NewDevice,
 }
 
 /// Returned by signup and login: everything a device needs to unlock and sync.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SessionResponse {
     pub account_id: String,
     pub device_id: String,
     pub device_token: String,
     #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub wrapped_ak: Vec<u8>,
 }
 
 // ---- devices (JSON) ----
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Browser {
     Firefox,
@@ -83,12 +97,14 @@ pub enum Browser {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct NewDevice {
     pub name: String,
     pub browser: Browser,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Device {
     pub id: String,
     pub name: String,
@@ -102,36 +118,75 @@ pub struct Device {
 /// A stored record as returned by the server. `payload` is an encrypted
 /// envelope, empty for tombstones.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Record {
     pub id: String,
     pub modified: Timestamp,
     pub schema: u16,
     pub deleted: bool,
     #[serde(with = "serde_bytes")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Binary))]
     pub payload: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct RecordUpload {
     pub id: String,
     pub schema: u16,
     pub deleted: bool,
     #[serde(with = "serde_bytes")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Binary))]
     pub payload: Vec<u8>,
     /// Seconds until the server may purge the record; `None` keeps it forever.
     pub ttl_secs: Option<u32>,
 }
 
+/// Records are paged in `(modified, id)` order using a keyset cursor. A record
+/// updated while a client is paging moves to the end and is still returned,
+/// whereas offset paging would shift every later row and skip one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct RecordPage {
     pub records: Vec<Record>,
-    /// The collection's last-modified time when the page was read.
+    /// The collection's last-modified time. Use this, not the newest record seen,
+    /// as the `X-If-Unmodified-Since` baseline: expired records are hidden, so
+    /// the two can differ.
     pub last_modified: Timestamp,
-    /// Pass back as `offset` to fetch the next page; `None` when done.
-    pub next_offset: Option<u64>,
+    /// Pass back as the `since`/`after_id` query parameters to fetch the next page; `None` when done.
+    pub next: Option<PageCursor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PageCursor {
+    pub since: Timestamp,
+    pub after_id: String,
+}
+
+/// Query parameters for `GET /v1/collections/{name}`.
+///
+/// Without `after_id`, returns records with `modified > since`. With it, returns
+/// records with `(modified, id) > (since, after_id)`, i.e. the page after a cursor.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema, utoipa::IntoParams))]
+#[cfg_attr(feature = "openapi", into_params(parameter_in = Query))]
+pub struct RecordQuery {
+    #[serde(default)]
+    pub since: Timestamp,
+    pub after_id: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CollectionInfo {
+    pub name: String,
+    pub last_modified: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct UploadResult {
     /// New last-modified time of the collection; also the `modified` of every uploaded record.
     pub modified: Timestamp,
@@ -140,23 +195,28 @@ pub struct UploadResult {
 // ---- send tab (CBOR) ----
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CommandUpload {
     #[serde(with = "serde_bytes")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Binary))]
     pub payload: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Command {
     pub id: String,
     pub sender_device: String,
     pub created: Timestamp,
     #[serde(with = "serde_bytes")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Binary))]
     pub payload: Vec<u8>,
 }
 
 // ---- push (JSON over WebSocket) ----
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PushMessage {
     Changed { collections: Vec<String> },

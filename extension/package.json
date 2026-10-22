@@ -12,13 +12,20 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "postinstall": "wxt prepare",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "api:gen": "cargo run -q -p ubs-server -- openapi > src/api/openapi.json && openapi-typescript src/api/openapi.json -o src/api/schema.d.ts",
+    "api:check": "npm run api:gen && git diff --exit-code -- src/api/openapi.json src/api/schema.d.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",
     "@types/node": "^26.6.5",
-    "typescript": "^7.0.2",
+    "openapi-typescript": "^7.13.0",
+    "typescript": "~5.9",
     "vitest": "^5.0.5",
     "wxt": "^0.21.4"
+  },
+  "dependencies": {
+    "cbor-x": "^1.6.8",
+    "openapi-fetch": "^0.17.0"
   }
 }

@@ -1,0 +1,27 @@
+[package]
+name = "ubs-cli"
+description = "Command-line client for Universal Browser Sync, also used by the server's integration tests"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[lib]
+name = "ubs_client"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ubs"
+path = "src/main.rs"
+
+[dependencies]
+ubs-crypto.workspace = true
+ubs-proto.workspace = true
+anyhow.workspace = true
+base64.workspace = true
+ciborium.workspace = true
+clap.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true

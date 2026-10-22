@@ -1,0 +1,402 @@
+//! End-to-end API tests: a real Postgres, the real server on an ephemeral port,
+//! and the real client (`ubs_client`) doing real encryption.
+//!
+//! Postgres comes from `UBS_TEST_DATABASE_URL` (an admin URL, e.g. from
+//! docker compose) or, if unset, from `postgresql_embedded`, which downloads
+//! and runs Postgres in user space. Every scenario gets a fresh database.
+//!
+//! All scenarios live in one #[tokio::test] so the embedded Postgres is
+//! stopped on drop at the end instead of leaking from a static.
+
+use std::future::Future;
+use std::sync::Arc;
+
+use postgresql_embedded::PostgreSQL;
+use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
+use ubs_client::{Client, PlainRecord, Session};
+use ubs_proto::{Browser, KdfParams, LoginRequest, NewDevice, RecordQuery, RecordUpload, SignupRequest};
+use ubs_server::config::{Limits, Registration};
+use ubs_server::{AppState, MIGRATOR, Settings};
+
+const PASS: &str = "correct horse battery staple";
+
+struct Postgres {
+    admin_url: String,
+    _embedded: Option<PostgreSQL>,
+}
+
+impl Postgres {
+    async fn start() -> Postgres {
+        if let Ok(admin_url) = std::env::var("UBS_TEST_DATABASE_URL") {
+            return Postgres { admin_url, _embedded: None };
+        }
+        let mut pg = PostgreSQL::default();
+        pg.setup().await.expect("set up embedded Postgres");
+        pg.start().await.expect("start embedded Postgres");
+        Postgres { admin_url: pg.settings().url("postgres"), _embedded: Some(pg) }
+    }
+
+    async fn fresh_db(&self) -> PgPool {
+        let name = format!("ubs_test_{}", uuid::Uuid::new_v4().simple());
+        let admin = PgPool::connect(&self.admin_url).await.expect("connect admin");
+        sqlx::query(&format!("CREATE DATABASE {name}")).execute(&admin).await.expect("create db");
+        admin.close().await;
+        let (base, _) = self.admin_url.rsplit_once('/').expect("URL has a database path");
+        let pool = PgPoolOptions::new().max_connections(10).connect(&format!("{base}/{name}")).await.expect("connect");
+        MIGRATOR.run(&pool).await.expect("migrate");
+        pool
+    }
+}
+
+struct TestServer {
+    url: String,
+    db: PgPool,
+}
+
+impl TestServer {
+    async fn start(pg: &Postgres, registration: Registration, limits: Limits) -> TestServer {
+        let db = pg.fresh_db().await;
+        let settings = Settings { server_secret: b"test-secret-test-secret-test-secret".to_vec(), registration, limits };
+        let (router, _) = ubs_server::app(AppState { db: db.clone(), settings: Arc::new(settings) });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        TestServer { url, db }
+    }
+
+    async fn new(pg: &Postgres) -> TestServer {
+        Self::start(pg, Registration::Open, Limits::default()).await
+    }
+
+    fn client(&self) -> Client {
+        Client::new(&self.url)
+    }
+
+    async fn signup(&self, login: &str) -> Session {
+        Session::signup(self.client(), login, PASS, device("first")).await.expect("signup").0
+    }
+
+    async fn login(&self, login: &str) -> Session {
+        Session::login(self.client(), login, PASS, device("second")).await.expect("login")
+    }
+}
+
+fn device(name: &str) -> NewDevice {
+    NewDevice { name: name.into(), browser: Browser::Firefox }
+}
+
+fn rec(id: &str, data: &str) -> (String, Option<Vec<u8>>) {
+    (id.to_owned(), Some(data.as_bytes().to_vec()))
+}
+
+fn ids(records: &[PlainRecord]) -> Vec<&str> {
+    records.iter().map(|r| r.id.as_str()).collect()
+}
+
+async fn scenario<F: Future<Output = ()>>(name: &str, f: F) {
+    eprintln!("--- {name}");
+    tokio::time::timeout(std::time::Duration::from_secs(60), f).await.unwrap_or_else(|_| panic!("{name}: timed out"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn api() {
+    let pg = Postgres::start().await;
+    scenario("signup, login and unlock", signup_login_and_unlock(&pg)).await;
+    scenario("prelogin hides account existence", prelogin_hides_account_existence(&pg)).await;
+    scenario("signup validation", signup_validation(&pg)).await;
+    scenario("closed registration", closed_registration(&pg)).await;
+    scenario("records are end-to-end encrypted", records_are_end_to_end_encrypted(&pg)).await;
+    scenario("optimistic concurrency", optimistic_concurrency(&pg)).await;
+    scenario("timestamps are monotonic", timestamps_are_monotonic(&pg)).await;
+    scenario("keyset paging survives concurrent updates", keyset_paging_survives_updates(&pg)).await;
+    scenario("expired records are hidden", expired_records_are_hidden(&pg)).await;
+    scenario("tombstones and collection delete", tombstones_and_collection_delete(&pg)).await;
+    scenario("upload validation", upload_validation(&pg)).await;
+    scenario("accounts are isolated", accounts_are_isolated(&pg)).await;
+    scenario("devices and revocation", devices_and_revocation(&pg)).await;
+    scenario("account deletion", account_deletion(&pg)).await;
+}
+
+async fn signup_login_and_unlock(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let first = srv.signup("Alice@Example.com").await;
+    // Logins are case-insensitive; the second device unwraps the same account key.
+    let second = srv.login("  alice@example.COM ").await;
+    assert_eq!(first.account_key.as_bytes(), second.account_key.as_bytes());
+    assert_ne!(first.device_token, second.device_token);
+
+    let wrong = Session::login(srv.client(), "alice@example.com", "wrong", device("x")).await.err().unwrap();
+    assert_eq!(wrong.code(), Some("invalid_credentials"));
+    let unknown = Session::login(srv.client(), "nobody@example.com", PASS, device("x")).await.err().unwrap();
+    assert_eq!(unknown.code(), Some("invalid_credentials"), "unknown login looks like a wrong passphrase");
+
+    let dup = Session::signup(srv.client(), "alice@example.com", PASS, device("x")).await.err().unwrap();
+    assert_eq!(dup.code(), Some("login_taken"));
+}
+
+async fn prelogin_hides_account_existence(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    srv.signup("real@example.com").await;
+    let c = srv.client();
+    let fake1 = c.prelogin("ghost@example.com").await.unwrap();
+    let fake2 = c.prelogin("GHOST@example.com").await.unwrap();
+    let other = c.prelogin("ghost2@example.com").await.unwrap();
+    let real = c.prelogin("real@example.com").await.unwrap();
+    assert_eq!(fake1.salt, fake2.salt, "fake salts are stable");
+    assert_ne!(fake1.salt, other.salt, "fake salts differ per login");
+    assert_eq!(fake1.salt.len(), real.salt.len());
+    assert_eq!(fake1.kdf, real.kdf, "fake KDF params match real defaults");
+}
+
+async fn signup_validation(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let valid = SignupRequest {
+        login: "bob@example.com".into(),
+        salt: vec![0; 16],
+        kdf: KdfParams { m_cost: 64 * 1024, t_cost: 3, p_cost: 1 },
+        auth_key: vec![1; 32],
+        wrapped_ak: vec![2; 73],
+        wrapped_ak_recovery: vec![3; 73],
+        invite: None,
+        device: device("d"),
+    };
+    let cases = [
+        ("weak_kdf", SignupRequest { kdf: KdfParams { m_cost: 1024, t_cost: 1, p_cost: 1 }, ..valid.clone() }),
+        ("bad_request", SignupRequest { salt: vec![0; 8], ..valid.clone() }),
+        ("bad_request", SignupRequest { wrapped_ak: vec![0; 10], ..valid.clone() }),
+        ("bad_request", SignupRequest { login: "ab".into(), ..valid.clone() }),
+        ("bad_request", SignupRequest { device: device(""), ..valid.clone() }),
+    ];
+    for (code, req) in cases {
+        assert_eq!(srv.client().signup(&req).await.err().unwrap().code(), Some(code));
+    }
+    srv.client().signup(&valid).await.expect("valid request succeeds");
+    // A raw login with the right auth key works without any crypto on our side.
+    let login = LoginRequest { login: valid.login.clone(), auth_key: vec![1; 32], device: device("d2") };
+    assert_eq!(srv.client().login(&login).await.unwrap().wrapped_ak, vec![2; 73]);
+}
+
+async fn closed_registration(pg: &Postgres) {
+    let srv = TestServer::start(pg, Registration::Closed, Limits::default()).await;
+    let err = Session::signup(srv.client(), "carol@example.com", PASS, device("d")).await.err().unwrap();
+    assert_eq!(err.code(), Some("registration_closed"));
+}
+
+async fn records_are_end_to_end_encrypted(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("e2e@example.com").await;
+    let b = srv.login("e2e@example.com").await;
+
+    let url = "https://secret.example.org/very/private/page";
+    let keys = a.account_key.collection_keys("history");
+    let id = keys.record_id(url);
+    a.push("history", &[(id.clone(), Some(format!(r#"{{"url":"{url}"}}"#).into_bytes()))], None).await.unwrap();
+
+    let pulled = b.pull("history", 0, None).await.unwrap();
+    assert_eq!(pulled.records.len(), 1);
+    assert_eq!(String::from_utf8(pulled.records[0].data.clone()).unwrap(), format!(r#"{{"url":"{url}"}}"#));
+
+    // What the server holds: no URL in the ID or anywhere in the payload.
+    let (stored_id, payload): (String, Vec<u8>) =
+        sqlx::query_as("SELECT id, payload FROM records").fetch_one(&srv.db).await.unwrap();
+    assert_eq!(stored_id, id);
+    assert!(!stored_id.contains("secret"));
+    assert!(!payload.windows(6).any(|w| w == b"secret"), "plaintext leaked into stored payload");
+}
+
+async fn optimistic_concurrency(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("occ@example.com").await;
+    let b = srv.login("occ@example.com").await;
+
+    // Both devices start from an empty collection.
+    let first = a.push("bookmarks", &[rec("x", "from a")], Some(0)).await.unwrap();
+    let err = b.push("bookmarks", &[rec("y", "from b")], Some(0)).await.err().unwrap();
+    assert_eq!(err.status().map(|s| s.as_u16()), Some(412));
+    assert_eq!(err.code(), Some("modified_since"));
+
+    // B pulls, learns the new baseline and retries.
+    let pulled = b.pull("bookmarks", 0, None).await.unwrap();
+    assert_eq!(pulled.last_modified, first.modified);
+    b.push("bookmarks", &[rec("y", "from b")], Some(pulled.last_modified)).await.unwrap();
+    // Writes to another collection don't conflict.
+    b.push("tabs", &[rec("t", "tabs")], Some(0)).await.unwrap();
+}
+
+async fn timestamps_are_monotonic(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("mono@example.com").await;
+    let mut last = 0;
+    for i in 0..20 {
+        let coll = if i % 2 == 0 { "tabs" } else { "history" };
+        let m = a.push(coll, &[rec("r", "x")], None).await.unwrap().modified;
+        assert!(m > last, "timestamp {m} not after {last}");
+        last = m;
+    }
+
+    // Another replica with a clock an hour fast wrote last. Cursors must still
+    // advance, or other devices would miss this write.
+    let skewed = last + 3_600_000;
+    sqlx::query("UPDATE accounts SET last_modified = $1").bind(skewed).execute(&srv.db).await.unwrap();
+    let m = a.push("tabs", &[rec("r", "y")], None).await.unwrap().modified;
+    assert!(m > skewed, "timestamp {m} went backwards behind {skewed}");
+    let changed = a.pull("tabs", skewed, None).await.unwrap();
+    assert_eq!(ids(&changed.records), ["r"]);
+}
+
+async fn keyset_paging_survives_updates(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("paging@example.com").await;
+    // 25 records in one batch share one timestamp, so only the id tiebreak orders them.
+    let batch: Vec<_> = (0..25).map(|i| rec(&format!("r{i:02}"), "v1")).collect();
+    a.push("history", &batch, None).await.unwrap();
+
+    let all = a.pull("history", 0, Some(7)).await.unwrap();
+    assert_eq!(all.records.len(), 25);
+    let mut seen: Vec<_> = ids(&all.records);
+    seen.dedup();
+    assert_eq!(seen.len(), 25);
+
+    // Page manually, and update a record that sits *before* the cursor in
+    // between pages. Offset paging would skip a record here.
+    let first = a.client.get_records("history", &RecordQuery { since: 0, after_id: None, limit: Some(10) }).await.unwrap();
+    assert_eq!(first.records.len(), 10);
+    a.push("history", &[rec("r03", "v2")], None).await.unwrap();
+    let mut rest = Vec::new();
+    let mut cursor = first.next.clone();
+    while let Some(c) = cursor {
+        let page = a
+            .client
+            .get_records("history", &RecordQuery { since: c.since, after_id: Some(c.after_id), limit: Some(10) })
+            .await
+            .unwrap();
+        rest.extend(page.records.iter().map(|r| r.id.clone()));
+        cursor = page.next;
+    }
+    let expected: Vec<String> = (10..25).map(|i| format!("r{i:02}")).chain(["r03".to_owned()]).collect();
+    assert_eq!(rest, expected, "every remaining record plus the updated one, nothing skipped");
+}
+
+async fn expired_records_are_hidden(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("ttl@example.com").await;
+    let keys = a.account_key.collection_keys("history");
+    let upload = |id: &str| RecordUpload {
+        id: id.into(),
+        schema: 1,
+        deleted: false,
+        payload: keys.encrypt(id, 1, b"x"),
+        ttl_secs: Some(3600),
+    };
+    a.client.upload_records("history", &[upload("old")], None).await.unwrap();
+    let newest = a.client.upload_records("history", &[upload("new")], None).await.unwrap();
+    sqlx::query("UPDATE records SET ttl_expires = now() - interval '1 second' WHERE id = 'new'")
+        .execute(&srv.db)
+        .await
+        .unwrap();
+
+    let pulled = a.pull("history", 0, None).await.unwrap();
+    assert_eq!(ids(&pulled.records), ["old"]);
+    // The baseline is still the collection's real timestamp, so a conditional
+    // write based on it succeeds instead of failing with 412 forever.
+    assert_eq!(pulled.last_modified, newest.modified);
+    a.push("history", &[rec("next", "x")], Some(pulled.last_modified)).await.unwrap();
+}
+
+async fn tombstones_and_collection_delete(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("tomb@example.com").await;
+    let b = srv.login("tomb@example.com").await;
+    let t1 = a.push("bookmarks", &[rec("x", "1"), rec("y", "2")], None).await.unwrap().modified;
+    a.push("bookmarks", &[("x".to_owned(), None)], None).await.unwrap();
+
+    let changes = b.pull("bookmarks", t1, None).await.unwrap();
+    assert_eq!(changes.records.len(), 1);
+    assert!(changes.records[0].deleted && changes.records[0].id == "x");
+
+    a.client.delete_collection("bookmarks").await.unwrap();
+    assert!(b.pull("bookmarks", 0, None).await.unwrap().records.is_empty());
+    assert!(b.client.collections().await.unwrap().iter().all(|c| c.name != "bookmarks"));
+}
+
+async fn upload_validation(pg: &Postgres) {
+    let limits = Limits { max_record_bytes: 1024, max_records_per_batch: 5, ..Limits::default() };
+    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let a = srv.signup("valid@example.com").await;
+
+    let code = |r: ubs_client::Result<ubs_proto::UploadResult>| r.err().unwrap().code().map(str::to_owned);
+    assert_eq!(code(a.push("history", &[rec("big", &"x".repeat(2000))], None).await).as_deref(), Some("too_large"));
+    let many: Vec<_> = (0..6).map(|i| rec(&format!("r{i}"), "x")).collect();
+    assert_eq!(code(a.push("history", &many, None).await).as_deref(), Some("too_large"));
+    assert_eq!(code(a.push("history", &[rec("d", "1"), rec("d", "2")], None).await).as_deref(), Some("bad_request"));
+    assert_eq!(code(a.push("Bad Name", &[rec("d", "1")], None).await).as_deref(), Some("bad_request"));
+    assert_eq!(code(a.push("history", &[rec("bad id!", "1")], None).await).as_deref(), Some("bad_request"));
+    assert_eq!(code(a.push("history", &[], None).await).as_deref(), Some("bad_request"));
+
+    // JSON where CBOR is required.
+    let resp = reqwest::Client::new()
+        .post(format!("{}/v1/collections/history", srv.url))
+        .bearer_auth(&a.device_token)
+        .json(&serde_json::json!([]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 415);
+}
+
+async fn accounts_are_isolated(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let alice = srv.signup("iso-a@example.com").await;
+    let bob = srv.signup("iso-b@example.com").await;
+    alice.push("tabs", &[rec("same-id", "alice")], None).await.unwrap();
+    bob.push("tabs", &[rec("same-id", "bob")], None).await.unwrap();
+
+    let a = alice.pull("tabs", 0, None).await.unwrap();
+    assert_eq!(a.records.len(), 1);
+    assert_eq!(a.records[0].data, b"alice");
+    // Bob can't revoke Alice's devices.
+    let alice_device = alice.client.devices().await.unwrap().remove(0);
+    assert_eq!(bob.client.revoke_device(&alice_device.id).await.err().unwrap().code(), Some("not_found"));
+}
+
+async fn devices_and_revocation(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("dev@example.com").await;
+    let b = srv.login("dev@example.com").await;
+
+    let devices = a.client.devices().await.unwrap();
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices.iter().filter(|d| d.current).count(), 1);
+    assert!(devices.iter().find(|d| d.current).unwrap().id == a.device_id);
+
+    a.client.rename_device(&b.device_id, "Laptop").await.unwrap();
+    assert!(a.client.devices().await.unwrap().iter().any(|d| d.name == "Laptop"));
+
+    a.client.revoke_device(&b.device_id).await.unwrap();
+    let err = b.client.collections().await.err().unwrap();
+    assert_eq!(err.code(), Some("unauthorized"));
+    assert_eq!(a.client.devices().await.unwrap().len(), 1);
+
+    let no_token = Client::new(&srv.url).collections().await.err().unwrap();
+    assert_eq!(no_token.code(), Some("unauthorized"));
+}
+
+async fn account_deletion(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("gone@example.com").await;
+    let b = srv.login("gone@example.com").await;
+    a.push("history", &[rec("r", "x")], None).await.unwrap();
+
+    a.client.delete_account().await.unwrap();
+    assert_eq!(b.client.collections().await.err().unwrap().code(), Some("unauthorized"));
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM accounts), (SELECT count(*) FROM devices), (SELECT count(*) FROM records)",
+    )
+    .fetch_one(&srv.db)
+    .await
+    .unwrap();
+    assert_eq!(counts, (0, 0, 0));
+    // The login is free again.
+    srv.signup("gone@example.com").await;
+}
