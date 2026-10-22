@@ -34,9 +34,16 @@ services:
       UBS_DATABASE_URL: postgres://ubs:${POSTGRES_PASSWORD}@postgres/ubs
       UBS_SERVER_SECRET: ${UBS_SERVER_SECRET:?set UBS_SERVER_SECRET in deploy/.env}
       UBS_REGISTRATION: ${UBS_REGISTRATION:-open}
+      UBS_QUOTA_MIB: ${UBS_QUOTA_MIB:-100}
       UBS_BIND: 0.0.0.0:8080
+      # The port below is published on localhost only, so clients always come
+      # through a reverse proxy (Caddy here, or your own). Trust its
+      # X-Forwarded-For, or every user shares the proxy's rate-limit budget.
+      UBS_TRUST_PROXY: "true"
+      UBS_METRICS_BIND: 0.0.0.0:9100
     ports:
       - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9100:9100"   # Prometheus metrics; keep private
 
   caddy:
     image: caddy:2

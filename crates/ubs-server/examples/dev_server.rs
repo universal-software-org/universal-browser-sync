@@ -41,7 +41,9 @@ async fn main() -> anyhow::Result<()> {
     let settings = Settings {
         server_secret: b"dev-only-secret-dev-only-secret-dev".to_vec(),
         registration: Registration::Open,
-        limits: Limits::default(),
+        // Tests sign up many accounts quickly from one address.
+        limits: Limits { auth_requests_per_minute: 100_000, requests_per_minute: 1_000_000, ..Limits::default() },
+        trust_proxy: false,
     };
     let (router, _) = ubs_server::app(AppState::new(db, settings));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
@@ -51,7 +53,9 @@ async fn main() -> anyhow::Result<()> {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
         tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
     };
-    axum::serve(listener, router).with_graceful_shutdown(shutdown).await?;
+    axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
+        .with_graceful_shutdown(shutdown)
+        .await?;
     pg.stop().await?;
     Ok(())
 }

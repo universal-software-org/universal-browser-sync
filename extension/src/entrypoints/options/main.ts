@@ -38,6 +38,8 @@ async function renderSignedIn(status: SignedInStatus): Promise<void> {
       await renderCollectionToggles(),
       unlocked ? renderAddDevice() : null,
       unlocked ? renderChangePassphrase() : null,
+      unlocked ? await renderUsage() : null,
+      unlocked ? renderDeleteAccount(status.login) : null,
       h('button', {
         textContent: 'Sign out of this device',
         onclick: () => {
@@ -147,6 +149,40 @@ function renderChangePassphrase(): HTMLElement {
   return h('details', {}, h('summary', { textContent: 'Change passphrase' }), form);
 }
 
+async function renderUsage(): Promise<HTMLElement | null> {
+  try {
+    const { usedBytes, quotaBytes } = await send('getUsage', {});
+    const mib = (b: number) => (b / 1024 / 1024).toFixed(1);
+    return h('div', { className: 'muted', textContent: `Storage: ${mib(usedBytes)} of ${mib(quotaBytes)} MiB used` });
+  } catch {
+    return null; // offline: not worth an error here
+  }
+}
+
+function renderDeleteAccount(login: string): HTMLElement {
+  const confirmLogin = h('input', { type: 'text', autocomplete: 'off', placeholder: login });
+  const error = h('div', { className: 'error' });
+  const form = h(
+    'form',
+    {},
+    h('p', {
+      textContent:
+        'Deletes your account and everything synced from the server, and signs out every device. Data on your devices stays. This cannot be undone.',
+    }),
+    h('label', {}, 'Type your login to confirm', confirmLogin),
+    h('button', { type: 'submit', className: 'danger', textContent: 'Delete account' }),
+    error,
+  );
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    void busy(form, error, async () => {
+      await send('deleteAccount', { confirmLogin: confirmLogin.value });
+      await refresh();
+    });
+  };
+  return h('details', {}, h('summary', { textContent: 'Delete account' }), form);
+}
+
 // ---------------------------------------------------------------- signed out
 
 /** Asks for access to the server's origin; needs the click that submitted the form. */
@@ -197,6 +233,8 @@ function renderSignIn(): void {
   const confirmField = h('input', { type: 'password', autocomplete: 'new-password' });
   const deviceName = deviceNameField();
   const confirmLabel = h('label', {}, 'Confirm passphrase', confirmField);
+  const invite = h('input', { type: 'text', autocomplete: 'off' });
+  const inviteLabel = h('label', {}, 'Invite code (if required)', invite);
   const submit = h('button', { className: 'primary', type: 'submit' });
   const toggle = h('button', { type: 'button' });
   const hint = h('p', { className: 'muted' });
@@ -206,6 +244,7 @@ function renderSignIn(): void {
     mode = m;
     const signup = m === 'signup';
     confirmLabel.hidden = !signup;
+    inviteLabel.hidden = !signup;
     confirmField.required = signup;
     passphrase.autocomplete = signup ? 'new-password' : 'current-password';
     submit.textContent = signup ? 'Create account' : 'Sign in';
@@ -223,6 +262,7 @@ function renderSignIn(): void {
     h('label', {}, 'Login (email or username)', login),
     h('label', {}, 'Passphrase', passphrase),
     confirmLabel,
+    inviteLabel,
     h('label', {}, 'Name for this device', deviceName),
     hint,
     h('div', { className: 'row' }, submit, toggle),
@@ -240,6 +280,7 @@ function renderSignIn(): void {
         login: login.value,
         passphrase: passphrase.value,
         deviceName: deviceName.value.trim(),
+        invite: invite.value,
       };
       if (mode === 'signup') {
         const { recoveryKey } = await send('signup', creds);

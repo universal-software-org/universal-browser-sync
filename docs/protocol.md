@@ -1,0 +1,96 @@
+# Protocol
+
+All endpoints live under `/v1`. The full machine-readable description is
+`extension/src/api/openapi.json`, generated from the server code with
+`ubs-server openapi`. Control endpoints use JSON (binary fields as base64).
+Record and command bodies use CBOR (`application/cbor`), so ciphertext travels
+as raw bytes. Errors are JSON `{ "error": code, "message": text }`.
+
+Authenticated endpoints take `Authorization: Bearer <device token>`.
+
+## Accounts and devices
+
+| | |
+|---|---|
+| `POST /auth/prelogin` | Salt and KDF parameters for a login (fake but stable for unknown logins) |
+| `POST /accounts` | Sign up; registers the calling device |
+| `POST /auth/login` | Log in; registers the calling device |
+| `POST /auth/recover/start`, `/finish` | Recovery-key sign-in, setting a new passphrase |
+| `GET /accounts/me` | Current salt, KDF parameters and wrapped key (to follow passphrase changes) |
+| `POST /accounts/passphrase` | Change passphrase (needs the current one) |
+| `GET /accounts/usage` | Storage used and quota |
+| `DELETE /accounts` | Delete the account and everything in it |
+| `GET /devices`, `PATCH`/`DELETE /devices/{id}` | List, rename, revoke |
+
+## Records
+
+A collection is a set of encrypted records with server-assigned timestamps
+(ms). Every write to an account gets a timestamp strictly greater than any
+before it, even if the server clock goes backwards.
+
+- `GET /collections`: each collection's `last_modified`.
+- `GET /collections/{name}?since=&after_id=&limit=`: records changed after a
+  cursor, oldest first. The response has `records`, the collection's
+  `last_modified`, and `next` (a cursor, or null when done). Paging is by
+  `(modified, id)`, so a record updated mid-paging moves to the end and is
+  still seen; offset paging would skip one.
+- `POST /collections/{name}` with `X-If-Unmodified-Since: <ms>`: upsert a
+  batch (records or tombstones). 412 if another device wrote since then.
+- `DELETE /collections/{name}`.
+
+### Client sync loop
+
+1. Pull from the saved cursor; decrypt; hand records to the collection.
+2. Collect local changes.
+3. Upload with `X-If-Unmodified-Since` = the `last_modified` from the pull.
+4. On 412, start again at 1. On success, move the cursor to the returned
+   timestamp: the precondition proved nothing else was written in between,
+   so the device need not download its own upload.
+
+Use the page's `last_modified`, not the newest record seen, as the
+precondition: expired records are hidden, so the two can differ.
+
+## Collections
+
+| Name | Record ID | Payload (JSON, then encrypted) |
+|---|---|---|
+| `tabs` | device ID | `{deviceId, deviceName, browser, updated, windows: [[{url, title, favIconUrl?, pinned}]]}`; expires after 21 days |
+| `history` | HMAC of URL | `{url, title, visits: [ms, newest first, ≤20]}` or `{url, deleted: true}`; expires 90 days after the newest visit |
+| `bookmarks` | GUID or root name | `{type: "folder", parentId, title, children}`, `{type: "bookmark", parentId, title, url}` or `{type: "separator", parentId}`; roots have `parentId: "places"` |
+
+Receivers validate every payload and ignore what they cannot use. Only
+`http(s)` URLs are ever opened from tabs, history or commands.
+
+## Send tab
+
+- `POST /devices/{id}/commands` (CBOR `{payload}`), `GET /commands` (CBOR),
+  `DELETE /commands/{id}` to acknowledge.
+- Payload: `{kind: "openTab", id, url, title, senderDeviceId, senderName, sent}`.
+- Commands expire after 14 days; at most 200 may wait per device.
+
+## Push
+
+`GET /v1/ws` upgrades to a WebSocket. The first client message must be
+`{"type":"auth","token":"…"}` (browsers cannot set headers on WebSockets, and
+a token in the URL would end up in logs). The server answers `{"type":"ready"}`
+and then sends:
+
+- `{"type":"changed","collections":[…]}`: another device wrote; an empty list
+  means "sync everything".
+- `{"type":"command"}`: fetch `/commands`.
+- `{"type":"device_revoked"}`, then closes with code 4403.
+
+Clients send `{"type":"ping"}` (answered with `pong`) every 20 s. Close
+codes: 4401 unauthorized, 4403 revoked, 4429 too many connections.
+
+## Pairing
+
+See [crypto.md](crypto.md#device-pairing) for the cryptography.
+
+1. New device: `POST /pairing {public_key, device}` → `{channel_id, secret, expires}`.
+2. Existing device: `POST /pairing/{id}/join {public_key}` → `{new_public_key, new_device}`.
+3. Existing device: `POST /pairing/{id}/complete {sealed}`; the server registers the new device.
+4. New device: `GET /pairing/{id}` with `X-Pairing-Secret` until it receives
+   `sealed`, `session` and `keys`; the channel is then deleted.
+
+Channels last five minutes.

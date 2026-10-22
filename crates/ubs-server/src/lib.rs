@@ -3,17 +3,23 @@
 //! The server is a blind store: it authenticates devices and keeps encrypted
 //! records in order, but cannot read them. All merging happens on clients.
 
+pub mod admin;
 pub mod auth;
 pub mod cbor;
 pub mod config;
 pub mod error;
+pub mod limits;
+pub mod maintenance;
+pub mod metrics;
 pub mod push;
 pub mod routes;
 
 use std::sync::Arc;
 
-use axum::Router;
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::StatusCode;
+use axum::routing::get;
+use axum::{Router, middleware};
 use sqlx::PgPool;
 use tower_http::trace::TraceLayer;
 use utoipa::OpenApi;
@@ -26,13 +32,16 @@ pub struct AppState {
     pub db: PgPool,
     pub settings: Arc<Settings>,
     pub hub: Arc<push::Hub>,
+    pub limits: Arc<limits::RateLimits>,
+    pub metrics: Arc<metrics::Metrics>,
 }
 
 impl AppState {
     /// Also starts this replica's push listener.
     pub fn new(db: PgPool, settings: Settings) -> Self {
         let hub = push::Hub::start(db.clone());
-        AppState { db, settings: Arc::new(settings), hub }
+        let limits = limits::RateLimits::new(settings.limits.auth_requests_per_minute, settings.limits.requests_per_minute);
+        AppState { db, settings: Arc::new(settings), hub, limits, metrics: Default::default() }
     }
 }
 
@@ -62,10 +71,26 @@ pub fn app(state: AppState) -> (Router, utoipa::openapi::OpenApi) {
         .nest("/v1", routes::v1())
         .split_for_parts();
     let router = router
+        .route("/healthz", get(healthz))
+        .layer(middleware::from_fn_with_state(state.clone(), limits::rate_limit))
+        .layer(middleware::from_fn_with_state(state.clone(), metrics::track))
         .layer(DefaultBodyLimit::max(state.settings.limits.max_request_bytes))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
     (router, openapi)
+}
+
+/// Router for the metrics listener (`UBS_METRICS_BIND`).
+pub fn metrics_app(state: AppState) -> Router {
+    Router::new().route("/metrics", get(metrics::render)).with_state(state)
+}
+
+/// Liveness and database reachability, for load balancers and orchestrators.
+async fn healthz(State(state): State<AppState>) -> (StatusCode, &'static str) {
+    match sqlx::query("SELECT 1").execute(&state.db).await {
+        Ok(_) => (StatusCode::OK, "ok"),
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "database unavailable"),
+    }
 }
 
 pub fn openapi() -> utoipa::openapi::OpenApi {

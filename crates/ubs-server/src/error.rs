@@ -21,6 +21,12 @@ pub enum ApiError {
     InvalidCredentials,
     #[error("registration is closed on this server")]
     RegistrationClosed,
+    #[error("a valid invite code is required to sign up on this server")]
+    InvalidInvite,
+    #[error("storage quota exceeded")]
+    QuotaExceeded,
+    #[error("too many requests; slow down")]
+    RateLimited,
     #[error("not found")]
     NotFound,
     #[error("{1}")]
@@ -46,6 +52,9 @@ impl ApiError {
             ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
             ApiError::InvalidCredentials => (StatusCode::UNAUTHORIZED, "invalid_credentials"),
             ApiError::RegistrationClosed => (StatusCode::FORBIDDEN, "registration_closed"),
+            ApiError::InvalidInvite => (StatusCode::FORBIDDEN, "invalid_invite"),
+            ApiError::QuotaExceeded => (StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"),
+            ApiError::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             ApiError::Conflict(code, _) => (StatusCode::CONFLICT, code),
             ApiError::PreconditionFailed => (StatusCode::PRECONDITION_FAILED, "modified_since"),

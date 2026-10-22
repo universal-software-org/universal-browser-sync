@@ -114,6 +114,10 @@ impl Client {
         self.json(self.request(Method::POST, "/auth/login").json(req)).await
     }
 
+    pub async fn usage(&self) -> Result<AccountUsage> {
+        self.json(self.request(Method::GET, "/accounts/usage")).await
+    }
+
     pub async fn me(&self) -> Result<AccountKeys> {
         self.json(self.request(Method::GET, "/accounts/me")).await
     }

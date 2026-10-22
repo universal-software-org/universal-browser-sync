@@ -61,6 +61,22 @@ describe('AccountManager', () => {
     await expect(new SyncClient(serverUrl(), token).devices()).rejects.toMatchObject({ status: 401 });
   });
 
+  it('deletes the account only after the login is typed to confirm', async () => {
+    const login = uniqueLogin();
+    const account = new AccountManager('firefox');
+    await account.signup(creds(login));
+    const token = (await accountItem.getValue())!.deviceToken;
+    const usage = await new SyncClient(serverUrl(), token).usage();
+    expect(usage.quota_bytes).toBeGreaterThan(0);
+
+    await expect(account.deleteAccount('someone-else@example.com')).rejects.toThrow('Type your login to confirm');
+    await account.deleteAccount(login.toUpperCase());
+    expect((await account.status()).state).toBe('signedOut');
+    await expect(new SyncClient(serverUrl(), token).devices()).rejects.toMatchObject({ status: 401 });
+    // The login is free again.
+    await new AccountManager('firefox').signup(creds(login));
+  });
+
   it('refuses plain http for anything but localhost', async () => {
     const account = new AccountManager('firefox');
     await expect(account.signup({ ...creds(uniqueLogin()), serverUrl: 'http://sync.example.com' })).rejects.toThrow(

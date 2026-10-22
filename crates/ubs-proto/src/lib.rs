@@ -102,6 +102,13 @@ pub struct AccountKeys {
     pub wrapped_ak: Vec<u8>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct AccountUsage {
+    pub used_bytes: i64,
+    pub quota_bytes: i64,
+}
+
 /// New passphrase material: replaces the salt, KDF parameters, auth key and
 /// the passphrase-wrapped account key. The recovery wrap is unchanged.
 #[derive(Debug, Clone, Serialize, Deserialize)]

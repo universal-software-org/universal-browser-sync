@@ -15,6 +15,7 @@ base64.workspace = true
 ciborium.workspace = true
 clap.workspace = true
 data-encoding.workspace = true
+governor.workspace = true
 hmac.workspace = true
 rand_core.workspace = true
 serde.workspace = true

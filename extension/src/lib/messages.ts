@@ -21,6 +21,8 @@ export interface Credentials {
   login: string;
   passphrase: string;
   deviceName: string;
+  /** Required by servers that only accept invited sign-ups. */
+  invite?: string;
 }
 
 interface Protocol {
@@ -37,6 +39,9 @@ interface Protocol {
   sendTab: { req: { deviceId: string; url: string; title: string }; res: object };
   getSettings: { req: object; res: CollectionSettings };
   recover: { req: Credentials & { recoveryKey: string }; res: object };
+  getUsage: { req: object; res: { usedBytes: number; quotaBytes: number } };
+  /** Permanently deletes the account and all its data from the server. */
+  deleteAccount: { req: { confirmLogin: string }; res: object };
   changePassphrase: { req: { current: string; next: string }; res: object };
   /** New device: open a pairing and get the code to show. */
   pairStart: { req: { serverUrl: string; deviceName: string }; res: { code: string } };

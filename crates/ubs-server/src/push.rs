@@ -37,6 +37,7 @@ const RECHECK_EVERY_PINGS: u32 = 10;
 /// Close codes in the private range (4000-4999).
 const CLOSE_UNAUTHORIZED: u16 = 4401;
 const CLOSE_REVOKED: u16 = 4403;
+const CLOSE_TOO_MANY: u16 = 4429;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Event {
@@ -77,6 +78,11 @@ impl Hub {
         let hub = Arc::new(Hub::default());
         tokio::spawn(listen(db, Arc::downgrade(&hub)));
         hub
+    }
+
+    /// Open connections for `account` on this replica.
+    pub fn connections(&self, account: Uuid) -> usize {
+        self.accounts.lock().expect("hub lock").get(&account).map_or(0, |tx| tx.receiver_count())
     }
 
     pub fn subscribe(self: &Arc<Self>, account: Uuid) -> Subscription {
@@ -188,12 +194,32 @@ async fn device_exists(db: &PgPool, device: Uuid) -> bool {
         .unwrap_or(true) // a DB hiccup is not a revocation
 }
 
+/// Keeps the open-connections metric right however the session ends.
+struct ConnectionGauge(Arc<crate::metrics::Metrics>);
+
+impl ConnectionGauge {
+    fn new(state: &AppState) -> Self {
+        state.metrics.push_connections.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ConnectionGauge(state.metrics.clone())
+    }
+}
+
+impl Drop for ConnectionGauge {
+    fn drop(&mut self) {
+        self.0.push_connections.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 async fn session(state: AppState, mut socket: WebSocket) {
     let Some(auth) = authenticate(&state, &mut socket).await else {
         return close(socket, CLOSE_UNAUTHORIZED, "unauthorized").await;
     };
+    if state.hub.connections(auth.account_id) >= state.settings.limits.max_push_connections_per_account {
+        return close(socket, CLOSE_TOO_MANY, "too many connections").await;
+    }
     // Subscribe before acknowledging, so no event between "ready" and now is lost.
     let mut sub = state.hub.subscribe(auth.account_id);
+    let _gauge = ConnectionGauge::new(&state);
     if socket.send(json(&PushMessage::Ready)).await.is_err() {
         return;
     }

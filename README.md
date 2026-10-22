@@ -1,0 +1,84 @@
+# Universal Browser Sync
+
+End-to-end encrypted sync of **open tabs, history and bookmarks** between
+Firefox and Chrome, plus **send tab to device**. A browser extension does all
+encryption and merging; a Rust server stores only ciphertext.
+
+- One account works across Firefox and Chrome.
+- The server never sees your passphrase, URLs, titles or bookmarks.
+- Self-host it with Docker, or run it as a multi-user hosted service.
+
+## Repository
+
+| Path | What |
+|---|---|
+| `crates/ubs-crypto` | Key derivation, record encryption, device pairing (pure Rust) |
+| `crates/ubs-wasm` | The same crypto compiled to WebAssembly for the extension |
+| `crates/ubs-proto` | Wire types shared by server and clients |
+| `crates/ubs-server` | The sync server (axum + Postgres) |
+| `crates/ubs-cli` | Rust client library and the `ubs` command-line client |
+| `extension/` | The browser extension (WXT, TypeScript, Manifest V3) |
+| `deploy/` | Dockerfile and docker-compose for self-hosting |
+| `docs/` | [Self-hosting](docs/self-hosting.md), [protocol](docs/protocol.md), [cryptography](docs/crypto.md) |
+
+## Using it
+
+1. Run a server (see [self-hosting](docs/self-hosting.md)), or use a hosted one.
+2. Install the extension, open its settings, and create an account. Save the
+   **recovery key** it shows: it is the only way back in if you forget the
+   passphrase.
+3. On your other browsers, either sign in with the passphrase or choose
+   **Pair with a device** and approve the code from a browser that is already
+   signed in.
+
+What syncs, per device (each can be switched off in settings):
+
+- **Open tabs**: each device publishes its tabs; the popup lists the tabs of
+  your other devices. Private windows are never included.
+- **History**: the last 90 days. Deleting specific pages propagates; "clear
+  all history" stays local on purpose.
+- **Bookmarks**: full two-way sync. Firefox's Bookmarks Menu appears in Chrome
+  as a "Bookmarks Menu" folder under Other bookmarks.
+- **Send tab**: from the popup or the right-click menu.
+
+### Known limitations
+
+- **Chrome cannot backdate history visits.** A page visited on another device
+  appears in Chrome's history (and address-bar suggestions) at the time it
+  synced. The real visit times are kept and reach Firefox correctly.
+- **Bookmark separators** exist only in Firefox. Chrome keeps their place so
+  it never deletes them, but does not show them.
+- Bookmarks with `file:`, `place:` or `about:` URLs are not synced.
+- Tombstones of deleted bookmarks are kept for a year. A device offline for
+  longer may bring a deleted bookmark back.
+- Firefox's handling of long-lived WebSockets in MV3 background scripts has
+  not been verified; if the push channel is suspended, the five-minute
+  background sync still catches up.
+
+## Development
+
+Requirements: Rust (with the `wasm32-unknown-unknown` target), `wasm-pack`,
+Node.js 24. No Docker needed: tests and the dev server use an embedded
+Postgres that downloads on first use.
+
+```sh
+# Rust: unit tests, server API scenarios against real Postgres, lints
+cargo test --workspace --release
+cargo clippy --workspace --all-targets
+
+# Crypto parity between native Rust and WebAssembly
+(cd crates/ubs-wasm && wasm-pack test --node --release)
+
+cd extension
+npm ci
+npm run dev:server        # local server on http://localhost:8080 (data in target/dev-pg)
+npm run dev               # Chrome with the extension loaded; `npm run dev:firefox` for Firefox
+npm test                  # extension tests against a throwaway server
+npx playwright install --with-deps chromium
+npm run test:e2e          # real Chromium against the server and the Rust CLI
+npm run api:check         # fails if the TypeScript API types are stale
+npm run build             # .output/chrome-mv3 and .output/firefox-mv3
+```
+
+The `ubs` CLI (`cargo run -p ubs-cli -- --help`) is a second client used by the
+end-to-end tests; it is handy for poking at a server too.

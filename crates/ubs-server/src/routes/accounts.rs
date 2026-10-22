@@ -91,8 +91,12 @@ pub async fn signup(
     State(state): State<AppState>,
     Json(req): Json<SignupRequest>,
 ) -> ApiResult<(StatusCode, Json<SessionResponse>)> {
-    if state.settings.registration == Registration::Closed {
-        return Err(ApiError::RegistrationClosed);
+    match state.settings.registration {
+        Registration::Closed => return Err(ApiError::RegistrationClosed),
+        // Checked (and claimed) below; rejecting early keeps sign-up without an
+        // invite from revealing which logins exist.
+        Registration::Invite if req.invite.as_deref().is_none_or(str::is_empty) => return Err(ApiError::InvalidInvite),
+        _ => {}
     }
     let login = normalize_login(&req.login)?;
     validate_kdf(&req.kdf)?;
@@ -130,8 +134,23 @@ pub async fn signup(
     if inserted.rows_affected() == 0 {
         return Err(ApiError::Conflict("login_taken", "an account with this login already exists".into()));
     }
+    if state.settings.registration == Registration::Invite {
+        let code = req.invite.as_deref().ok_or(ApiError::InvalidInvite)?;
+        let claimed = sqlx::query(
+            "UPDATE invites SET used_by = $2, used_at = now()
+             WHERE code_hash = $1 AND used_by IS NULL AND expires_at > now()",
+        )
+        .bind(crate::admin::invite_hash(code))
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await?;
+        if claimed.rows_affected() == 0 {
+            return Err(ApiError::InvalidInvite);
+        }
+    }
     let session = create_device(&mut tx, account_id, &req.device, req.wrapped_ak).await?;
     tx.commit().await?;
+    crate::metrics::Metrics::inc(&state.metrics.signups, 1);
     Ok((StatusCode::CREATED, Json(session)))
 }
 
@@ -180,6 +199,21 @@ pub async fn delete_account(State(state): State<AppState>, auth: DeviceAuth) -> 
     responses((status = 200, body = AccountKeys)))]
 pub async fn me(State(state): State<AppState>, auth: DeviceAuth) -> ApiResult<Json<AccountKeys>> {
     account_keys(&state.db, auth.account_id).await.map(Json)
+}
+
+/// Storage used by the account and its quota.
+#[utoipa::path(get, path = "/accounts/usage", tag = "auth", security(("device_token" = [])),
+    responses((status = 200, body = ubs_proto::AccountUsage)))]
+pub async fn usage(State(state): State<AppState>, auth: DeviceAuth) -> ApiResult<Json<ubs_proto::AccountUsage>> {
+    let (used_bytes, quota): (i64, Option<i64>) =
+        sqlx::query_as("SELECT used_bytes, quota_bytes FROM accounts WHERE id = $1")
+            .bind(auth.account_id)
+            .fetch_one(&state.db)
+            .await?;
+    Ok(Json(ubs_proto::AccountUsage {
+        used_bytes,
+        quota_bytes: quota.unwrap_or(state.settings.limits.default_quota_bytes),
+    }))
 }
 
 pub(crate) async fn account_keys(db: &sqlx::PgPool, account_id: Uuid) -> ApiResult<AccountKeys> {

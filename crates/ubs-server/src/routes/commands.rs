@@ -71,6 +71,7 @@ pub async fn send(
     )
     .await?;
     tx.commit().await?;
+    crate::metrics::Metrics::inc(&state.metrics.commands_sent, 1);
     Ok((StatusCode::CREATED, Json(CommandCreated { id: id.to_string() })))
 }
 

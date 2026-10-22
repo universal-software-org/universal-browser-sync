@@ -4,6 +4,8 @@ use clap::ValueEnum;
 pub enum Registration {
     /// Anyone can sign up.
     Open,
+    /// Sign-up needs a single-use invite code (`ubs-server admin create-invite`).
+    Invite,
     /// No new accounts; existing ones keep working.
     Closed,
 }
@@ -18,6 +20,13 @@ pub struct Limits {
     pub max_command_bytes: usize,
     pub max_pending_commands: i64,
     pub command_ttl_secs: u32,
+    /// Storage per account unless overridden per account.
+    pub default_quota_bytes: i64,
+    pub max_push_connections_per_account: usize,
+    /// Requests per minute per client IP to sign-up, login, recovery and pairing creation.
+    pub auth_requests_per_minute: u32,
+    /// Requests per minute per client IP to everything else.
+    pub requests_per_minute: u32,
 }
 
 impl Default for Limits {
@@ -31,6 +40,10 @@ impl Default for Limits {
             max_command_bytes: 16 * 1024,
             max_pending_commands: 200,
             command_ttl_secs: 14 * 24 * 3600,
+            default_quota_bytes: 100 * 1024 * 1024,
+            max_push_connections_per_account: 20,
+            auth_requests_per_minute: 30,
+            requests_per_minute: 1200,
         }
     }
 }
@@ -42,4 +55,6 @@ pub struct Settings {
     pub server_secret: Vec<u8>,
     pub registration: Registration,
     pub limits: Limits,
+    /// Take the client IP from `X-Forwarded-For` (only behind a trusted reverse proxy).
+    pub trust_proxy: bool,
 }

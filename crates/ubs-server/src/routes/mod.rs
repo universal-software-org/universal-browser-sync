@@ -18,6 +18,7 @@ pub fn v1() -> OpenApiRouter<AppState> {
         .routes(routes!(accounts::signup, accounts::delete_account))
         .routes(routes!(accounts::login))
         .routes(routes!(accounts::me))
+        .routes(routes!(accounts::usage))
         .routes(routes!(accounts::change_passphrase))
         .routes(routes!(accounts::recover_start))
         .routes(routes!(accounts::recover_finish))

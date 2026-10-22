@@ -143,6 +143,32 @@
         ]
       }
     },
+    "/v1/accounts/usage": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Storage used by the account and its quota.",
+        "operationId": "usage",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountUsage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      }
+    },
     "/v1/auth/login": {
       "post": {
         "tags": [
@@ -957,6 +983,23 @@
           "wrapped_ak": {
             "type": "string",
             "format": "byte"
+          }
+        }
+      },
+      "AccountUsage": {
+        "type": "object",
+        "required": [
+          "used_bytes",
+          "quota_bytes"
+        ],
+        "properties": {
+          "quota_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "used_bytes": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },

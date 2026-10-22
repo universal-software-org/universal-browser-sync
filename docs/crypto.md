@@ -1,0 +1,83 @@
+# Cryptography
+
+All cryptography lives in `crates/ubs-crypto` and runs on the client, natively
+or as WebAssembly. The server only ever holds what is described as "stored"
+below.
+
+## Keys
+
+```text
+passphrase ──Argon2id(salt, m=64 MiB, t=3, p=1)──► master
+master ──HKDF-SHA256("ubs/v1/auth")──► auth_key      sent to the server, which stores Argon2id(auth_key)
+master ──HKDF-SHA256("ubs/v1/kek")───► kek           never leaves the client
+account key (AK): 32 random bytes, created at sign-up
+stored: wrapped_ak = seal(kek, AK)
+
+recovery key: 32 random bytes, shown once as 13 groups of 4 base32 characters
+recovery key ──HKDF("ubs/v1/recovery-kek")──► recovery kek
+recovery key ──HKDF("ubs/v1/recovery-auth")─► recovery auth key   server stores Argon2id of it
+stored: wrapped_ak_recovery = seal(recovery kek, AK)
+
+AK ──HKDF("ubs/v1/coll/" ‖ name)──► 64 bytes = collection encryption key ‖ collection MAC key
+```
+
+- **KDF downgrade protection.** The server hands the salt and Argon2
+  parameters back at login. Clients refuse parameters below m=19 MiB, t=2,
+  p=1 (or absurdly high ones), so a malicious server cannot make passphrases
+  cheap to crack.
+- **Login enumeration.** For unknown logins the server returns a salt derived
+  as HMAC(server secret, login) with default parameters, and verifies login
+  attempts against a dummy hash, so responses and timing match real accounts.
+- **Changing the passphrase** re-wraps AK; no data is re-encrypted. Recovery
+  does the same after unwrapping AK with the recovery key.
+
+## Records
+
+Every ciphertext is an envelope `0x01 ‖ nonce (24) ‖ XChaCha20-Poly1305(ct ‖ tag)`
+with a random nonce. Associated data binds it to its place:
+
+```text
+AAD = "ubs/v1/rec" ‖ 0x00 ‖ len‖collection ‖ len‖record_id ‖ len‖schema_version
+```
+
+(lengths are 4-byte big-endian), so the server cannot move a record to another
+ID, collection or schema version without decryption failing.
+
+Record IDs:
+
+- **History**: `base64url(HMAC-SHA256(collection MAC key, URL))[..22]`, so
+  devices agree on IDs without the server learning URLs.
+- **Bookmarks**: random 12-character GUIDs, except the roots `toolbar`,
+  `other`, `mobile` and `menu`.
+- **Tabs**: the device ID (which the server knows anyway).
+
+**Send-tab commands** are sealed under the `commands` collection key with the
+*target* device ID as the record ID, so the server cannot redirect a command
+to another device. Each carries a random ID; receivers ignore IDs they have
+already handled, and commands older than 15 days or dated more than a day ahead.
+
+## Device pairing
+
+1. The new device makes an ephemeral X25519 key pair, opens a channel and
+   shows the code `CHANNELID.SECRET` (an 80-bit channel ID and a 128-bit
+   secret, both base32).
+2. The existing device enters the code, makes its own key pair and joins.
+3. Both compute
+   `HKDF(salt="ubs/v1/pair", ikm=X25519(a,B) ‖ secret, info=label ‖ new_pub ‖ existing_pub)`
+   for two directional keys and a six-digit short code. Contributory
+   (non-low-order) shared secrets are required.
+4. The user checks that both screens show the same short code, then the
+   existing device seals AK with its directional key.
+
+The server relays the public keys but never sees the secret, so if it
+substitutes its own keys it derives different keys: the sealed AK fails to
+open and the short codes differ. The new device collects its result with a
+separate polling secret, so knowing the channel ID is not enough to take the
+device token.
+
+## What the server knows
+
+Login names; device names, browsers and last-seen times; how many records of
+each collection exist, their sizes, and when they changed; tab record IDs
+(= device IDs); command timing. It does not know passphrases, the account
+key, or any URL, title, bookmark or tab content.

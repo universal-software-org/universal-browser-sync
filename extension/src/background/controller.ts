@@ -89,6 +89,16 @@ export class Controller {
         await this.onUnlocked();
         return {};
       },
+      getUsage: async () => {
+        const { client } = await this.account.requireUnlocked();
+        const usage = await client.usage();
+        return { usedBytes: usage.used_bytes, quotaBytes: usage.quota_bytes };
+      },
+      deleteAccount: async ({ confirmLogin }) => {
+        await this.account.deleteAccount(confirmLogin);
+        await this.afterSignOut();
+        return {};
+      },
       changePassphrase: async ({ current, next }) => {
         await this.account.changePassphrase(current, next);
         return {};

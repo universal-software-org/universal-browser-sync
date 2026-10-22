@@ -97,6 +97,14 @@ export class SyncClient {
     return this.unwrap(this.json.POST('/v1/auth/login', { body }));
   }
 
+  usage(): Promise<Schemas['AccountUsage']> {
+    return this.unwrap(this.json.GET('/v1/accounts/usage'));
+  }
+
+  async deleteAccount(): Promise<void> {
+    await this.unwrap(this.json.DELETE('/v1/accounts'));
+  }
+
   me(): Promise<AccountKeys> {
     return this.unwrap(this.json.GET('/v1/accounts/me'));
   }

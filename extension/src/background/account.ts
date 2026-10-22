@@ -100,13 +100,16 @@ export class AccountManager {
         wrapped_ak: toBase64(wrappedAk),
         wrapped_ak_recovery: toBase64(recovery.wrapAccountKey(accountKey)),
         recovery_auth_key: toBase64(recovery.authKey()),
-        invite: null,
+        invite: c.invite?.trim() || null,
         device: { name: c.deviceName, browser: this.browserName },
       });
       await this.store({ serverUrl, login: c.login, deviceName: c.deviceName, kdf, salt, session }, accountKey);
       return recovery.toDisplay();
     } catch (err) {
       accountKey.free();
+      if (err instanceof ApiError && err.code === 'invalid_invite') {
+        throw new Error('This server needs a valid invite code to sign up');
+      }
       throw err;
     } finally {
       keys.free();
@@ -238,6 +241,14 @@ export class AccountManager {
         .revokeDevice(account.deviceId)
         .catch((err: unknown) => console.warn('[ubs] could not revoke device on logout', err));
     }
+    await this.forget();
+  }
+
+  /** Deletes the account on the server, then everything local. */
+  async deleteAccount(confirmLogin: string): Promise<void> {
+    const { account, client } = await this.requireUnlocked();
+    if (confirmLogin.trim().toLowerCase() !== account.login) throw new Error('Type your login to confirm');
+    await client.deleteAccount();
     await this.forget();
   }
 

@@ -3,10 +3,11 @@ use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
 use ubs_server::config::{Limits, Registration};
-use ubs_server::{AppState, MIGRATOR, Settings};
+use ubs_server::{AppState, MIGRATOR, Settings, admin, maintenance};
 
 #[derive(Parser)]
 #[command(version, about = "Universal Browser Sync server")]
@@ -21,6 +22,32 @@ enum Command {
     Serve(ServeArgs),
     /// Print the OpenAPI document as JSON.
     Openapi,
+    /// Operator commands against the database.
+    Admin {
+        #[arg(long, env = "UBS_DATABASE_URL")]
+        database_url: String,
+        #[command(subcommand)]
+        command: AdminCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum AdminCommand {
+    /// Create single-use invite codes (for UBS_REGISTRATION=invite).
+    CreateInvite {
+        #[arg(long, default_value_t = 1)]
+        count: u32,
+        #[arg(long, default_value_t = 30)]
+        days: u32,
+    },
+    /// Set an account's storage quota in MiB, or `default`.
+    SetQuota { login: String, mib: String },
+    /// List accounts with device counts and storage use.
+    ListAccounts,
+    /// Delete an account and all of its data.
+    DeleteAccount { login: String },
+    /// Run the cleanup of expired data once.
+    Purge,
 }
 
 #[derive(clap::Args)]
@@ -35,6 +62,19 @@ struct ServeArgs {
     server_secret: String,
     #[arg(long, env = "UBS_REGISTRATION", value_enum, default_value = "open")]
     registration: Registration,
+    /// Default storage quota per account, in MiB.
+    #[arg(long, env = "UBS_QUOTA_MIB", default_value_t = 100)]
+    quota_mib: i64,
+    /// Trust X-Forwarded-For for client IPs. Only behind a reverse proxy that sets it.
+    #[arg(long, env = "UBS_TRUST_PROXY")]
+    trust_proxy: bool,
+    #[arg(long, env = "UBS_AUTH_RATE_PER_MIN", default_value_t = 30)]
+    auth_rate_per_min: u32,
+    #[arg(long, env = "UBS_RATE_PER_MIN", default_value_t = 1200)]
+    rate_per_min: u32,
+    /// Serve Prometheus metrics on this address (keep it private), e.g. 127.0.0.1:9100.
+    #[arg(long, env = "UBS_METRICS_BIND")]
+    metrics_bind: Option<SocketAddr>,
     #[arg(long, env = "UBS_DB_MAX_CONNECTIONS", default_value_t = 20)]
     db_max_connections: u32,
     /// Log as JSON lines (for log aggregators).
@@ -50,7 +90,44 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Serve(args) => serve(args).await,
+        Command::Admin { database_url, command } => run_admin(&connect(&database_url, 2).await?, command).await,
     }
+}
+
+async fn connect(url: &str, max_connections: u32) -> anyhow::Result<PgPool> {
+    let db = PgPoolOptions::new()
+        .max_connections(max_connections)
+        .acquire_timeout(Duration::from_secs(10))
+        .connect(url)
+        .await
+        .context("connecting to Postgres")?;
+    MIGRATOR.run(&db).await.context("running migrations")?;
+    Ok(db)
+}
+
+async fn run_admin(db: &PgPool, command: AdminCommand) -> anyhow::Result<()> {
+    match command {
+        AdminCommand::CreateInvite { count, days } => {
+            for code in admin::create_invites(db, count, days).await? {
+                println!("{code}");
+            }
+        }
+        AdminCommand::SetQuota { login, mib } => {
+            let bytes = if mib == "default" { None } else { Some(mib.parse::<i64>()? * 1024 * 1024) };
+            admin::set_quota(db, &login, bytes).await?;
+        }
+        AdminCommand::ListAccounts => {
+            println!("{:<40} {:>7} {:>12} {:>12}  created", "login", "devices", "used MiB", "quota MiB");
+            for a in admin::list_accounts(db).await? {
+                let mib = |b: i64| format!("{:.1}", b as f64 / 1048576.0);
+                let quota = a.quota_bytes.map_or_else(|| "default".into(), mib);
+                println!("{:<40} {:>7} {:>12} {:>12}  {}", a.login, a.devices, mib(a.used_bytes), quota, a.created);
+            }
+        }
+        AdminCommand::DeleteAccount { login } => admin::delete_account(db, &login).await?,
+        AdminCommand::Purge => println!("{:?}", maintenance::purge(db).await?),
+    }
+    Ok(())
 }
 
 async fn serve(args: ServeArgs) -> anyhow::Result<()> {
@@ -62,23 +139,35 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     }
     anyhow::ensure!(args.server_secret.len() >= 32, "UBS_SERVER_SECRET must be at least 32 characters");
 
-    let db = PgPoolOptions::new()
-        .max_connections(args.db_max_connections)
-        .acquire_timeout(Duration::from_secs(10))
-        .connect(&args.database_url)
-        .await
-        .context("connecting to Postgres")?;
-    MIGRATOR.run(&db).await.context("running migrations")?;
-
+    let db = connect(&args.database_url, args.db_max_connections).await?;
     let settings = Settings {
         server_secret: args.server_secret.into_bytes(),
         registration: args.registration,
-        limits: Limits::default(),
+        limits: Limits {
+            default_quota_bytes: args.quota_mib * 1024 * 1024,
+            auth_requests_per_minute: args.auth_rate_per_min,
+            requests_per_minute: args.rate_per_min,
+            ..Limits::default()
+        },
+        trust_proxy: args.trust_proxy,
     };
-    let (router, _) = ubs_server::app(AppState::new(db, settings));
+    let state = AppState::new(db, settings);
+    maintenance::spawn(state.clone(), Duration::from_secs(3600));
+
+    if let Some(addr) = args.metrics_bind {
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        tracing::info!(%addr, "metrics listening");
+        let app = ubs_server::metrics_app(state.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+    }
+
+    let (router, _) = ubs_server::app(state);
     let listener = tokio::net::TcpListener::bind(args.bind).await?;
-    tracing::info!(addr = %args.bind, "listening");
-    axum::serve(listener, router).with_graceful_shutdown(shutdown_signal()).await?;
+    tracing::info!(addr = %args.bind, registration = ?args.registration, "listening");
+    // Connection info gives the rate limiter the peer address.
+    axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
     Ok(())
 }
 

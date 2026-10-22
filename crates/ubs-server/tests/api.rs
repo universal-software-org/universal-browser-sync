@@ -65,20 +65,23 @@ impl TestServer {
 
     /// A second server process sharing this one's database, as in a multi-replica deployment.
     async fn replica(&self) -> TestServer {
-        Self::serve(self.db.clone(), Registration::Open, Limits::default()).await
+        Self::serve(self.db.clone(), Registration::Open, test_limits()).await
     }
 
     async fn serve(db: PgPool, registration: Registration, limits: Limits) -> TestServer {
-        let settings = Settings { server_secret: b"test-secret-test-secret-test-secret".to_vec(), registration, limits };
+        let settings =
+            Settings { server_secret: b"test-secret-test-secret-test-secret".to_vec(), registration, limits, trust_proxy: false };
         let (router, _) = ubs_server::app(AppState::new(db.clone(), settings));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        tokio::spawn(async move {
+            axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap()
+        });
         TestServer { url, db }
     }
 
     async fn new(pg: &Postgres) -> TestServer {
-        Self::start(pg, Registration::Open, Limits::default()).await
+        Self::start(pg, Registration::Open, test_limits()).await
     }
 
     fn client(&self) -> Client {
@@ -92,6 +95,11 @@ impl TestServer {
     async fn login(&self, login: &str) -> Session {
         Session::login(self.client(), login, PASS, device("second")).await.expect("login")
     }
+}
+
+/// Defaults, minus rate limits: tests make many requests from one address.
+fn test_limits() -> Limits {
+    Limits { auth_requests_per_minute: 100_000, requests_per_minute: 1_000_000, ..Limits::default() }
 }
 
 fn device(name: &str) -> NewDevice {
@@ -138,6 +146,158 @@ async fn api() {
     scenario("passphrase change", change_passphrase(&pg)).await;
     scenario("device pairing", pairing(&pg)).await;
     scenario("pairing channel access control", pairing_access(&pg)).await;
+    scenario("storage quota", quota(&pg)).await;
+    scenario("invite-only registration", invites(&pg)).await;
+    scenario("rate limiting", rate_limits(&pg)).await;
+    scenario("push connection cap", push_connection_cap(&pg)).await;
+    scenario("purge of expired data", purge(&pg)).await;
+    scenario("health, metrics and admin", health_metrics_admin(&pg)).await;
+}
+
+async fn used_bytes(db: &PgPool, login: &str) -> i64 {
+    sqlx::query_scalar("SELECT used_bytes FROM accounts WHERE login = $1").bind(login).fetch_one(db).await.unwrap()
+}
+
+async fn quota(pg: &Postgres) {
+    let limits = Limits { default_quota_bytes: 2_000, ..test_limits() };
+    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let a = srv.signup("quota@example.com").await;
+    let raw = |id: &str, n: usize| RecordUpload { id: id.into(), schema: 1, deleted: false, payload: vec![7; n], ttl_secs: None };
+
+    a.client.upload_records("history", &[raw("a", 800), raw("b", 800)], None).await.unwrap();
+    assert_eq!(used_bytes(&srv.db, "quota@example.com").await, 1_600);
+    let over = a.client.upload_records("history", &[raw("c", 500)], None).await;
+    assert_eq!(over.err().unwrap().code(), Some("quota_exceeded"));
+    // Replacing a record counts only the difference; shrinking always works.
+    a.client.upload_records("history", &[raw("a", 1_100)], None).await.unwrap();
+    assert_eq!(used_bytes(&srv.db, "quota@example.com").await, 1_900);
+    a.client.upload_records("history", &[RecordUpload { deleted: true, payload: vec![], ..raw("b", 0) }], None).await.unwrap();
+    assert_eq!(used_bytes(&srv.db, "quota@example.com").await, 1_100);
+    let usage = a.client.usage().await.unwrap();
+    assert_eq!((usage.used_bytes, usage.quota_bytes), (1_100, 2_000));
+    // Deleting a collection frees its bytes; a per-account override wins.
+    a.client.delete_collection("history").await.unwrap();
+    assert_eq!(used_bytes(&srv.db, "quota@example.com").await, 0);
+    ubs_server::admin::set_quota(&srv.db, "quota@example.com", Some(10_000)).await.unwrap();
+    a.client.upload_records("tabs", &[raw("big", 5_000)], None).await.unwrap();
+}
+
+async fn invites(pg: &Postgres) {
+    let srv = TestServer::start(pg, Registration::Invite, test_limits()).await;
+    let signup = |invite: Option<String>| {
+        let client = srv.client();
+        async move {
+            let req = ubs_proto::SignupRequest {
+                login: format!("inv-{}@example.com", uuid::Uuid::new_v4().simple()),
+                salt: vec![0; 16],
+                kdf: KdfParams { m_cost: 64 * 1024, t_cost: 3, p_cost: 1 },
+                auth_key: vec![1; 32],
+                wrapped_ak: vec![2; 73],
+                wrapped_ak_recovery: vec![3; 73],
+                recovery_auth_key: vec![4; 32],
+                invite,
+                device: device("d"),
+            };
+            client.signup(&req).await.map(drop).map_err(|e| e.code().map(str::to_owned))
+        }
+    };
+    assert_eq!(signup(None).await, Err(Some("invalid_invite".into())));
+    assert_eq!(signup(Some("made-up".into())).await, Err(Some("invalid_invite".into())));
+    let codes = ubs_server::admin::create_invites(&srv.db, 2, 7).await.unwrap();
+    signup(Some(codes[0].clone())).await.unwrap();
+    assert_eq!(signup(Some(codes[0].clone())).await, Err(Some("invalid_invite".into())), "single use");
+    sqlx::query("UPDATE invites SET expires_at = now() - interval '1 second' WHERE used_by IS NULL")
+        .execute(&srv.db)
+        .await
+        .unwrap();
+    assert_eq!(signup(Some(codes[1].clone())).await, Err(Some("invalid_invite".into())), "expired");
+}
+
+async fn rate_limits(pg: &Postgres) {
+    let limits = Limits { auth_requests_per_minute: 3, requests_per_minute: 1_000, ..test_limits() };
+    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    for _ in 0..3 {
+        srv.client().prelogin("someone@example.com").await.unwrap();
+    }
+    let limited = srv.client().prelogin("someone@example.com").await.err().unwrap();
+    assert_eq!((limited.status().map(|s| s.as_u16()), limited.code()), (Some(429), Some("rate_limited")));
+    // Everything else has its own, separate budget.
+    let pre = reqwest::get(format!("{}/healthz", srv.url)).await.unwrap();
+    assert_eq!(pre.status().as_u16(), 200);
+    // Without UBS_TRUST_PROXY a spoofed X-Forwarded-For does not buy a fresh budget.
+    let spoofed = reqwest::Client::new()
+        .post(format!("{}/v1/auth/prelogin", srv.url))
+        .header("x-forwarded-for", "203.0.113.9")
+        .json(&serde_json::json!({ "login": "someone@example.com" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(spoofed.status().as_u16(), 429);
+}
+
+async fn push_connection_cap(pg: &Postgres) {
+    let limits = Limits { max_push_connections_per_account: 2, ..test_limits() };
+    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let a = srv.signup("ws-cap@example.com").await;
+    let _one = push_channel(&a).await;
+    let _two = push_channel(&a).await;
+    let mut third = ws_raw(&a).await;
+    send_json(&mut third, &ClientMessage::Auth { token: a.device_token.clone() }).await;
+    assert_eq!(next_push(&mut third).await, None, "third connection is refused");
+    drop(_one);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let _again = push_channel(&a).await; // a slot freed up
+}
+
+async fn purge(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("purge@example.com").await;
+    let b = srv.login("purge@example.com").await;
+    let raw = |id: &str| RecordUpload { id: id.into(), schema: 1, deleted: false, payload: vec![1; 100], ttl_secs: Some(60) };
+    a.client.upload_records("history", &[raw("old"), raw("fresh")], None).await.unwrap();
+    a.push("bookmarks", &[("gone".to_owned(), None)], None).await.unwrap();
+    a.client.send_command(&b.device_id, b"x".to_vec()).await.unwrap();
+    NewDevicePairing::start(srv.client(), device("p")).await.unwrap();
+    sqlx::query("UPDATE records SET ttl_expires = now() - interval '1 second' WHERE id = 'old'").execute(&srv.db).await.unwrap();
+    sqlx::query("UPDATE records SET modified = modified - 400::bigint * 86400000 WHERE id = 'gone'").execute(&srv.db).await.unwrap();
+    sqlx::query("UPDATE commands SET expires_at = now() - interval '1 second'").execute(&srv.db).await.unwrap();
+    sqlx::query("UPDATE pairing_channels SET expires_at = now() - interval '1 second'").execute(&srv.db).await.unwrap();
+
+    let report = ubs_server::maintenance::purge(&srv.db).await.unwrap();
+    assert_eq!(
+        report,
+        ubs_server::maintenance::PurgeReport { records: 2, commands: 1, pairing_channels: 1 },
+        "the expired record and the year-old tombstone"
+    );
+    assert_eq!(used_bytes(&srv.db, "purge@example.com").await, 100, "only 'fresh' remains counted");
+    assert_eq!(ubs_server::maintenance::purge(&srv.db).await.unwrap(), Default::default());
+}
+
+async fn health_metrics_admin(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    assert_eq!(reqwest::get(format!("{}/healthz", srv.url)).await.unwrap().text().await.unwrap(), "ok");
+    let a = srv.signup("admin@example.com").await;
+    a.push("tabs", &[rec("t", "x")], None).await.unwrap();
+
+    let state = AppState::new(srv.db.clone(), Settings {
+        server_secret: vec![0; 32],
+        registration: Registration::Open,
+        limits: test_limits(),
+        trust_proxy: false,
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/metrics", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, ubs_server::metrics_app(state)).await.unwrap() });
+    let metrics = reqwest::get(url).await.unwrap().text().await.unwrap();
+    assert!(metrics.contains("ubs_accounts 1"), "{metrics}");
+    assert!(metrics.contains("# TYPE ubs_http_responses_total counter"));
+    assert!(!metrics.contains("admin@example.com"), "no user data in metrics");
+
+    let accounts = ubs_server::admin::list_accounts(&srv.db).await.unwrap();
+    assert_eq!((accounts[0].login.as_str(), accounts[0].devices), ("admin@example.com", 1));
+    ubs_server::admin::delete_account(&srv.db, "ADMIN@example.com").await.unwrap();
+    assert!(ubs_server::admin::list_accounts(&srv.db).await.unwrap().is_empty());
+    assert!(ubs_server::admin::delete_account(&srv.db, "admin@example.com").await.is_err());
 }
 
 async fn recovery(pg: &Postgres) {
@@ -301,7 +461,7 @@ async fn commands(pg: &Postgres) {
 }
 
 async fn command_validation(pg: &Postgres) {
-    let limits = Limits { max_command_bytes: 100, max_pending_commands: 3, ..Limits::default() };
+    let limits = Limits { max_command_bytes: 100, max_pending_commands: 3, ..test_limits() };
     let srv = TestServer::start(pg, Registration::Open, limits).await;
     let a = srv.signup("cmdv@example.com").await;
     let b = srv.login("cmdv@example.com").await;
@@ -448,7 +608,7 @@ async fn signup_validation(pg: &Postgres) {
 }
 
 async fn closed_registration(pg: &Postgres) {
-    let srv = TestServer::start(pg, Registration::Closed, Limits::default()).await;
+    let srv = TestServer::start(pg, Registration::Closed, test_limits()).await;
     let err = Session::signup(srv.client(), "carol@example.com", PASS, device("d")).await.err().unwrap();
     assert_eq!(err.code(), Some("registration_closed"));
 }
@@ -591,7 +751,7 @@ async fn tombstones_and_collection_delete(pg: &Postgres) {
 }
 
 async fn upload_validation(pg: &Postgres) {
-    let limits = Limits { max_record_bytes: 1024, max_records_per_batch: 5, ..Limits::default() };
+    let limits = Limits { max_record_bytes: 1024, max_records_per_batch: 5, ..test_limits() };
     let srv = TestServer::start(pg, Registration::Open, limits).await;
     let a = srv.signup("valid@example.com").await;
 
