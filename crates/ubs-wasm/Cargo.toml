@@ -1,0 +1,22 @@
+[package]
+name = "ubs-wasm"
+description = "WebAssembly bindings to ubs-crypto for the browser extension"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ubs-crypto.workspace = true
+getrandom = { workspace = true, features = ["js"] }
+wasm-bindgen = "0.2"
+
+[dev-dependencies]
+wasm-bindgen-test = "0.3"
+
+# The extension always passes the .wasm URL explicitly; dropping the default
+# `new URL(..., import.meta.url)` stops Vite from inlining the binary.
+[package.metadata.wasm-pack.profile.release.wasm-bindgen]
+omit-default-module-path = true

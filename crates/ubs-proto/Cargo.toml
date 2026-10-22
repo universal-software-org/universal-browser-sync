@@ -1,0 +1,14 @@
+[package]
+name = "ubs-proto"
+description = "Wire types shared by the Universal Browser Sync server and clients"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

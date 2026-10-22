@@ -1,0 +1,188 @@
+use ubs_crypto::pairing::{PairingCode, PairingKeypair, Role};
+use ubs_crypto::{AccountKey, Error, KdfParams, RecoveryKey, derive_login_keys};
+
+const SALT: [u8; 16] = *b"0123456789abcdef";
+
+fn fast_params() -> KdfParams {
+    KdfParams::MIN
+}
+
+#[test]
+fn login_keys_are_deterministic_and_separated() {
+    let a = derive_login_keys(b"correct horse", &SALT, &fast_params()).unwrap();
+    let b = derive_login_keys(b"correct horse", &SALT, &fast_params()).unwrap();
+    let c = derive_login_keys(b"wrong horse", &SALT, &fast_params()).unwrap();
+    assert_eq!(*a.auth_key, *b.auth_key);
+    assert_ne!(*a.auth_key, *c.auth_key);
+
+    // The KEK from one derivation must unwrap what the other wrapped.
+    let ak = AccountKey::generate();
+    let wrapped = a.kek.wrap(&ak);
+    assert_eq!(b.kek.unwrap(&wrapped).unwrap().as_bytes(), ak.as_bytes());
+    assert_eq!(c.kek.unwrap(&wrapped).unwrap_err(), Error::Decrypt);
+}
+
+#[test]
+fn weak_or_absurd_kdf_params_are_rejected() {
+    let weak = [
+        KdfParams { m_cost: 1024, ..KdfParams::MIN },
+        KdfParams { t_cost: 1, ..KdfParams::MIN },
+        KdfParams { p_cost: 0, ..KdfParams::MIN },
+        KdfParams { m_cost: 4 * 1024 * 1024, ..KdfParams::MIN },
+    ];
+    for params in weak {
+        assert_eq!(derive_login_keys(b"pw", &SALT, &params).err(), Some(Error::WeakKdfParams), "{params:?}");
+    }
+    assert!(KdfParams::default().validate().is_ok());
+}
+
+#[test]
+fn rejects_wrong_salt_length() {
+    assert_eq!(derive_login_keys(b"pw", &SALT[..8], &fast_params()).err(), Some(Error::InvalidSalt));
+}
+
+#[test]
+fn recovery_key_roundtrip_and_wrap() {
+    let rk = RecoveryKey::generate();
+    let display = rk.to_display();
+    assert_eq!(display.len(), 52 + 12, "52 base32 chars plus 12 dashes");
+
+    let messy = display.to_lowercase().replace('-', " ");
+    let parsed = RecoveryKey::parse(&messy).unwrap();
+
+    let ak = AccountKey::generate();
+    let wrapped = rk.kek().wrap(&ak);
+    assert_eq!(parsed.kek().unwrap(&wrapped).unwrap().as_bytes(), ak.as_bytes());
+    assert!(RecoveryKey::parse("not-a-key").is_err());
+}
+
+#[test]
+fn record_roundtrip() {
+    let ak = AccountKey::generate();
+    let keys = ak.collection_keys("history");
+    let id = keys.record_id("https://example.com/");
+    let ct = keys.encrypt(&id, 1, b"{\"title\":\"Example\"}");
+    assert_eq!(keys.decrypt(&id, 1, &ct).unwrap(), b"{\"title\":\"Example\"}");
+    // Random nonces: encrypting twice gives different ciphertexts.
+    assert_ne!(ct, keys.encrypt(&id, 1, b"{\"title\":\"Example\"}"));
+}
+
+#[test]
+fn record_ciphertext_is_bound_to_its_slot() {
+    let ak = AccountKey::generate();
+    let history = ak.collection_keys("history");
+    let ct = history.encrypt("rec-a", 1, b"secret");
+
+    assert_eq!(history.decrypt("rec-b", 1, &ct).unwrap_err(), Error::Decrypt, "moved to other record");
+    assert_eq!(history.decrypt("rec-a", 2, &ct).unwrap_err(), Error::Decrypt, "schema version changed");
+    let tabs = ak.collection_keys("tabs");
+    assert_eq!(tabs.decrypt("rec-a", 1, &ct).unwrap_err(), Error::Decrypt, "moved to other collection");
+    let other = AccountKey::generate().collection_keys("history");
+    assert_eq!(other.decrypt("rec-a", 1, &ct).unwrap_err(), Error::Decrypt, "other account");
+}
+
+#[test]
+fn tampered_envelopes_are_rejected() {
+    let keys = AccountKey::generate().collection_keys("bookmarks");
+    let ct = keys.encrypt("id", 1, b"payload");
+
+    for i in [1, 10, 25, ct.len() - 1] {
+        let mut bad = ct.clone();
+        bad[i] ^= 0x01;
+        assert_eq!(keys.decrypt("id", 1, &bad).unwrap_err(), Error::Decrypt, "flipped byte {i}");
+    }
+    let mut bad_version = ct.clone();
+    bad_version[0] = 9;
+    assert_eq!(keys.decrypt("id", 1, &bad_version).unwrap_err(), Error::UnsupportedVersion(9));
+    assert_eq!(keys.decrypt("id", 1, &ct[..20]).unwrap_err(), Error::MalformedEnvelope);
+    assert_eq!(keys.decrypt("id", 1, &[]).unwrap_err(), Error::MalformedEnvelope);
+}
+
+#[test]
+fn record_ids_are_stable_per_account_and_collection() {
+    let ak = AccountKey::from_bytes([7; 32]);
+    let h = ak.collection_keys("history");
+    assert_eq!(h.record_id("https://a.example/"), h.record_id("https://a.example/"));
+    assert_ne!(h.record_id("https://a.example/"), h.record_id("https://b.example/"));
+    assert_ne!(h.record_id("https://a.example/"), ak.collection_keys("tabs").record_id("https://a.example/"));
+    assert_eq!(h.record_id("x").len(), 22);
+}
+
+#[test]
+fn pairing_transfers_account_key() {
+    let code = PairingCode::new("chan123").unwrap();
+    let scanned = PairingCode::parse(&code.to_string()).unwrap();
+    assert!(scanned == code);
+
+    let new_dev = PairingKeypair::generate();
+    let existing = PairingKeypair::generate();
+    let (new_pub, existing_pub) = (new_dev.public_bytes(), existing.public_bytes());
+
+    let new_chan = new_dev.finish(Role::NewDevice, &code, &existing_pub).unwrap();
+    let existing_chan = existing.finish(Role::ExistingDevice, &scanned, &new_pub).unwrap();
+    assert_eq!(new_chan.sas(), existing_chan.sas());
+    assert_eq!(new_chan.sas().len(), 6);
+
+    let ak = AccountKey::generate();
+    let sealed = existing_chan.seal(ak.as_bytes());
+    assert_eq!(new_chan.open(&sealed).unwrap(), ak.as_bytes());
+    // Directional keys: the sender cannot open its own message (no reflection).
+    assert_eq!(existing_chan.open(&sealed).unwrap_err(), Error::Decrypt);
+}
+
+#[test]
+fn pairing_resists_server_key_substitution() {
+    let code = PairingCode::new("chan").unwrap();
+    let new_dev = PairingKeypair::generate();
+    let existing = PairingKeypair::generate();
+    let new_pub = new_dev.public_bytes();
+
+    // The server replaces the existing device's key with its own. It knows the
+    // channel ID but not the code secret, so it guesses a fresh code.
+    let mitm = PairingKeypair::generate();
+    let mitm_pub = mitm.public_bytes();
+    let mitm_guess = PairingCode::parse(&format!("chan.{}", "A".repeat(26))).unwrap();
+    let mitm_chan = mitm.finish(Role::ExistingDevice, &mitm_guess, &new_pub).unwrap();
+
+    let new_chan = new_dev.finish(Role::NewDevice, &code, &mitm_pub).unwrap();
+    let existing_chan = existing.finish(Role::ExistingDevice, &code, &new_pub).unwrap();
+
+    let forged = mitm_chan.seal(&[0u8; 32]);
+    assert_eq!(new_chan.open(&forged).unwrap_err(), Error::Decrypt);
+    assert_ne!(new_chan.sas(), existing_chan.sas());
+}
+
+#[test]
+fn pairing_rejects_low_order_peer_key() {
+    let code = PairingCode::new("chan").unwrap();
+    let result = PairingKeypair::generate().finish(Role::NewDevice, &code, &[0u8; 32]);
+    assert_eq!(result.err().map(|_| ()), Some(()));
+}
+
+#[test]
+fn pairing_code_parsing() {
+    assert!(PairingCode::new("has.dot").is_err());
+    assert!(PairingCode::new("").is_err());
+    assert!(PairingCode::parse("nodot").is_err());
+    assert!(PairingCode::parse(".AAAA").is_err());
+    assert!(PairingCode::parse("chan.tooshort").is_err());
+}
+
+/// Pinned known-answer vectors. The WASM build is checked against the same values,
+/// so a change here is a breaking protocol change.
+pub mod vectors {
+    pub const PASSPHRASE: &[u8] = b"correct horse battery staple";
+    pub const SALT: [u8; 16] = *b"0123456789abcdef";
+    pub const ACCOUNT_KEY: [u8; 32] = [0x42; 32];
+    pub const AUTH_KEY_HEX: &str = "c420c48d662134a25e90873c3622c3245ec2f0f63ff6807a4677060f5a3292e1";
+    pub const HISTORY_RECORD_ID: &str = "hXSO3QCYOkpQR2CxIBfD67";
+}
+
+#[test]
+fn known_answer_vectors() {
+    let keys = derive_login_keys(vectors::PASSPHRASE, &vectors::SALT, &KdfParams::MIN).unwrap();
+    let ak = AccountKey::from_bytes(vectors::ACCOUNT_KEY);
+    let id = ak.collection_keys("history").record_id("https://example.com/");
+    assert_eq!(hex::encode(*keys.auth_key), vectors::AUTH_KEY_HEX);
+    assert_eq!(id, vectors::HISTORY_RECORD_ID);
+}

@@ -1,0 +1,86 @@
+//! Passphrase → login keys.
+
+use argon2::{Algorithm, Argon2, Params, Version};
+use hkdf::Hkdf;
+use rand_core::{OsRng, RngCore};
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::keys::Kek;
+use crate::{Error, KEY_LEN, Result};
+
+pub const SALT_LEN: usize = 16;
+
+/// Argon2id parameters, chosen by the client at signup and stored by the server.
+///
+/// The server hands these back at login, so a malicious server could try to
+/// downgrade them to make offline cracking cheap. [`KdfParams::validate`] refuses
+/// anything below the OWASP minimum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KdfParams {
+    /// Memory cost in KiB.
+    pub m_cost: u32,
+    pub t_cost: u32,
+    pub p_cost: u32,
+}
+
+impl KdfParams {
+    pub const MIN: KdfParams = KdfParams { m_cost: 19 * 1024, t_cost: 2, p_cost: 1 };
+
+    pub fn validate(&self) -> Result<()> {
+        let strong_enough = self.m_cost >= Self::MIN.m_cost
+            && self.t_cost >= Self::MIN.t_cost
+            && self.p_cost >= Self::MIN.p_cost
+            // Upper bounds stop a server from making clients burn absurd memory or time.
+            && self.m_cost <= 1024 * 1024
+            && self.t_cost <= 16
+            && self.p_cost <= 8;
+        if strong_enough { Ok(()) } else { Err(Error::WeakKdfParams) }
+    }
+}
+
+impl Default for KdfParams {
+    fn default() -> Self {
+        KdfParams { m_cost: 64 * 1024, t_cost: 3, p_cost: 1 }
+    }
+}
+
+/// Keys derived from the passphrase.
+pub struct LoginKeys {
+    /// Proves knowledge of the passphrase to the server. Not secret from the server.
+    pub auth_key: Zeroizing<[u8; KEY_LEN]>,
+    /// Wraps the account key. Never sent anywhere.
+    pub kek: Kek,
+}
+
+pub fn generate_salt() -> [u8; SALT_LEN] {
+    let mut salt = [0u8; SALT_LEN];
+    OsRng.fill_bytes(&mut salt);
+    salt
+}
+
+pub fn derive_login_keys(passphrase: &[u8], salt: &[u8], params: &KdfParams) -> Result<LoginKeys> {
+    params.validate()?;
+    if salt.len() != SALT_LEN {
+        return Err(Error::InvalidSalt);
+    }
+    let argon = Argon2::new(
+        Algorithm::Argon2id,
+        Version::V0x13,
+        Params::new(params.m_cost, params.t_cost, params.p_cost, Some(KEY_LEN)).map_err(|_| Error::Kdf)?,
+    );
+    let mut master = Zeroizing::new([0u8; KEY_LEN]);
+    argon
+        .hash_password_into(passphrase, salt, master.as_mut())
+        .map_err(|_| Error::Kdf)?;
+
+    let hk = Hkdf::<Sha256>::new(None, master.as_ref());
+    let mut auth_key = Zeroizing::new([0u8; KEY_LEN]);
+    let mut kek = [0u8; KEY_LEN];
+    hk.expand(b"ubs/v1/auth", auth_key.as_mut()).map_err(|_| Error::Kdf)?;
+    hk.expand(b"ubs/v1/kek", &mut kek).map_err(|_| Error::Kdf)?;
+    let out = LoginKeys { auth_key, kek: Kek::from_bytes(kek) };
+    kek.zeroize();
+    Ok(out)
+}

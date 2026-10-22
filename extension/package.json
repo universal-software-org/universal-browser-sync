@@ -1,0 +1,24 @@
+{
+  "name": "universal-browser-sync-extension",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "wasm": "wasm-pack build ../crates/ubs-wasm --release --target web --out-dir ../../extension/src/wasm --out-name ubs_wasm --no-pack && cp src/wasm/ubs_wasm_bg.wasm public/",
+    "dev": "npm run wasm && wxt",
+    "dev:firefox": "npm run wasm && wxt -b firefox",
+    "build": "npm run wasm && wxt build && wxt build -b firefox --mv3",
+    "zip": "wxt zip && wxt zip -b firefox --mv3",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "postinstall": "wxt prepare",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.64.1",
+    "@types/node": "^26.6.5",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.5",
+    "wxt": "^0.21.4"
+  }
+}

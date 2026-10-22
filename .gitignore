@@ -1,0 +1,10 @@
+/target
+node_modules/
+.output/
+.wxt/
+pkg/
+.env
+extension/src/wasm/
+extension/public/ubs_wasm_bg.wasm
+test-results/
+playwright-report/
