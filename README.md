@@ -19,7 +19,7 @@ encryption and merging; a Rust server stores only ciphertext.
 | `crates/ubs-cli` | Rust client library and the `ubs` command-line client |
 | `extension/` | The browser extension (WXT, TypeScript, Manifest V3) |
 | `deploy/` | Dockerfile and docker-compose for self-hosting |
-| `docs/` | [Self-hosting](docs/self-hosting.md), [protocol](docs/protocol.md), [cryptography](docs/crypto.md) |
+| `docs/` | [Architecture](docs/architecture.md), [self-hosting](docs/self-hosting.md), [protocol](docs/protocol.md), [cryptography](docs/crypto.md) |
 
 ## Using it
 

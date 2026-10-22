@@ -1,0 +1,197 @@
+# Architecture
+
+Universal Browser Sync keeps open tabs, history and bookmarks in step between
+Firefox and Chrome, and sends tabs between devices. It has three parts: a
+browser extension, a server, and a small Rust crypto core shared by both.
+
+The central design choice is a **blind store**. The server holds ciphertext
+and opaque IDs and never learns what it stores. Everything that needs to
+understand the data (encrypting, merging, conflict resolution) runs on the
+clients. This keeps the server small and means a compromised server leaks
+metadata (how much, when) but not content.
+
+```text
+┌───────────── Browser extension (WXT, TypeScript, MV3) ─────────────┐
+│  popup / options UI                                                │
+│        │ runtime messages                                          │
+│  background: controller ─ account ─ sync engine ─ push (WebSocket) │
+│        │            collections: tabs · history · bookmarks        │
+│        │            commands (send tab)                            │
+│  ubs-wasm  ◄── the same Rust crypto as the CLI and tests           │
+└───────────────┬────────────────────────────────────────────────────┘
+                │ HTTPS: JSON for control, CBOR for records · WSS: "something changed"
+┌───────────────▼──────────────── ubs-server (axum) ─────────────────┐
+│  accounts · devices · record store · commands · pairing relay      │
+│  rate limits · quotas · push hub                                   │
+└───────────────┬────────────────────────────────────────────────────┘
+                ▼
+            Postgres  (data, plus LISTEN/NOTIFY between replicas)
+```
+
+## Repository layout
+
+| Path | Role |
+|---|---|
+| `crates/ubs-crypto` | Key derivation, record encryption, device pairing. Pure Rust, the single source of truth for cryptography. |
+| `crates/ubs-wasm` | `ubs-crypto` compiled with wasm-bindgen for the extension. Parity tests check it matches native output. |
+| `crates/ubs-proto` | Wire types shared by server and clients (serde, plus OpenAPI schemas behind a feature). |
+| `crates/ubs-server` | The sync server: axum, sqlx, Postgres. |
+| `crates/ubs-cli` | Rust client library and the `ubs` command-line client. Doubles as a second device in end-to-end tests. |
+| `extension/` | The browser extension. One codebase builds `chrome-mv3` and `firefox-mv3`. |
+| `deploy/` | Dockerfile and docker-compose for self-hosting. |
+
+The crypto is written once. The server never links it for decryption (it has
+no keys); the CLI, the tests and the extension (through WebAssembly) share one
+implementation, so there are not two to keep in sync.
+
+## Trust model
+
+| Party | Knows | Does not know |
+|---|---|---|
+| **Client** | Passphrase, account key, all plaintext | |
+| **Server** | Login names, device names and last-seen times, collection sizes and change times, command timing | Passphrase, account key, any URL, title, bookmark or tab |
+| **Network** | TLS-protected traffic between client and server | |
+
+A malicious server can withhold or replay old versions of records, but cannot
+read or forge them. See [crypto.md](crypto.md) for key hierarchy, record
+format, pairing, and the limits of these guarantees.
+
+## Server
+
+A single stateless binary. All state lives in Postgres, so several replicas
+can share one database behind a load balancer with no sticky sessions.
+
+**Layers**, in request order:
+
+1. Rate limiting (per client IP, with a stricter budget for sign-up, login,
+   recovery and opening a pairing) and metrics.
+2. Body-size limit.
+3. Authentication: an `Authorization: Bearer` device token, looked up by its
+   SHA-256 hash. Failed passphrase checks are additionally throttled per
+   login, whatever address they come from.
+4. Handlers in `routes/`: `accounts`, `devices`, `records`, `commands`,
+   `pairing`. Each carries `utoipa` annotations that produce the OpenAPI
+   document.
+
+**Data model** (`migrations/`):
+
+| Table | Holds |
+|---|---|
+| `accounts` | Login, Argon2id hash of the auth key, KDF salt and parameters, the account key wrapped by the passphrase and by the recovery key, quota and usage, the account's latest timestamp |
+| `devices` | One row per signed-in browser: name, browser kind, token hash, last seen. Deleting the row revokes the device |
+| `collections` | Name and last-modified time per account and collection |
+| `records` | `(account, collection, id)` → ciphertext, timestamp, tombstone flag, optional expiry |
+| `commands` | Encrypted send-tab messages waiting for a target device |
+| `pairing_channels` | Short-lived relay for adding a device (five minutes) |
+| `invites` | Hashed single-use sign-up codes |
+
+**Concurrency.** Writes lock the account row, which serialises writers per
+account. That makes timestamps strictly increasing (even if the server clock
+steps back) and makes the `X-If-Unmodified-Since` precondition race-free: a
+device that uploads on stale data gets `412` and must pull and merge first.
+Reads page by `(modified, id)`, so a record updated mid-paging is still seen.
+
+**Quotas.** Each record costs its payload plus a fixed overhead against a
+per-account quota, tracked in a running `used_bytes`. An hourly job on every
+replica deletes expired records, commands, pairings and invites, and old
+tombstones.
+
+**Push.** A write calls `pg_notify` inside its transaction, so Postgres
+delivers the event only if the write commits, and to every replica. Each
+replica runs a hub that fans events out to its WebSocket connections, filtered
+by account and device. Messages carry no data, only "collection X changed" or
+"you have a command"; clients respond by syncing over HTTP. If a replica's
+listener reconnects, it tells all its clients to resync.
+
+## Extension
+
+**Processes.** The background script (a service worker in Chrome) owns all
+logic and state. The popup and options pages are thin views that talk to it
+through typed messages (`lib/messages.ts`) and never hold keys.
+
+| Module | Role |
+|---|---|
+| `background/controller.ts` | Wires everything: message handlers, alarms, context menus, notifications, tab and history listeners |
+| `background/account.ts` | Sign-up, login, recovery, lock/unlock, passphrase change, deletion. Keeps the unlocked account key in `storage.session` only (memory, never disk) |
+| `background/sync.ts` | Runs a sync cycle per enabled collection |
+| `background/push.ts` | WebSocket client with ping and backoff; a five-minute alarm is the fallback if the socket is suspended |
+| `background/pairing.ts` | Both sides of device pairing |
+| `sync/engine.ts` | The generic pull → merge → push loop |
+| `sync/commands.ts` | Send-tab: encrypt, send, receive, de-duplicate |
+| `collections/` | `tabs`, `history`, `bookmarks`: what each syncs and how it merges |
+| `api/client.ts` | Typed REST client generated from the server's OpenAPI document |
+| `crypto/` | Loads the WebAssembly module |
+| `lib/db.ts`, `lib/storage.ts` | IndexedDB for mirrors and change logs; extension storage for account state |
+
+**Sync cycle** (per collection, under a lock):
+
+1. Pull records changed since the saved cursor and decrypt them. Undecryptable
+   or invalid records are skipped, never fatal.
+2. Hand them to the collection to apply locally. While applying, an echo guard
+   suppresses the browser events this causes, so changes do not loop back.
+3. Collect local changes since the last sync.
+4. Encrypt and upload with `X-If-Unmodified-Since` set to the pull's
+   `last_modified`. On `412`, go back to step 1.
+5. On success, advance the cursor to the returned timestamp. The precondition
+   proved nothing else was written in between, so the device need not download
+   its own upload.
+
+**Collections** all implement one interface (apply incoming, collect outgoing):
+
+- **tabs**: each device publishes one record with its windows and tabs.
+  Remote tabs are shown in the popup and never opened automatically.
+- **history**: one record per URL, keyed by an HMAC of the URL, holding the
+  most recent visits. Deleting a page propagates; "clear all" stays local.
+- **bookmarks**: one record per item with a stable GUID; folders hold ordered
+  child lists. A three-way merge between the local tree, the last-synced
+  mirror and the remote tree handles conflicts, and Firefox and Chrome root
+  folders are mapped onto each other.
+
+**Send tab.** The sender encrypts an `openTab` command under the `commands`
+key with the *target* device ID as the record ID, so the server cannot
+redirect it. The target is woken by push (or the alarm), fetches its commands,
+validates them (`http(s)` only, recent, not seen before), opens the tab, shows
+a notification and acknowledges.
+
+## Adding a device
+
+Two routes, both ending with the new device holding the account key:
+
+- **Passphrase**: the new device fetches the salt, derives keys, logs in and
+  unwraps the account key the server stored.
+- **Pairing**: the new device opens a channel on the server and shows a code.
+  An existing device enters it; both derive a shared key from an X25519
+  exchange mixed with a secret in the code, which the server never sees, and
+  compare a six-digit check code. The existing device then seals the account
+  key through the relay. See [crypto.md](crypto.md#device-pairing).
+
+A printable **recovery key** is a third route back in if the passphrase is
+forgotten.
+
+## API surface
+
+REST under `/v1`, described by an OpenAPI document generated from the server
+code. The TypeScript client types are generated from it, and CI fails if they
+are stale. Control endpoints use JSON; record and command bodies use CBOR so
+ciphertext travels as raw bytes. `GET /v1/ws` upgrades to the push channel.
+Endpoint details are in [protocol.md](protocol.md).
+
+## Testing
+
+| Layer | What runs |
+|---|---|
+| Crypto | Round-trip, tamper and pinned known-answer tests; WebAssembly output compared with native |
+| Server | One scenario suite against a real (embedded) Postgres: auth, concurrency, quotas, push across replicas, pairing, rate limits, purge |
+| Extension | Unit and integration tests against the real server with real encryption; bookmark merge tables; fake browser APIs |
+| End to end | Playwright drives real Chromium with the built extension against the server, with the CLI as a second device |
+
+Firefox and the Docker deployment have not been exercised; see the known
+limitations in the [README](../README.md#known-limitations).
+
+## Deployment
+
+One server binary and Postgres, typically behind a reverse proxy that
+terminates TLS. Browsers require HTTPS for any server except `localhost`.
+Registration can be open, invite-only or closed, which is what allows the same
+code to serve a private instance or a hosted one. Configuration, operations
+and scaling notes are in [self-hosting.md](self-hosting.md).
