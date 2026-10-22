@@ -29,6 +29,8 @@ h3 { font-size: 12px; margin: 10px 0 4px; }
 .error { color: var(--error); font-size: 12px; min-height: 1em; }
 form, .stack { display: flex; flex-direction: column; gap: 8px; }
 .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+fieldset { border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; }
+label.check { flex-direction: row; align-items: center; gap: 8px; font-size: 14px; color: var(--fg); }
 label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--muted); }
 input {
   font: inherit; color: var(--fg); background: var(--bg);

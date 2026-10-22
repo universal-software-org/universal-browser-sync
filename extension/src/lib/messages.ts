@@ -4,7 +4,7 @@ import { browser } from 'wxt/browser';
 
 import type { Device } from '@/api/client';
 import type { TabsRecord } from '@/collections/tabs';
-import type { LastSync } from '@/lib/storage';
+import type { CollectionSettings, LastSync } from '@/lib/storage';
 
 export interface SignedInStatus {
   state: 'locked' | 'unlocked';
@@ -35,6 +35,8 @@ interface Protocol {
   /** Other devices on the account (excluding this one). */
   getDevices: { req: object; res: Device[] };
   sendTab: { req: { deviceId: string; url: string; title: string }; res: object };
+  getSettings: { req: object; res: CollectionSettings };
+  setSettings: { req: { settings: CollectionSettings }; res: CollectionSettings };
 }
 
 export type MessageType = keyof Protocol;

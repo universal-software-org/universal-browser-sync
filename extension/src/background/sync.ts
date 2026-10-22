@@ -2,23 +2,41 @@
 import { browser } from 'wxt/browser';
 
 import { ApiError } from '@/api/client';
+import { EchoGuard, HistoryCollection, type HistoryApi, HistoryTracker } from '@/collections/history';
 import { TabsCollection, type RawTab } from '@/collections/tabs';
-import { type LastSync, cursorsItem, lastSyncItem, lastTabsUploadItem, remoteTabsItem } from '@/lib/storage';
+import { type HistoryStore, idbHistoryStore } from '@/lib/db';
+import {
+  type LastSync,
+  accountItem,
+  collectionSettingsItem,
+  cursorsItem,
+  historyImportedItem,
+  lastSyncItem,
+  lastTabsUploadItem,
+  remoteTabsItem,
+} from '@/lib/storage';
 import { type Collection, SyncEngine, storageCursorStore } from '@/sync/engine';
 
 import { type AccountManager, type BrowserName, NotUnlockedError } from './account';
 
 const PERIODIC_ALARM = 'ubs-periodic-sync';
 const TAB_CHANGE_DEBOUNCE_MS = 5_000;
+const HISTORY_CHANGE_DEBOUNCE_MS = 15_000;
 
 export class Syncer {
-  private tabTimer: ReturnType<typeof setTimeout> | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private timerDue = Infinity;
   private afterSync: () => Promise<void> = async () => undefined;
+  readonly historyGuard = new EchoGuard();
+  private readonly historyTracker: HistoryTracker;
 
   constructor(
     private readonly account: AccountManager,
     private readonly browserName: BrowserName,
-  ) {}
+    private readonly historyStore: HistoryStore = idbHistoryStore,
+  ) {
+    this.historyTracker = new HistoryTracker(historyStore, this.historyGuard);
+  }
 
   /** Registers alarms and browser event listeners. Call once at background startup.
    *  `afterSync` runs after every sync attempt, successful or not. */
@@ -29,7 +47,7 @@ export class Syncer {
       if (alarm.name === PERIODIC_ALARM) void this.syncAll();
     });
 
-    const tabsChanged = () => this.scheduleTabsSync();
+    const tabsChanged = () => this.schedule(TAB_CHANGE_DEBOUNCE_MS);
     browser.tabs.onCreated.addListener(tabsChanged);
     browser.tabs.onRemoved.addListener(tabsChanged);
     browser.tabs.onMoved.addListener(tabsChanged);
@@ -37,12 +55,30 @@ export class Syncer {
     browser.tabs.onUpdated.addListener((_id, change) => {
       if (change.url !== undefined || change.title !== undefined || change.pinned !== undefined) tabsChanged();
     });
+
+    browser.history.onVisited.addListener((item) => void this.onHistoryChange(() => this.historyTracker.visited(item)));
+    browser.history.onVisitRemoved.addListener(
+      (removal) => void this.onHistoryChange(() => this.historyTracker.removed(removal)),
+    );
     void this.syncAll();
   }
 
-  private scheduleTabsSync(): void {
-    clearTimeout(this.tabTimer);
-    this.tabTimer = setTimeout(() => void this.syncAll(), TAB_CHANGE_DEBOUNCE_MS);
+  private async onHistoryChange(record: () => Promise<boolean>): Promise<void> {
+    if (!(await accountItem.getValue()) || !(await collectionSettingsItem.getValue()).history) return;
+    if (await record()) this.schedule(HISTORY_CHANGE_DEBOUNCE_MS);
+  }
+
+  /** Runs a sync after `ms`, unless one is already due sooner. */
+  private schedule(ms: number): void {
+    const due = Date.now() + ms;
+    if (this.timer !== undefined && this.timerDue <= due) return;
+    clearTimeout(this.timer);
+    this.timerDue = due;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      this.timerDue = Infinity;
+      void this.syncAll();
+    }, ms);
   }
 
   /** Syncs every collection. Never throws; the outcome is recorded as LastSync. */
@@ -52,23 +88,57 @@ export class Syncer {
     return outcome;
   }
 
+  private historyApi(): HistoryApi {
+    const firefox = this.browserName === 'firefox';
+    return {
+      getVisits: (d) => browser.history.getVisits(d),
+      // Chrome rejects any property but `url` (and cannot backdate visits).
+      addUrl: (d) => browser.history.addUrl(firefox ? d : { url: d.url }),
+      deleteUrl: (d) => browser.history.deleteUrl(d),
+    };
+  }
+
   private async syncCollections(): Promise<LastSync> {
     let outcome: LastSync;
+    const freeLater: Array<{ free(): void }> = [];
     try {
       const { account, key, client } = await this.account.requireUnlocked();
+      const settings = await collectionSettingsItem.getValue();
       const engine = new SyncEngine(client, key, storageCursorStore(cursorsItem));
-      const collections: Collection[] = [
-        new TabsCollection({
-          deviceId: account.deviceId,
-          deviceName: account.deviceName,
-          browser: this.browserName,
-          readTabs: () => browser.tabs.query({}) as Promise<RawTab[]>,
-          remoteTabs: remoteTabsItem,
-          lastUpload: lastTabsUploadItem,
-        }),
-      ];
+      const collections: Collection[] = [];
+      if (settings.tabs) {
+        collections.push(
+          new TabsCollection({
+            deviceId: account.deviceId,
+            deviceName: account.deviceName,
+            browser: this.browserName,
+            readTabs: () => browser.tabs.query({}) as Promise<RawTab[]>,
+            remoteTabs: remoteTabsItem,
+            lastUpload: lastTabsUploadItem,
+          }),
+        );
+      }
+      if (settings.history) {
+        if (!(await historyImportedItem.getValue())) {
+          await this.historyTracker.importExisting((q) => browser.history.search(q));
+          await historyImportedItem.setValue(true);
+        }
+        const historyKeys = key.collection('history');
+        freeLater.push(historyKeys);
+        collections.push(
+          new HistoryCollection({
+            history: this.historyApi(),
+            store: this.historyStore,
+            recordId: (url) => historyKeys.recordId(url),
+            guard: this.historyGuard,
+            canSetVisitTime: this.browserName === 'firefox',
+          }),
+        );
+      }
       for (const c of collections) await engine.sync(c);
       outcome = { at: Date.now() };
+      // Large first uploads are split across syncs.
+      if (settings.history && (await this.historyStore.countDirty()) > 0) this.schedule(2_000);
     } catch (err) {
       if (err instanceof NotUnlockedError) return (await lastSyncItem.getValue()) ?? { at: 0 };
       if (err instanceof ApiError && err.status === 401) {
@@ -78,6 +148,8 @@ export class Syncer {
       }
       console.error('[ubs] sync failed', err);
       outcome = { at: Date.now(), error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      freeLater.forEach((k) => k.free());
     }
     await lastSyncItem.setValue(outcome);
     return outcome;

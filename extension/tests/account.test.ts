@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 
 import { SyncClient } from '@/api/client';
@@ -73,6 +73,11 @@ describe('AccountManager', () => {
 });
 
 describe('Syncer', () => {
+  beforeEach(() => {
+    // The fake browser has no history backend; an empty history is enough here.
+    vi.spyOn(fakeBrowser.history, 'search').mockImplementation((async () => []) as never);
+  });
+
   it('syncs the open tabs of a signed-in device', async () => {
     const account = new AccountManager('firefox');
     await account.signup(creds(uniqueLogin()));

@@ -1,0 +1,227 @@
+// Browsing history: one record per URL, ID = HMAC(URL) so devices agree on
+// IDs without the server learning URLs. A record holds the URL's title and its
+// most recent visit times across all devices.
+//
+// Uploads merge local visits with the last known remote visits (kept in the
+// mirror), because a device's local history may lack other devices' visits:
+// Chrome cannot insert a visit with a past timestamp, so remote visits are
+// added there at most once per URL, just to make it known to the address bar.
+// Firefox replays each remote visit at its real time.
+//
+// Deletions travel as encrypted records with `deleted: true` (not server
+// tombstones), so receivers learn which URL to delete.
+import type { DirtyHistoryEntry, HistoryStore } from '@/lib/db';
+import type { Collection, Incoming, Outgoing } from '@/sync/engine';
+
+import { isSyncableUrl } from './tabs';
+
+export const HISTORY_SCHEMA = 1;
+export const HISTORY_WINDOW_MS = 90 * 24 * 3600 * 1000;
+const MAX_VISITS = 20;
+/** Bounds one sync's work; the rest goes in the next sync. */
+const MAX_OUTGOING = 2000;
+const MAX_TITLE = 300;
+
+export interface HistoryRecord {
+  url: string;
+  title: string;
+  /** Visit times in ms, newest first. */
+  visits: number[];
+  deleted?: true;
+}
+
+/** The parts of `browser.history` the collection uses. */
+export interface HistoryApi {
+  getVisits(details: { url: string }): Promise<Array<{ visitTime?: number }>>;
+  addUrl(details: { url: string; title?: string; visitTime?: number }): Promise<void>;
+  deleteUrl(details: { url: string }): Promise<void>;
+}
+
+/** Swallows the browser events our own writes cause, so they aren't
+ *  re-uploaded. Each write expects exactly one event, so it holds one token;
+ *  a real user visit to the same URL right afterwards still counts. Tokens
+ *  expire in case the browser never fires the event. */
+export class EchoGuard {
+  private readonly tokens = new Map<string, { count: number; until: number }>();
+
+  constructor(private readonly windowMs = 10_000) {}
+
+  /** Call before a write that will fire one history event for `url`. */
+  expect(url: string): void {
+    const now = Date.now();
+    const live = this.tokens.get(url);
+    const count = live && live.until >= now ? live.count : 0;
+    this.tokens.set(url, { count: count + 1, until: now + this.windowMs });
+  }
+
+  /** True (and uses up a token) if this event was caused by our own write. */
+  consume(url: string): boolean {
+    const t = this.tokens.get(url);
+    if (!t) return false;
+    if (t.until < Date.now()) {
+      this.tokens.delete(url);
+      return false;
+    }
+    if (--t.count <= 0) this.tokens.delete(url);
+    return true;
+  }
+}
+
+export interface HistoryDeps {
+  history: HistoryApi;
+  store: HistoryStore;
+  recordId(url: string): string;
+  guard: EchoGuard;
+  /** Firefox can add visits at past times; Chrome cannot. */
+  canSetVisitTime: boolean;
+  now?(): number;
+}
+
+export class HistoryCollection implements Collection {
+  readonly name = 'history';
+  readonly schema = HISTORY_SCHEMA;
+  /** record ID -> dirty entry and visits for the batch being uploaded. */
+  private pending = new Map<string, { entry: DirtyHistoryEntry; visits: number[] }>();
+
+  constructor(private readonly deps: HistoryDeps) {}
+
+  private now(): number {
+    return (this.deps.now ?? Date.now)();
+  }
+
+  async applyIncoming(records: Incoming[]): Promise<void> {
+    const cutoff = this.now() - HISTORY_WINDOW_MS;
+    for (const r of records) {
+      const rec = r.deleted || r.schema !== HISTORY_SCHEMA ? null : parseHistoryRecord(r.data);
+      // The ID must match the URL, or another client is confused (or hostile).
+      if (!rec || this.deps.recordId(rec.url) !== r.id) continue;
+
+      if (rec.deleted) {
+        await this.deps.store.deleteMirror(r.id);
+        this.deps.guard.expect(rec.url);
+        await this.deps.history.deleteUrl({ url: rec.url });
+        continue;
+      }
+      await this.deps.store.putMirror(r.id, rec.visits);
+      const local = await localVisits(this.deps.history, rec.url);
+      if (this.deps.canSetVisitTime) {
+        const missing = rec.visits.filter((t) => t >= cutoff && !local.includes(t));
+        for (const visitTime of missing) {
+          this.deps.guard.expect(rec.url);
+          await this.deps.history.addUrl({ url: rec.url, title: rec.title, visitTime });
+        }
+      } else if (local.length === 0) {
+        this.deps.guard.expect(rec.url);
+        await this.deps.history.addUrl({ url: rec.url, title: rec.title });
+        // That visit is stamped "now"; remember it so it is never uploaded as real.
+        await this.deps.store.addSynthetic(rec.url, await localVisits(this.deps.history, rec.url));
+      }
+    }
+  }
+
+  async collectOutgoing(): Promise<Outgoing[]> {
+    this.pending.clear();
+    const cutoff = this.now() - HISTORY_WINDOW_MS;
+    const out: Outgoing[] = [];
+    const nothingToSend: DirtyHistoryEntry[] = [];
+    for (const entry of await this.deps.store.dirty(MAX_OUTGOING)) {
+      const id = this.deps.recordId(entry.url);
+      if (entry.removed) {
+        const record: HistoryRecord = { url: entry.url, title: '', visits: [], deleted: true };
+        this.pending.set(id, { entry, visits: [] });
+        out.push({ id, data: record, ttlSecs: HISTORY_WINDOW_MS / 1000 });
+        continue;
+      }
+      const remote = (await this.deps.store.getMirror(id)) ?? [];
+      const synthetic = new Set(await this.deps.store.getSynthetic(entry.url));
+      const local = (await localVisits(this.deps.history, entry.url)).filter((t) => !synthetic.has(t));
+      const visits = mergeVisits(local, remote).filter((t) => t >= cutoff);
+      if (visits.length === 0 || sameVisits(visits, remote)) {
+        nothingToSend.push(entry);
+        continue;
+      }
+      const record: HistoryRecord = { url: entry.url, title: (entry.title || entry.url).slice(0, MAX_TITLE), visits };
+      this.pending.set(id, { entry, visits });
+      // Expires 90 days after the newest visit, unless refreshed by a new one.
+      const ttlSecs = Math.max(60, Math.ceil((visits[0]! + HISTORY_WINDOW_MS - this.now()) / 1000));
+      out.push({ id, data: record, ttlSecs });
+    }
+    await this.deps.store.clearDirty(nothingToSend);
+    return out;
+  }
+
+  async onUploaded(records: Outgoing[]): Promise<void> {
+    const done: DirtyHistoryEntry[] = [];
+    for (const r of records) {
+      const p = this.pending.get(r.id);
+      if (!p) continue;
+      if (p.visits.length > 0) await this.deps.store.putMirror(r.id, p.visits);
+      else await this.deps.store.deleteMirror(r.id);
+      done.push(p.entry);
+    }
+    await this.deps.store.clearDirty(done);
+  }
+}
+
+async function localVisits(history: HistoryApi, url: string): Promise<number[]> {
+  const visits = await history.getVisits({ url });
+  return visits.map((v) => Math.round(v.visitTime ?? 0)).filter((t) => t > 0);
+}
+
+/** Union of visit times, newest first, capped. */
+export function mergeVisits(a: number[], b: number[]): number[] {
+  return [...new Set([...a, ...b])].sort((x, y) => y - x).slice(0, MAX_VISITS);
+}
+
+function sameVisits(a: number[], b: number[]): boolean {
+  return a.length === b.length && a.every((t, i) => t === b[i]);
+}
+
+export function parseHistoryRecord(data: unknown): HistoryRecord | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const d = data as Record<string, unknown>;
+  if (typeof d.url !== 'string' || !isSyncableUrl(d.url)) return null;
+  if (d.deleted === true) return { url: d.url, title: '', visits: [], deleted: true };
+  if (!Array.isArray(d.visits)) return null;
+  const visits = mergeVisits(
+    d.visits.filter((t): t is number => typeof t === 'number' && Number.isFinite(t) && t > 0).map(Math.round),
+    [],
+  );
+  if (visits.length === 0) return null;
+  return { url: d.url, title: typeof d.title === 'string' ? d.title.slice(0, MAX_TITLE) : d.url, visits };
+}
+
+/** Records local history changes for the next sync. */
+export class HistoryTracker {
+  constructor(
+    private readonly store: HistoryStore,
+    private readonly guard: EchoGuard,
+  ) {}
+
+  async visited(item: { url?: string; title?: string }): Promise<boolean> {
+    if (!item.url || !isSyncableUrl(item.url) || this.guard.consume(item.url)) return false;
+    await this.store.markDirty({ url: item.url, title: item.title });
+    return true;
+  }
+
+  /** `allHistory` (clearing everything) stays local: wiping every device silently is too destructive. */
+  async removed(removal: { allHistory: boolean; urls?: string[] }): Promise<boolean> {
+    if (removal.allHistory) return false;
+    const urls = (removal.urls ?? []).filter((u) => isSyncableUrl(u) && !this.guard.consume(u));
+    for (const url of urls) await this.store.markDirty({ url, removed: true } satisfies DirtyHistoryEntry);
+    return urls.length > 0;
+  }
+
+  /** Queues the last 90 days of local history for the first upload. */
+  async importExisting(search: (q: { text: string; startTime: number; maxResults: number }) => Promise<Array<{ url?: string; title?: string }>>, now = Date.now()): Promise<number> {
+    const items = await search({ text: '', startTime: now - HISTORY_WINDOW_MS, maxResults: 100_000 });
+    let queued = 0;
+    for (const item of items) {
+      if (item.url && isSyncableUrl(item.url)) {
+        await this.store.markDirty({ url: item.url, title: item.title });
+        queued += 1;
+      }
+    }
+    return queued;
+  }
+}

@@ -11,7 +11,10 @@ import path from 'node:path';
 import { repoRoot } from '../tests/dev-server';
 
 /** The extension API inside `page.evaluate` on an extension page. */
-declare const chrome: { runtime: { sendMessage(message: unknown): Promise<unknown> } };
+declare const chrome: {
+  runtime: { sendMessage(message: unknown): Promise<unknown> };
+  history: { search(query: { text: string; startTime?: number }): Promise<Array<{ url?: string }>> };
+};
 
 const extensionPath = path.resolve(import.meta.dirname, '../.output/chrome-mv3-e2e');
 const PASSPHRASE = 'correct horse battery staple';
@@ -25,22 +28,10 @@ function ubs(sessionFile: string, ...args: string[]): string {
 
 let context: BrowserContext;
 
-test.beforeAll(async () => {
-  context = await chromium.launchPersistentContext('', {
-    channel: 'chromium',
-    args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
-  });
-});
-
-test.afterAll(() => context?.close());
-
-test('sign up in the browser and exchange tabs with a CLI device', async () => {
-  const server = process.env.UBS_E2E_SERVER!;
-  const login = `e2e-${Date.now()}@example.com`;
+/** Creates an account through the options page; returns the extension origin. */
+async function signUpInBrowser(server: string, login: string): Promise<string> {
   const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
   const extensionUrl = `chrome-extension://${new URL(worker.url()).host}`;
-
-  // 1. Create the account in the options page (WASM Argon2id + key wrapping in the service worker).
   const options = await context.newPage();
   await options.goto(`${extensionUrl}/options.html`);
   await options.getByRole('button', { name: 'Create a new account' }).click();
@@ -53,6 +44,25 @@ test('sign up in the browser and exchange tabs with a CLI device', async () => {
   await expect(options.locator('.recovery')).toHaveText(/^([A-Z2-7]{4}-){12}[A-Z2-7]{4}$/, { timeout: 30_000 });
   await options.getByRole('button', { name: 'I saved it' }).click();
   await expect(options.getByText(`Signed in as ${login}`)).toBeVisible();
+  await options.close();
+  return extensionUrl;
+}
+
+// A fresh browser profile per test: each signs in to its own account.
+test.beforeEach(async () => {
+  context = await chromium.launchPersistentContext('', {
+    channel: 'chromium',
+    args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
+  });
+});
+
+test.afterEach(() => context?.close());
+
+test('sign up in the browser and exchange tabs with a CLI device', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-${Date.now()}@example.com`;
+  // 1. Create the account in the options page (WASM Argon2id + key wrapping in the service worker).
+  const extensionUrl = await signUpInBrowser(server, login);
 
   // 2. A second device signs in natively with the same passphrase and publishes its tabs.
   const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
@@ -107,4 +117,35 @@ test('sign up in the browser and exchange tabs with a CLI device', async () => {
   const inbox = ubs(session, 'commands', '--ack');
   expect(inbox).toContain('E2E Chromium\thttps://example.org/from-browser\tFrom the browser');
   expect(ubs(session, 'commands')).toBe(''); // acknowledged
+});
+
+test('history syncs both ways between Chromium and a CLI device', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-history-${Date.now()}@example.com`;
+  const extensionUrl = await signUpInBrowser(server, login);
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'login', '--server', server, '--login', login);
+
+  // CLI -> browser: a visit from another device lands in Chromium's history.
+  const remoteUrl = 'https://example.org/visited-on-the-cli';
+  const record = { url: remoteUrl, title: 'Visited on the CLI', visits: [Date.now() - 60_000] };
+  ubs(session, 'put', 'history', remoteUrl, JSON.stringify(record));
+
+  // Browser -> CLI: a page visited in Chromium.
+  const visitedUrl = `${server}/v1/collections?visited-in-browser`;
+  const page = await context.newPage();
+  await page.goto(visitedUrl);
+
+  const ext = await context.newPage();
+  await ext.goto(`${extensionUrl}/popup.html`);
+  await expect
+    .poll(
+      async () => {
+        await ext.evaluate(() => chrome.runtime.sendMessage({ type: 'syncNow' }));
+        return ext.evaluate(async (url) => (await chrome.history.search({ text: url, startTime: 0 })).length, remoteUrl);
+      },
+      { timeout: 20_000 },
+    )
+    .toBeGreaterThan(0);
+  await expect.poll(() => ubs(session, 'get', 'history'), { timeout: 20_000 }).toContain(visitedUrl);
 });

@@ -6,7 +6,14 @@ import { browser } from 'wxt/browser';
 import type { Device } from '@/api/client';
 import { isSyncableUrl } from '@/collections/tabs';
 import type { Handlers } from '@/lib/messages';
-import { accountItem, devicesItem, remoteTabsItem, seenCommandsItem } from '@/lib/storage';
+import {
+  accountItem,
+  collectionSettingsItem,
+  devicesItem,
+  historyImportedItem,
+  remoteTabsItem,
+  seenCommandsItem,
+} from '@/lib/storage';
 import { CommandProcessor, type OpenTabCommand, sendTab } from '@/sync/commands';
 
 import { AccountManager, type BrowserName, NotUnlockedError } from './account';
@@ -73,6 +80,16 @@ export class Controller {
       },
       getRemoteTabs: async () => Object.values(await remoteTabsItem.getValue()).sort((a, b) => b.updated - a.updated),
       getDevices: async () => (await devicesItem.getValue()).filter((d) => !d.current),
+      getSettings: () => collectionSettingsItem.getValue(),
+      setSettings: async ({ settings }) => {
+        const previous = await collectionSettingsItem.getValue();
+        await collectionSettingsItem.setValue(settings);
+        // Turning history back on re-queues local history that changed meanwhile.
+        if (settings.history && !previous.history) await historyImportedItem.setValue(false);
+        if (!settings.tabs && previous.tabs) await remoteTabsItem.setValue({});
+        void this.syncer.syncAll();
+        return settings;
+      },
       sendTab: async ({ deviceId, url, title }) => {
         const { account, key, client } = await this.account.requireUnlocked();
         await sendTab(client, key, account, deviceId, { url, title });

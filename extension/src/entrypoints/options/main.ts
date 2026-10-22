@@ -11,6 +11,7 @@ const MIN_PASSPHRASE = 10;
 async function refresh(): Promise<void> {
   const status = await send('getStatus', {});
   if (status.state === 'signedOut') return renderSignIn();
+  const toggles = await renderCollectionToggles();
   render(
     root,
     h('h1', { textContent: 'Universal Browser Sync' }),
@@ -21,6 +22,7 @@ async function refresh(): Promise<void> {
       h('div', { className: 'muted', textContent: `Server: ${status.serverUrl}` }),
       h('div', { className: 'muted', textContent: `This device: ${status.deviceName}` }),
       h('div', { className: 'muted', textContent: status.state === 'locked' ? 'Locked — unlock from the toolbar button.' : 'Unlocked' }),
+      toggles,
       h('button', {
         textContent: 'Sign out of this device',
         onclick: () => {
@@ -31,6 +33,31 @@ async function refresh(): Promise<void> {
       }),
     ),
   );
+}
+
+const COLLECTION_LABELS = {
+  tabs: 'Open tabs',
+  history: 'History (last 90 days)',
+  bookmarks: 'Bookmarks',
+} as const;
+
+async function renderCollectionToggles(): Promise<HTMLElement> {
+  let settings = await send('getSettings', {});
+  const error = h('div', { className: 'error' });
+  const boxes = (Object.keys(COLLECTION_LABELS) as Array<keyof typeof COLLECTION_LABELS>).map((name) => {
+    const box = h('input', { type: 'checkbox', checked: settings[name] });
+    box.onchange = async () => {
+      error.textContent = '';
+      try {
+        settings = await send('setSettings', { settings: { ...settings, [name]: box.checked } });
+      } catch (err) {
+        box.checked = !box.checked;
+        error.textContent = err instanceof Error ? err.message : String(err);
+      }
+    };
+    return h('label', { className: 'check' }, box, COLLECTION_LABELS[name]);
+  });
+  return h('fieldset', { className: 'stack' }, h('legend', { textContent: 'Sync on this device' }), ...boxes, error);
 }
 
 /** Asks for access to the server's origin; needs the click that submitted the form. */

@@ -4,6 +4,8 @@
 // closes, so the unlocked account key is never written to disk.
 import { storage } from 'wxt/utils/storage';
 
+import { clearUbsDb } from './db';
+
 import type { Device } from '@/api/client';
 import type { TabsRecord } from '@/collections/tabs';
 import type { Cursor } from '@/sync/engine';
@@ -55,6 +57,20 @@ export const devicesItem = storage.defineItem<Device[]>('local:devices', { fallb
 /** IDs of commands already handled, to ignore replays. */
 export const seenCommandsItem = storage.defineItem<string[]>('local:seenCommands', { fallback: [] });
 
+export interface CollectionSettings {
+  tabs: boolean;
+  history: boolean;
+  bookmarks: boolean;
+}
+
+/** Which collections sync. A preference, so it survives sign-out. */
+export const collectionSettingsItem = storage.defineItem<CollectionSettings>('local:collectionSettings', {
+  fallback: { tabs: true, history: true, bookmarks: true },
+});
+
+/** Whether existing local history has been queued for its first upload. */
+export const historyImportedItem = storage.defineItem<boolean>('local:historyImported', { fallback: false });
+
 /** Clears everything tied to the signed-in account. */
 export async function clearAccountData(): Promise<void> {
   await storage.removeItems([
@@ -66,5 +82,7 @@ export async function clearAccountData(): Promise<void> {
     lastTabsUploadItem,
     devicesItem,
     seenCommandsItem,
+    historyImportedItem,
   ]);
+  await clearUbsDb();
 }

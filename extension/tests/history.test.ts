@@ -1,0 +1,242 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  EchoGuard,
+  HISTORY_WINDOW_MS,
+  HistoryCollection,
+  type HistoryApi,
+  HistoryTracker,
+  parseHistoryRecord,
+} from '@/collections/history';
+import { encodeJson } from '@/lib/bytes';
+import { createHistoryStore } from '@/lib/db';
+import { SyncEngine } from '@/sync/engine';
+
+import { type TestDevice, addDevice, memoryCursors, signupDevice } from './helpers';
+
+const NOW = Date.now();
+const MIN = 60_000;
+
+/** In-memory `browser.history`. Like Chrome, it can be told to ignore visitTime. */
+class FakeHistory implements HistoryApi {
+  readonly visits = new Map<string, number[]>();
+  readonly titles = new Map<string, string>();
+  /** Like the browser, writes fire history events (wired to the tracker). */
+  events = {
+    onVisited: async (_item: { url: string; title?: string }) => undefined as unknown,
+    onVisitRemoved: async (_removal: { allHistory: boolean; urls: string[] }) => undefined as unknown,
+  };
+
+  constructor(
+    private readonly canSetVisitTime: boolean,
+    private readonly clock: () => number = () => NOW,
+  ) {}
+
+  /** A real visit by the user. */
+  visit(url: string, time: number, title = url): void {
+    this.visits.set(url, [...(this.visits.get(url) ?? []), time]);
+    this.titles.set(url, title);
+  }
+
+  async getVisits({ url }: { url: string }) {
+    return (this.visits.get(url) ?? []).map((visitTime) => ({ visitTime }));
+  }
+
+  async addUrl({ url, title, visitTime }: { url: string; title?: string; visitTime?: number }) {
+    const time = this.canSetVisitTime && visitTime !== undefined ? visitTime : this.clock();
+    this.visit(url, time, title ?? this.titles.get(url) ?? url);
+    await this.events.onVisited({ url, title });
+  }
+
+  async deleteUrl({ url }: { url: string }) {
+    this.visits.delete(url);
+    await this.events.onVisitRemoved({ allHistory: false, urls: [url] });
+  }
+}
+
+/** A simulated browser profile: its own history, IndexedDB, cursors and engine. */
+function browserDevice(device: TestDevice, kind: 'firefox' | 'chrome', name: string) {
+  const history = new FakeHistory(kind === 'firefox', () => NOW + 30 * MIN);
+  const store = createHistoryStore(`test-${name}-${crypto.randomUUID()}`);
+  const guard = new EchoGuard();
+  const tracker = new HistoryTracker(store, guard);
+  history.events = { onVisited: (item) => tracker.visited(item), onVisitRemoved: (r) => tracker.removed(r) };
+  const keys = device.key.collection('history');
+  const engine = new SyncEngine(device.client, device.key, memoryCursors(), {}, name);
+  const collection = new HistoryCollection({
+    history,
+    store,
+    recordId: (url) => keys.recordId(url),
+    guard,
+    canSetVisitTime: kind === 'firefox',
+    now: () => NOW,
+  });
+  return {
+    history,
+    store,
+    tracker,
+    async visit(url: string, time: number, title = url) {
+      history.visit(url, time, title);
+      return tracker.visited({ url, title });
+    },
+    sync: () => engine.sync(collection),
+  };
+}
+
+async function twoDevices(kindA: 'firefox' | 'chrome', kindB: 'firefox' | 'chrome') {
+  const a = await signupDevice();
+  const b = await addDevice(a);
+  return { a: browserDevice(a, kindA, 'a'), b: browserDevice(b, kindB, 'b') };
+}
+
+describe('history sync through the real server', () => {
+  it('replays visits at their real times on Firefox', async () => {
+    const { a, b } = await twoDevices('firefox', 'firefox');
+    await a.visit('https://news.example/', NOW - 10 * MIN, 'News');
+    await a.visit('https://news.example/', NOW - 5 * MIN, 'News');
+    expect(await a.sync()).toMatchObject({ uploaded: 1 });
+
+    expect(await b.sync()).toMatchObject({ downloaded: 1 });
+    expect(b.history.visits.get('https://news.example/')).toEqual([NOW - 5 * MIN, NOW - 10 * MIN]);
+    expect(b.history.titles.get('https://news.example/')).toBe('News');
+    // The history events B's own inserts fired were swallowed, so nothing echoes back.
+    expect(await b.store.countDirty()).toBe(0);
+    expect(await b.sync()).toMatchObject({ uploaded: 0 });
+    // A real visit right afterwards still counts.
+    expect(await b.visit('https://news.example/', NOW - MIN)).toBe(true);
+  });
+
+  it('adds a URL once on Chrome, and never uploads that synthetic visit', async () => {
+    const { a, b } = await twoDevices('firefox', 'chrome');
+    await a.visit('https://docs.example/', NOW - 60 * MIN);
+    await a.sync();
+
+    await b.sync();
+    // Chrome can't backdate: one visit, stamped at sync time.
+    expect(b.history.visits.get('https://docs.example/')).toEqual([NOW + 30 * MIN]);
+    await b.sync();
+    expect(b.history.visits.get('https://docs.example/')).toHaveLength(1);
+
+    // A real visit on Chrome later merges with A's visit, without the synthetic one.
+    await b.visit('https://docs.example/', NOW - 1 * MIN);
+    await b.sync();
+    await a.sync();
+    expect(a.history.visits.get('https://docs.example/')).toEqual([NOW - 60 * MIN, NOW - 1 * MIN]);
+  });
+
+  it('merges visits made independently on two devices', async () => {
+    const { a, b } = await twoDevices('firefox', 'chrome');
+    await a.visit('https://shared.example/', NOW - 30 * MIN);
+    await b.visit('https://shared.example/', NOW - 20 * MIN);
+    await a.sync();
+    await b.sync(); // pulls A's record first, then uploads the union
+    await a.sync();
+    expect(a.history.visits.get('https://shared.example/')?.sort()).toEqual([NOW - 30 * MIN, NOW - 20 * MIN]);
+  });
+
+  it('propagates deleting a URL, but not clearing all history', async () => {
+    const { a, b } = await twoDevices('firefox', 'firefox');
+    await a.visit('https://secret.example/', NOW - MIN);
+    await a.visit('https://keep.example/', NOW - MIN);
+    await a.sync();
+    await b.sync();
+    expect(b.history.visits.has('https://secret.example/')).toBe(true);
+
+    a.history.visits.delete('https://secret.example/');
+    expect(await a.tracker.removed({ allHistory: false, urls: ['https://secret.example/'] })).toBe(true);
+    expect(await a.tracker.removed({ allHistory: true })).toBe(false);
+    await a.sync();
+    await b.sync();
+    expect(b.history.visits.has('https://secret.example/')).toBe(false);
+    expect(b.history.visits.has('https://keep.example/')).toBe(true);
+  });
+
+  it('keeps visits older than 90 days out of uploads and inserts', async () => {
+    const { a, b } = await twoDevices('firefox', 'firefox');
+    await a.visit('https://old.example/', NOW - HISTORY_WINDOW_MS - MIN);
+    await a.visit('https://old.example/', NOW - MIN);
+    await a.sync();
+    await b.sync();
+    expect(b.history.visits.get('https://old.example/')).toEqual([NOW - MIN]);
+  });
+
+  it('queues existing local history on first sync', async () => {
+    const a = await signupDevice();
+    const dev = browserDevice(a, 'firefox', 'import');
+    const queued = await dev.tracker.importExisting(async (q) => {
+      expect(q.startTime).toBe(NOW - HISTORY_WINDOW_MS);
+      dev.history.visit('https://one.example/', NOW - MIN);
+      dev.history.visit('https://two.example/', NOW - MIN);
+      return [{ url: 'https://one.example/' }, { url: 'https://two.example/' }, { url: 'about:blank' }];
+    }, NOW);
+    expect(queued).toBe(2);
+    expect(await dev.sync()).toMatchObject({ uploaded: 2 });
+  });
+
+  it('ignores records whose ID does not match their URL', async () => {
+    const a = await signupDevice();
+    const b = browserDevice(await addDevice(a), 'firefox', 'b');
+    // A confused or hostile client files real.example's visits under other.example's ID.
+    const keys = a.key.collection('history');
+    const id = keys.recordId('https://other.example/');
+    const record = { url: 'https://real.example/', title: 'x', visits: [NOW - MIN] };
+    await a.client.uploadRecords('history', [
+      { id, schema: 1, deleted: false, payload: keys.encrypt(id, 1, encodeJson(record)), ttl_secs: null },
+    ]);
+    expect(await b.sync()).toMatchObject({ downloaded: 1 });
+    expect(b.history.visits.size).toBe(0);
+  });
+});
+
+describe('history dirty tracking', () => {
+  it('does not lose a visit that lands while its upload is in flight', async () => {
+    const store = createHistoryStore(`test-race-${crypto.randomUUID()}`);
+    await store.markDirty({ url: 'https://x.example/', title: 'X' });
+    const [read] = await store.dirty(10);
+    await store.markDirty({ url: 'https://x.example/' }); // a new visit mid-upload
+    await store.clearDirty([read!]);
+    expect(await store.dirty(10)).toEqual([expect.objectContaining({ url: 'https://x.example/', title: 'X' })]);
+  });
+});
+
+describe('parseHistoryRecord', () => {
+  it('accepts a valid record and normalizes visits', () => {
+    expect(parseHistoryRecord({ url: 'https://a.example/', title: 'A', visits: [1, 3, 2, 3] })).toEqual({
+      url: 'https://a.example/',
+      title: 'A',
+      visits: [3, 2, 1],
+    });
+  });
+
+  it.each([
+    ['unsafe URL', { url: 'javascript:alert(1)', title: 'x', visits: [1] }],
+    ['no visits', { url: 'https://a.example/', title: 'x', visits: [] }],
+    ['junk visits', { url: 'https://a.example/', title: 'x', visits: ['soon', -1] }],
+    ['not an object', 42],
+  ])('rejects %s', (_, data) => {
+    expect(parseHistoryRecord(data)).toBeNull();
+  });
+
+  it('accepts deletions carrying the URL', () => {
+    expect(parseHistoryRecord({ url: 'https://a.example/', deleted: true })).toMatchObject({ deleted: true });
+  });
+});
+
+describe('EchoGuard', () => {
+  it('swallows one event per expected write, then lets real events through', () => {
+    const guard = new EchoGuard();
+    guard.expect('https://a.example/');
+    guard.expect('https://a.example/');
+    expect(guard.consume('https://a.example/')).toBe(true);
+    expect(guard.consume('https://a.example/')).toBe(true);
+    expect(guard.consume('https://a.example/')).toBe(false);
+    expect(guard.consume('https://b.example/')).toBe(false);
+  });
+
+  it('expires tokens whose event never came', async () => {
+    const guard = new EchoGuard(10);
+    guard.expect('https://a.example/');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(guard.consume('https://a.example/')).toBe(false);
+  });
+});
