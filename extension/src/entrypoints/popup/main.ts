@@ -66,14 +66,46 @@ async function renderUnlocked(status: SignedInStatus): Promise<void> {
     onclick: () => void send('lock', {}).then(refresh),
   });
   const tabsSection = h('div', {});
+  const sendSection = h('div', {});
 
   render(
     root,
-    h('div', { className: 'row' }, h('h1', { textContent: 'Tabs on other devices' }), lockButton),
+    h('div', { className: 'row' }, h('h1', { textContent: 'Universal Browser Sync' }), lockButton),
     h('div', { className: 'row' }, syncLine, syncButton),
+    sendSection,
+    h('h2', { textContent: 'Tabs on other devices' }),
     tabsSection,
   );
-  await renderTabs(tabsSection);
+  await Promise.all([renderSendTab(sendSection), renderTabs(tabsSection)]);
+}
+
+async function renderSendTab(section: HTMLElement): Promise<void> {
+  const [[active], devices] = await Promise.all([
+    browser.tabs.query({ active: true, currentWindow: true }),
+    send('getDevices', {}),
+  ]);
+  if (!active?.url || !isSyncableUrl(active.url) || devices.length === 0) {
+    render(section);
+    return;
+  }
+  const { url, title = url } = active;
+  const error = h('div', { className: 'error' });
+  const buttons = devices.map((d) => {
+    const button = h('button', { textContent: d.name });
+    button.onclick = async () => {
+      button.disabled = true;
+      error.textContent = '';
+      try {
+        await send('sendTab', { deviceId: d.id, url, title });
+        button.textContent = `Sent to ${d.name}`;
+      } catch (err) {
+        error.textContent = err instanceof Error ? err.message : String(err);
+        button.disabled = false;
+      }
+    };
+    return button;
+  });
+  render(section, h('h2', { textContent: 'Send this tab to' }), h('div', { className: 'send' }, ...buttons), error);
 }
 
 async function renderTabs(section: HTMLElement): Promise<void> {
@@ -85,7 +117,7 @@ async function renderTabs(section: HTMLElement): Promise<void> {
   render(
     section,
     ...devices.flatMap((d) => [
-      h('h2', { textContent: `${d.deviceName} · ${timeAgo(d.updated)}` }),
+      h('h3', { textContent: `${d.deviceName} · ${timeAgo(d.updated)}` }),
       h(
         'ul',
         { className: 'tabs' },

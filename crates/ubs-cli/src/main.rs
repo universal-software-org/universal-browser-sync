@@ -41,6 +41,10 @@ enum Command {
     Put { collection: String, natural_id: String, data: String, #[arg(long)] raw_id: bool },
     /// Print this device's ID.
     DeviceId,
+    /// Send a tab to another device of the account.
+    SendTab { device: String, url: String, #[arg(long, default_value = "")] title: String },
+    /// Show (and with --ack, acknowledge) commands sent to this device.
+    Commands { #[arg(long)] ack: bool },
     /// Download and decrypt all records in a collection.
     Get { collection: String, #[arg(long, default_value_t = 0)] since: i64 },
 }
@@ -98,6 +102,23 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Command::DeviceId => println!("{}", load(&cli.session)?.device_id),
+        Command::SendTab { device, url, title } => {
+            let s = load(&cli.session)?;
+            let title = if title.is_empty() { url.clone() } else { title };
+            println!("{}", s.send_tab(&device, &url, &title, "ubs-cli").await?.id);
+        }
+        Command::Commands { ack } => {
+            let s = load(&cli.session)?;
+            for (command, opened) in s.receive_commands().await? {
+                match opened {
+                    Ok(tab) => println!("{}\t{}\t{}\t{}", command.id, tab.sender_name, tab.url, tab.title),
+                    Err(e) => println!("{}\t<unreadable: {e}>", command.id),
+                }
+                if ack {
+                    s.client.ack_command(&command.id).await?;
+                }
+            }
+        }
         Command::Revoke { id } => load(&cli.session)?.client.revoke_device(&id).await?,
         Command::Collections => {
             for c in load(&cli.session)?.client.collections().await? {

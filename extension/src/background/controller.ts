@@ -1,0 +1,203 @@
+// Ties the background together: account state drives the push channel, push
+// events drive syncs and command processing, and the device list drives the
+// "Send to device" menu.
+import { browser } from 'wxt/browser';
+
+import type { Device } from '@/api/client';
+import { isSyncableUrl } from '@/collections/tabs';
+import type { Handlers } from '@/lib/messages';
+import { accountItem, devicesItem, remoteTabsItem, seenCommandsItem } from '@/lib/storage';
+import { CommandProcessor, type OpenTabCommand, sendTab } from '@/sync/commands';
+
+import { AccountManager, type BrowserName, NotUnlockedError } from './account';
+import { PushChannel } from './push';
+import { Syncer } from './sync';
+
+type MenuContexts = NonNullable<Parameters<typeof browser.contextMenus.create>[0]['contexts']>;
+
+const MENU_ROOT = 'ubs-send';
+const NOTIFICATION_PREFIX = 'ubs-tab:';
+const CHANGE_DEBOUNCE_MS = 1_000;
+
+export class Controller {
+  readonly account: AccountManager;
+  private readonly syncer: Syncer;
+  private push: PushChannel | undefined;
+  private changeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(private readonly browserName: BrowserName) {
+    this.account = new AccountManager(browserName);
+    this.syncer = new Syncer(this.account, browserName);
+  }
+
+  start(): void {
+    this.syncer.start(() => this.afterSync());
+    browser.contextMenus.onClicked.addListener((info, tab) => void this.onMenuClick(info, tab));
+    browser.notifications.onClicked.addListener((id) => void this.onNotificationClick(id));
+    void this.refreshPush();
+    void devicesItem.getValue().then((d) => this.rebuildMenus(d));
+  }
+
+  handlers(): Handlers {
+    return {
+      getStatus: () => this.account.status(),
+      signup: async (req) => {
+        const recoveryKey = await this.account.signup(req);
+        await this.onUnlocked();
+        return { recoveryKey };
+      },
+      login: async (req) => {
+        await this.account.login(req);
+        await this.onUnlocked();
+        return {};
+      },
+      unlock: async ({ passphrase }) => {
+        await this.account.unlock(passphrase);
+        await this.onUnlocked();
+        return {};
+      },
+      lock: async () => {
+        await this.account.lock();
+        await this.refreshPush();
+        return {};
+      },
+      logout: async () => {
+        await this.account.logout();
+        await this.afterSignOut();
+        return {};
+      },
+      syncNow: async () => {
+        const outcome = await this.syncer.syncAll();
+        await this.processCommands();
+        return outcome;
+      },
+      getRemoteTabs: async () => Object.values(await remoteTabsItem.getValue()).sort((a, b) => b.updated - a.updated),
+      getDevices: async () => (await devicesItem.getValue()).filter((d) => !d.current),
+      sendTab: async ({ deviceId, url, title }) => {
+        const { account, key, client } = await this.account.requireUnlocked();
+        await sendTab(client, key, account, deviceId, { url, title });
+        return {};
+      },
+    };
+  }
+
+  private async onUnlocked(): Promise<void> {
+    await this.refreshPush();
+    void this.syncer.syncAll();
+  }
+
+  /** Runs after every sync: picks up device-list changes and sign-outs. */
+  private async afterSync(): Promise<void> {
+    if (!(await accountItem.getValue())) return this.afterSignOut();
+    await this.refreshDevices();
+  }
+
+  private async afterSignOut(): Promise<void> {
+    await this.refreshPush();
+    await this.rebuildMenus([]);
+  }
+
+  /** Connects the push channel while unlocked, and disconnects otherwise. */
+  private async refreshPush(): Promise<void> {
+    const status = await this.account.status();
+    const account = await accountItem.getValue();
+    if (status.state !== 'unlocked' || !account) {
+      this.push?.stop();
+      this.push = undefined;
+      return;
+    }
+    const url = `${account.serverUrl.replace(/^http/, 'ws')}/v1/ws`;
+    if (this.push?.url === url && this.push.token === account.deviceToken) return;
+    this.push?.stop();
+    this.push = new PushChannel(url, account.deviceToken, {
+      onReady: () => {
+        void this.syncer.syncAll();
+        void this.processCommands();
+      },
+      onChanged: () => {
+        clearTimeout(this.changeTimer);
+        this.changeTimer = setTimeout(() => void this.syncer.syncAll(), CHANGE_DEBOUNCE_MS);
+      },
+      onCommand: () => void this.processCommands(),
+      onRevoked: () => void this.account.forget().then(() => this.afterSignOut()),
+    });
+    this.push.start();
+  }
+
+  async processCommands(): Promise<void> {
+    try {
+      const { account, key, client } = await this.account.requireUnlocked();
+      await new CommandProcessor({
+        api: client,
+        key,
+        deviceId: account.deviceId,
+        seen: seenCommandsItem,
+        openTab: (c) => this.openReceivedTab(c),
+      }).process();
+    } catch (err) {
+      if (!(err instanceof NotUnlockedError)) console.error('[ubs] processing commands failed', err);
+    }
+  }
+
+  private async openReceivedTab(command: OpenTabCommand): Promise<void> {
+    const tab = await browser.tabs.create({ url: command.url, active: false });
+    await browser.notifications.create(`${NOTIFICATION_PREFIX}${tab.id}`, {
+      type: 'basic',
+      iconUrl: browser.runtime.getURL('/icon/128.png'),
+      title: `Tab from ${command.senderName}`,
+      message: command.title,
+    });
+  }
+
+  private async onNotificationClick(id: string): Promise<void> {
+    if (!id.startsWith(NOTIFICATION_PREFIX)) return;
+    const tabId = Number(id.slice(NOTIFICATION_PREFIX.length));
+    const tab = await browser.tabs.update(tabId, { active: true }).catch(() => undefined);
+    if (tab?.windowId !== undefined) await browser.windows.update(tab.windowId, { focused: true });
+    await browser.notifications.clear(id);
+  }
+
+  private async refreshDevices(): Promise<void> {
+    try {
+      const { client } = await this.account.requireUnlocked();
+      const devices = await client.devices();
+      const previous = await devicesItem.getValue();
+      await devicesItem.setValue(devices);
+      if (JSON.stringify(previous) !== JSON.stringify(devices)) await this.rebuildMenus(devices);
+    } catch (err) {
+      if (!(err instanceof NotUnlockedError)) console.warn('[ubs] could not refresh devices', err);
+    }
+  }
+
+  private async rebuildMenus(devices: Device[]): Promise<void> {
+    await browser.contextMenus.removeAll();
+    const targets = devices.filter((d) => !d.current);
+    if (targets.length === 0) return;
+    // Firefox also offers the tab strip's context menu.
+    const contexts: MenuContexts = this.browserName === 'firefox' ? ['page', 'link', 'tab'] : ['page', 'link'];
+    const web = ['http://*/*', 'https://*/*'];
+    browser.contextMenus.create({ id: MENU_ROOT, title: 'Send to device', contexts, documentUrlPatterns: web });
+    for (const d of targets) {
+      browser.contextMenus.create({
+        id: `${MENU_ROOT}:${d.id}`,
+        parentId: MENU_ROOT,
+        title: d.name,
+        contexts,
+        documentUrlPatterns: web,
+      });
+    }
+  }
+
+  private async onMenuClick(info: Browser.contextMenus.OnClickData, tab?: Browser.tabs.Tab): Promise<void> {
+    const id = String(info.menuItemId);
+    if (!id.startsWith(`${MENU_ROOT}:`)) return;
+    const url = info.linkUrl ?? tab?.url;
+    const title = info.linkUrl ? (info.selectionText ?? info.linkUrl) : (tab?.title ?? url);
+    if (!url || !isSyncableUrl(url)) return;
+    try {
+      await this.handlers().sendTab({ type: 'sendTab', deviceId: id.slice(MENU_ROOT.length + 1), url, title: title ?? url });
+    } catch (err) {
+      console.error('[ubs] send tab failed', err);
+    }
+  }
+}

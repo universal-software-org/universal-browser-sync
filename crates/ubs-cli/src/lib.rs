@@ -154,6 +154,24 @@ impl Client {
     pub async fn delete_collection(&self, collection: &str) -> Result<()> {
         self.empty(self.request(Method::DELETE, &format!("/collections/{collection}"))).await
     }
+
+    pub async fn send_command(&self, target_device: &str, payload: Vec<u8>) -> Result<CommandCreated> {
+        let req = self.request(Method::POST, &format!("/devices/{target_device}/commands"));
+        self.json(Self::cbor_body(req, &CommandUpload { payload })?).await
+    }
+
+    pub async fn commands(&self) -> Result<Vec<Command>> {
+        self.cbor(self.request(Method::GET, "/commands")).await
+    }
+
+    pub async fn ack_command(&self, id: &str) -> Result<()> {
+        self.empty(self.request(Method::DELETE, &format!("/commands/{id}"))).await
+    }
+
+    /// `ws://` or `wss://` URL of the push channel.
+    pub fn push_url(&self) -> String {
+        format!("{}/v1/ws", self.base.replacen("http", "ws", 1))
+    }
 }
 
 /// A decrypted record.
@@ -181,6 +199,21 @@ pub struct Session {
 }
 
 pub const RECORD_SCHEMA: u16 = 1;
+pub const COMMANDS_COLLECTION: &str = "commands";
+pub const COMMAND_SCHEMA: u16 = 1;
+
+/// "Open this tab" command. The extension's `src/sync/commands.ts` defines the
+/// same JSON; both encrypt it with the *target* device ID as the record ID.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind", rename = "openTab")]
+pub struct OpenTab {
+    pub id: String,
+    pub url: String,
+    pub title: String,
+    pub sender_device_id: String,
+    pub sender_name: String,
+    pub sent: Timestamp,
+}
 
 impl Session {
     /// Creates an account. Returns the session and the recovery key to show the user once.
@@ -245,6 +278,44 @@ impl Session {
             })
             .collect();
         self.client.upload_records(collection, &uploads, if_unmodified_since).await
+    }
+
+    /// Encrypts an open-tab command for `target_device` and queues it.
+    pub async fn send_tab(&self, target_device: &str, url: &str, title: &str, sender_name: &str) -> Result<CommandCreated> {
+        let sent = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after 1970")
+            .as_millis() as Timestamp;
+        let command = OpenTab {
+            id: uuid::Uuid::new_v4().to_string(),
+            url: url.into(),
+            title: title.into(),
+            sender_device_id: self.device_id.clone(),
+            sender_name: sender_name.into(),
+            sent,
+        };
+        let json = serde_json::to_vec(&command).expect("command serializes");
+        let payload = self.account_key.collection_keys(COMMANDS_COLLECTION).encrypt(target_device, COMMAND_SCHEMA, &json);
+        self.client.send_command(target_device, payload).await
+    }
+
+    /// Fetches this device's commands and decrypts each one. Commands encrypted
+    /// for another device fail to decrypt.
+    pub async fn receive_commands(&self) -> Result<Vec<(Command, Result<OpenTab>)>> {
+        let keys = self.account_key.collection_keys(COMMANDS_COLLECTION);
+        Ok(self
+            .client
+            .commands()
+            .await?
+            .into_iter()
+            .map(|c| {
+                let opened = keys
+                    .decrypt(&self.device_id, COMMAND_SCHEMA, &c.payload)
+                    .map_err(ClientError::from)
+                    .and_then(|plain| serde_json::from_slice(&plain).map_err(|_| ClientError::Protocol("bad command JSON")));
+                (c, opened)
+            })
+            .collect())
     }
 
     /// Fetches and decrypts every record changed after `since`, following page cursors.

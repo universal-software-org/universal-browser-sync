@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use ubs_proto::{CollectionInfo, PageCursor, Record, RecordPage, RecordQuery, RecordUpload, UploadResult};
+use ubs_proto::{CollectionInfo, PageCursor, PushMessage, Record, RecordPage, RecordQuery, RecordUpload, UploadResult};
 use uuid::Uuid;
 
 use super::now_ms;
@@ -11,6 +11,7 @@ use crate::AppState;
 use crate::auth::DeviceAuth;
 use crate::cbor::Cbor;
 use crate::error::{ApiError, ApiResult, ErrorBody};
+use crate::push::{self, Event};
 
 pub const IF_UNMODIFIED_SINCE: &str = "x-if-unmodified-since";
 
@@ -156,6 +157,7 @@ pub async fn upload_records(
     .execute(&mut *tx)
     .await?;
     upsert_records(&mut tx, auth.account_id, &name, modified, batch).await?;
+    notify_changed(&mut tx, auth, &name).await?;
     tx.commit().await?;
     Ok(Cbor(UploadResult { modified }))
 }
@@ -234,10 +236,19 @@ pub async fn delete_collection(
     Path(name): Path<String>,
 ) -> ApiResult<StatusCode> {
     validate_collection(&name)?;
+    let mut tx = state.db.begin().await?;
     sqlx::query("DELETE FROM collections WHERE account_id = $1 AND name = $2")
         .bind(auth.account_id)
         .bind(&name)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    notify_changed(&mut tx, auth, &name).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Tells the account's other devices that `collection` changed.
+async fn notify_changed(tx: &mut sqlx::PgConnection, auth: DeviceAuth, collection: &str) -> ApiResult<()> {
+    let message = PushMessage::Changed { collections: vec![collection.to_owned()] };
+    push::notify(tx, &Event { account: auth.account_id, target: None, exclude: Some(auth.device_id), message }).await
 }

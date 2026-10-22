@@ -2,6 +2,7 @@
 // which owns all keys and network access.
 import { browser } from 'wxt/browser';
 
+import type { Device } from '@/api/client';
 import type { TabsRecord } from '@/collections/tabs';
 import type { LastSync } from '@/lib/storage';
 
@@ -31,6 +32,9 @@ interface Protocol {
   logout: { req: object; res: object };
   syncNow: { req: object; res: LastSync };
   getRemoteTabs: { req: object; res: TabsRecord[] };
+  /** Other devices on the account (excluding this one). */
+  getDevices: { req: object; res: Device[] };
+  sendTab: { req: { deviceId: string; url: string; title: string }; res: object };
 }
 
 export type MessageType = keyof Protocol;

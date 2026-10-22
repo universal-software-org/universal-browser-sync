@@ -340,13 +340,81 @@
         ]
       }
     },
+    "/v1/commands": {
+      "get": {
+        "tags": [
+          "commands"
+        ],
+        "summary": "Lists commands waiting for the calling device, oldest first.",
+        "operationId": "list_commands",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/cbor": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Command"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      }
+    },
+    "/v1/commands/{id}": {
+      "delete": {
+        "tags": [
+          "commands"
+        ],
+        "summary": "Acknowledges (deletes) a command once the device has handled it.",
+        "operationId": "ack_command",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      }
+    },
     "/v1/devices": {
       "get": {
         "tags": [
           "devices"
         ],
         "summary": "Lists the account's devices; `current` marks the caller.",
-        "operationId": "list",
+        "operationId": "list_devices",
         "responses": {
           "200": {
             "description": "",
@@ -375,7 +443,7 @@
           "devices"
         ],
         "summary": "Revokes a device: its token stops working immediately. Revoking the\ncalling device signs it out.",
-        "operationId": "revoke",
+        "operationId": "revoke_device",
         "parameters": [
           {
             "name": "id",
@@ -411,7 +479,7 @@
         "tags": [
           "devices"
         ],
-        "operationId": "rename",
+        "operationId": "rename_device",
         "parameters": [
           {
             "name": "id",
@@ -453,6 +521,73 @@
           }
         ]
       }
+    },
+    "/v1/devices/{id}/commands": {
+      "post": {
+        "tags": [
+          "commands"
+        ],
+        "summary": "Sends an encrypted command (e.g. \"open this tab\") to one of the account's devices.",
+        "operationId": "send_command",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Target device",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/cbor": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandCreated"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such device on this account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Target has too many pending commands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -477,6 +612,53 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "Command": {
+        "type": "object",
+        "required": [
+          "id",
+          "sender_device",
+          "created",
+          "payload"
+        ],
+        "properties": {
+          "created": {
+            "$ref": "#/components/schemas/i64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "string",
+            "format": "binary"
+          },
+          "sender_device": {
+            "type": "string"
+          }
+        }
+      },
+      "CommandCreated": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "CommandUpload": {
+        "type": "object",
+        "required": [
+          "payload"
+        ],
+        "properties": {
+          "payload": {
+            "type": "string",
+            "format": "binary"
           }
         }
       },

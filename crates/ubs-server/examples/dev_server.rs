@@ -10,8 +10,6 @@
 //! Prints `UBS_DEV_SERVER_READY <url>` once it accepts requests; the
 //! extension's integration tests wait for that line.
 
-use std::sync::Arc;
-
 use postgresql_embedded::{PostgreSQL, Settings as PgSettings};
 use ubs_server::config::{Limits, Registration};
 use ubs_server::{AppState, MIGRATOR, Settings};
@@ -45,7 +43,7 @@ async fn main() -> anyhow::Result<()> {
         registration: Registration::Open,
         limits: Limits::default(),
     };
-    let (router, _) = ubs_server::app(AppState { db, settings: Arc::new(settings) });
+    let (router, _) = ubs_server::app(AppState::new(db, settings));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     println!("UBS_DEV_SERVER_READY http://{}", listener.local_addr()?);
 

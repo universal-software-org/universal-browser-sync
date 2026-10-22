@@ -1,13 +1,16 @@
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use ubs_proto::{KdfParams, LoginRequest, NewDevice, PreloginRequest, PreloginResponse, SessionResponse, SignupRequest};
+use ubs_proto::{
+    KdfParams, LoginRequest, NewDevice, PreloginRequest, PreloginResponse, PushMessage, SessionResponse, SignupRequest,
+};
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::{self, DeviceAuth};
 use crate::config::Registration;
 use crate::error::{ApiError, ApiResult, ErrorBody};
+use crate::push::{self, Event};
 
 const SALT_LEN: usize = 16;
 const AUTH_KEY_LEN: usize = 32;
@@ -149,8 +152,11 @@ pub async fn login(State(state): State<AppState>, Json(req): Json<LoginRequest>)
 #[utoipa::path(delete, path = "/accounts", tag = "auth", security(("device_token" = [])),
     responses((status = 204)))]
 pub async fn delete_account(State(state): State<AppState>, auth: DeviceAuth) -> ApiResult<StatusCode> {
-    // Devices, collections and (through collections) records cascade.
-    sqlx::query("DELETE FROM accounts WHERE id = $1").bind(auth.account_id).execute(&state.db).await?;
+    let mut tx = state.db.begin().await?;
+    // Devices, commands, collections and (through collections) records cascade.
+    sqlx::query("DELETE FROM accounts WHERE id = $1").bind(auth.account_id).execute(&mut *tx).await?;
+    push::notify(&mut tx, &Event::to_account(auth.account_id, PushMessage::DeviceRevoked)).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

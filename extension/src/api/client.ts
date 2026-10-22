@@ -22,6 +22,7 @@ export type SignupRequest = Schemas['SignupRequest'];
 export type LoginRequest = Schemas['LoginRequest'];
 export type PreloginResponse = Schemas['PreloginResponse'];
 export type Device = Schemas['Device'];
+export type Command = Omit<Schemas['Command'], 'payload'> & { payload: Uint8Array };
 export type NewDevice = Schemas['NewDevice'];
 
 // Plain CBOR maps and byte strings only: cbor-x's record extension and typed
@@ -52,7 +53,7 @@ export class SyncClient {
 
   constructor(
     readonly baseUrl: string,
-    private readonly token?: string,
+    readonly token?: string,
   ) {
     this.json = createClient<paths>({ baseUrl: baseUrl.replace(/\/+$/, '') });
     if (token) {
@@ -99,12 +100,47 @@ export class SyncClient {
     await this.unwrap(this.json.DELETE('/v1/devices/{id}', { params: { path: { id } } }));
   }
 
-  private async cbor<T>(path: string, init: RequestInit = {}): Promise<T> {
+  /** Fetches a /v1 path with auth, throwing ApiError on non-2xx. */
+  private async raw(path: string, init: RequestInit = {}): Promise<Response> {
     const headers = new Headers(init.headers);
     if (this.token) headers.set('Authorization', `Bearer ${this.token}`);
     const resp = await fetch(`${this.baseUrl.replace(/\/+$/, '')}/v1${path}`, { ...init, headers });
     if (!resp.ok) throw await toApiError(resp);
+    return resp;
+  }
+
+  private async cbor<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const resp = await this.raw(path, init);
     return decoder.decode(new Uint8Array(await resp.arrayBuffer())) as T;
+  }
+
+  private cborBody(value: unknown): RequestInit {
+    return {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/cbor' },
+      body: encoder.encode(value) as Uint8Array<ArrayBuffer>,
+    };
+  }
+
+  /** Queues an encrypted command for another device; returns the command ID. */
+  async sendCommand(targetDevice: string, payload: Uint8Array): Promise<string> {
+    // CBOR request (raw ciphertext), JSON response.
+    const resp = await this.raw(`/devices/${encodeURIComponent(targetDevice)}/commands`, this.cborBody({ payload }));
+    return ((await resp.json()) as Schemas['CommandCreated']).id;
+  }
+
+  /** Commands waiting for this device, oldest first. */
+  commands(): Promise<Command[]> {
+    return this.cbor('/commands');
+  }
+
+  async ackCommand(id: string): Promise<void> {
+    await this.unwrap(this.json.DELETE('/v1/commands/{id}', { params: { path: { id } } }));
+  }
+
+  /** WebSocket URL of the push channel. */
+  pushUrl(): string {
+    return `${this.baseUrl.replace(/\/+$/, '').replace(/^http/, 'ws')}/v1/ws`;
   }
 
   getRecords(collection: string, query: RecordQuery): Promise<RecordPage> {
@@ -117,10 +153,7 @@ export class SyncClient {
   uploadRecords(collection: string, records: RecordUpload[], ifUnmodifiedSince?: number): Promise<UploadResult> {
     const headers: Record<string, string> = { 'Content-Type': 'application/cbor' };
     if (ifUnmodifiedSince !== undefined) headers['X-If-Unmodified-Since'] = String(ifUnmodifiedSince);
-    return this.cbor(`/collections/${encodeURIComponent(collection)}`, {
-      method: 'POST',
-      headers,
-      body: encoder.encode(records) as Uint8Array<ArrayBuffer>,
-    });
+    const init = this.cborBody(records);
+    return this.cbor(`/collections/${encodeURIComponent(collection)}`, { ...init, headers });
   }
 }

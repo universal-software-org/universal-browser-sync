@@ -1,13 +1,15 @@
 mod accounts;
+mod commands;
 mod devices;
 mod records;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use axum::routing::get;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::AppState;
+use crate::{AppState, push};
 
 pub fn v1() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -18,6 +20,11 @@ pub fn v1() -> OpenApiRouter<AppState> {
         .routes(routes!(devices::rename, devices::revoke))
         .routes(routes!(records::list_collections))
         .routes(routes!(records::get_records, records::upload_records, records::delete_collection))
+        .routes(routes!(commands::send))
+        .routes(routes!(commands::list))
+        .routes(routes!(commands::ack))
+        // WebSocket upgrade; not describable in OpenAPI.
+        .route("/ws", get(push::ws))
 }
 
 pub(crate) fn now_ms() -> i64 {

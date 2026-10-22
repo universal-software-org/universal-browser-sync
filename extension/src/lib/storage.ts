@@ -4,6 +4,7 @@
 // closes, so the unlocked account key is never written to disk.
 import { storage } from 'wxt/utils/storage';
 
+import type { Device } from '@/api/client';
 import type { TabsRecord } from '@/collections/tabs';
 import type { Cursor } from '@/sync/engine';
 
@@ -48,7 +49,22 @@ export const remoteTabsItem = storage.defineItem<Record<string, TabsRecord>>('lo
 /** JSON of the tabs snapshot last uploaded, to skip no-op uploads. */
 export const lastTabsUploadItem = storage.defineItem<string | null>('local:lastTabsUpload', { fallback: null });
 
+/** The account's devices as last fetched from the server. */
+export const devicesItem = storage.defineItem<Device[]>('local:devices', { fallback: [] });
+
+/** IDs of commands already handled, to ignore replays. */
+export const seenCommandsItem = storage.defineItem<string[]>('local:seenCommands', { fallback: [] });
+
 /** Clears everything tied to the signed-in account. */
 export async function clearAccountData(): Promise<void> {
-  await storage.removeItems([accountItem, accountKeyItem, cursorsItem, lastSyncItem, remoteTabsItem, lastTabsUploadItem]);
+  await storage.removeItems([
+    accountItem,
+    accountKeyItem,
+    cursorsItem,
+    lastSyncItem,
+    remoteTabsItem,
+    lastTabsUploadItem,
+    devicesItem,
+    seenCommandsItem,
+  ]);
 }

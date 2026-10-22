@@ -10,6 +10,9 @@ import path from 'node:path';
 
 import { repoRoot } from '../tests/dev-server';
 
+/** The extension API inside `page.evaluate` on an extension page. */
+declare const chrome: { runtime: { sendMessage(message: unknown): Promise<unknown> } };
+
 const extensionPath = path.resolve(import.meta.dirname, '../.output/chrome-mv3-e2e');
 const PASSPHRASE = 'correct horse battery staple';
 
@@ -80,4 +83,28 @@ test('sign up in the browser and exchange tabs with a CLI device', async () => {
   const pulled = ubs(session, 'get', 'tabs');
   expect(pulled).toContain(openUrl);
   expect(pulled).toContain('E2E Chromium');
+
+  // 5. Send tab, CLI -> browser: delivered over the push channel, the browser
+  //    opens it without any manual sync.
+  const browserDevice = ubs(session, 'devices')
+    .split('\n')
+    .find((line) => line.includes('E2E Chromium'))!
+    .trim()
+    .split(/\s+/)[0]!;
+  const sentUrl = `${server}/v1/collections?sent-from-cli`;
+  const opened = context.waitForEvent('page', { predicate: (p) => p.url() === sentUrl, timeout: 15_000 });
+  ubs(session, 'send-tab', browserDevice, sentUrl, '--title', 'Sent from the CLI');
+  await opened;
+
+  // 6. Send tab, browser -> CLI, through the background's sendTab handler (the
+  //    popup buttons send this message; they hide themselves here because the
+  //    popup, opened as a tab, is the active tab).
+  const reply = await popup.evaluate(
+    ([deviceId, url]) => chrome.runtime.sendMessage({ type: 'sendTab', deviceId, url, title: 'From the browser' }),
+    [cliDevice, 'https://example.org/from-browser'] as const,
+  );
+  expect(reply).toEqual({ ok: true, value: {} });
+  const inbox = ubs(session, 'commands', '--ack');
+  expect(inbox).toContain('E2E Chromium\thttps://example.org/from-browser\tFrom the browser');
+  expect(ubs(session, 'commands')).toBe(''); // acknowledged
 });

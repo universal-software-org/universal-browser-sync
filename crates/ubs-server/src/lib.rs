@@ -7,6 +7,7 @@ pub mod auth;
 pub mod cbor;
 pub mod config;
 pub mod error;
+pub mod push;
 pub mod routes;
 
 use std::sync::Arc;
@@ -24,6 +25,15 @@ pub use config::Settings;
 pub struct AppState {
     pub db: PgPool,
     pub settings: Arc<Settings>,
+    pub hub: Arc<push::Hub>,
+}
+
+impl AppState {
+    /// Also starts this replica's push listener.
+    pub fn new(db: PgPool, settings: Settings) -> Self {
+        let hub = push::Hub::start(db.clone());
+        AppState { db, settings: Arc::new(settings), hub }
+    }
 }
 
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
@@ -63,4 +73,24 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         .nest("/v1", routes::v1())
         .split_for_parts()
         .1
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn openapi_operation_ids_are_unique() {
+        // Generated clients key operations by ID; a duplicate silently gives
+        // one endpoint another's types.
+        let doc = super::openapi();
+        let mut seen = std::collections::HashMap::new();
+        for (path, item) in &doc.paths.paths {
+            let ops = [&item.get, &item.post, &item.put, &item.patch, &item.delete];
+            for op in ops.into_iter().flatten() {
+                let id = op.operation_id.clone().expect("every operation has an ID");
+                if let Some(other) = seen.insert(id.clone(), path.clone()) {
+                    panic!("operation ID {id:?} used by both {other} and {path}");
+                }
+            }
+        }
+    }
 }

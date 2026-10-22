@@ -1,5 +1,4 @@
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -76,7 +75,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         registration: args.registration,
         limits: Limits::default(),
     };
-    let (router, _) = ubs_server::app(AppState { db, settings: Arc::new(settings) });
+    let (router, _) = ubs_server::app(AppState::new(db, settings));
     let listener = tokio::net::TcpListener::bind(args.bind).await?;
     tracing::info!(addr = %args.bind, "listening");
     axum::serve(listener, router).with_graceful_shutdown(shutdown_signal()).await?;

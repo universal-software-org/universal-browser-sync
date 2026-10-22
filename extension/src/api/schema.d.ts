@@ -103,6 +103,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/commands": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists commands waiting for the calling device, oldest first. */
+        get: operations["list_commands"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/commands/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Acknowledges (deletes) a command once the device has handled it. */
+        delete: operations["ack_command"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/devices": {
         parameters: {
             query?: never;
@@ -111,7 +145,7 @@ export interface paths {
             cookie?: never;
         };
         /** Lists the account's devices; `current` marks the caller. */
-        get: operations["list"];
+        get: operations["list_devices"];
         put?: never;
         post?: never;
         delete?: never;
@@ -134,10 +168,27 @@ export interface paths {
          * Revokes a device: its token stops working immediately. Revoking the
          *     calling device signs it out.
          */
-        delete: operations["revoke"];
+        delete: operations["revoke_device"];
         options?: never;
         head?: never;
-        patch: operations["rename"];
+        patch: operations["rename_device"];
+        trace?: never;
+    };
+    "/v1/devices/{id}/commands": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sends an encrypted command (e.g. "open this tab") to one of the account's devices. */
+        post: operations["send_command"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
 }
@@ -149,6 +200,20 @@ export interface components {
         CollectionInfo: {
             last_modified: components["schemas"]["i64"];
             name: string;
+        };
+        Command: {
+            created: components["schemas"]["i64"];
+            id: string;
+            /** Format: binary */
+            payload: string;
+            sender_device: string;
+        };
+        CommandCreated: {
+            id: string;
+        };
+        CommandUpload: {
+            /** Format: binary */
+            payload: string;
         };
         Device: {
             browser: components["schemas"]["Browser"];
@@ -489,7 +554,7 @@ export interface operations {
             };
         };
     };
-    list: {
+    list_commands: {
         parameters: {
             query?: never;
             header?: never;
@@ -503,12 +568,12 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Device"][];
+                    "application/cbor": components["schemas"]["Command"][];
                 };
             };
         };
     };
-    revoke: {
+    ack_command: {
         parameters: {
             query?: never;
             header?: never;
@@ -535,7 +600,53 @@ export interface operations {
             };
         };
     };
-    rename: {
+    list_devices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Device"][];
+                };
+            };
+        };
+    };
+    revoke_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    rename_device: {
         parameters: {
             query?: never;
             header?: never;
@@ -557,6 +668,50 @@ export interface operations {
                 content?: never;
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    send_command: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target device */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/cbor": components["schemas"]["CommandUpload"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommandCreated"];
+                };
+            };
+            /** @description No such device on this account */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Target has too many pending commands */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

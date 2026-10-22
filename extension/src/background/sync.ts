@@ -13,14 +13,17 @@ const TAB_CHANGE_DEBOUNCE_MS = 5_000;
 
 export class Syncer {
   private tabTimer: ReturnType<typeof setTimeout> | undefined;
+  private afterSync: () => Promise<void> = async () => undefined;
 
   constructor(
     private readonly account: AccountManager,
     private readonly browserName: BrowserName,
   ) {}
 
-  /** Registers alarms and browser event listeners. Call once at background startup. */
-  start(): void {
+  /** Registers alarms and browser event listeners. Call once at background startup.
+   *  `afterSync` runs after every sync attempt, successful or not. */
+  start(afterSync?: () => Promise<void>): void {
+    if (afterSync) this.afterSync = afterSync;
     void browser.alarms.create(PERIODIC_ALARM, { periodInMinutes: 5 });
     browser.alarms.onAlarm.addListener((alarm) => {
       if (alarm.name === PERIODIC_ALARM) void this.syncAll();
@@ -44,6 +47,12 @@ export class Syncer {
 
   /** Syncs every collection. Never throws; the outcome is recorded as LastSync. */
   async syncAll(): Promise<LastSync> {
+    const outcome = await this.syncCollections();
+    await this.afterSync().catch((err: unknown) => console.warn('[ubs] after-sync hook failed', err));
+    return outcome;
+  }
+
+  private async syncCollections(): Promise<LastSync> {
     let outcome: LastSync;
     try {
       const { account, key, client } = await this.account.requireUnlocked();

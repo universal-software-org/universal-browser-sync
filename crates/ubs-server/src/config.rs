@@ -15,6 +15,9 @@ pub struct Limits {
     pub max_record_bytes: usize,
     pub default_page_size: u32,
     pub max_page_size: u32,
+    pub max_command_bytes: usize,
+    pub max_pending_commands: i64,
+    pub command_ttl_secs: u32,
 }
 
 impl Default for Limits {
@@ -25,6 +28,9 @@ impl Default for Limits {
             max_record_bytes: 256 * 1024,
             default_page_size: 1000,
             max_page_size: 5000,
+            max_command_bytes: 16 * 1024,
+            max_pending_commands: 200,
+            command_ttl_secs: 14 * 24 * 3600,
         }
     }
 }

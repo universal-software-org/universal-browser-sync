@@ -9,13 +9,17 @@
 //! stopped on drop at the end instead of leaking from a static.
 
 use std::future::Future;
-use std::sync::Arc;
 
+use futures_util::{SinkExt, StreamExt};
 use postgresql_embedded::PostgreSQL;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use ubs_client::{Client, PlainRecord, Session};
-use ubs_proto::{Browser, KdfParams, LoginRequest, NewDevice, RecordQuery, RecordUpload, SignupRequest};
+use ubs_proto::{
+    Browser, ClientMessage, KdfParams, LoginRequest, NewDevice, PushMessage, RecordQuery, RecordUpload, SignupRequest,
+};
 use ubs_server::config::{Limits, Registration};
 use ubs_server::{AppState, MIGRATOR, Settings};
 
@@ -56,9 +60,17 @@ struct TestServer {
 
 impl TestServer {
     async fn start(pg: &Postgres, registration: Registration, limits: Limits) -> TestServer {
-        let db = pg.fresh_db().await;
+        Self::serve(pg.fresh_db().await, registration, limits).await
+    }
+
+    /// A second server process sharing this one's database, as in a multi-replica deployment.
+    async fn replica(&self) -> TestServer {
+        Self::serve(self.db.clone(), Registration::Open, Limits::default()).await
+    }
+
+    async fn serve(db: PgPool, registration: Registration, limits: Limits) -> TestServer {
         let settings = Settings { server_secret: b"test-secret-test-secret-test-secret".to_vec(), registration, limits };
-        let (router, _) = ubs_server::app(AppState { db: db.clone(), settings: Arc::new(settings) });
+        let (router, _) = ubs_server::app(AppState::new(db.clone(), settings));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -116,6 +128,164 @@ async fn api() {
     scenario("accounts are isolated", accounts_are_isolated(&pg)).await;
     scenario("devices and revocation", devices_and_revocation(&pg)).await;
     scenario("account deletion", account_deletion(&pg)).await;
+    scenario("send-tab commands", commands(&pg)).await;
+    scenario("command validation", command_validation(&pg)).await;
+    scenario("push requires authentication", push_requires_auth(&pg)).await;
+    scenario("push targets the right devices", push_targets_devices(&pg)).await;
+    scenario("push reaches clients on other replicas", push_across_replicas(&pg)).await;
+    scenario("push disconnects revoked devices", push_revocation(&pg)).await;
+}
+
+type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn ws_raw(session: &Session) -> Ws {
+    tokio_tungstenite::connect_async(session.client.push_url()).await.expect("ws connect").0
+}
+
+async fn send_json(ws: &mut Ws, msg: &ClientMessage) {
+    ws.send(Message::text(serde_json::to_string(msg).unwrap())).await.unwrap();
+}
+
+/// Connects and authenticates a device's push channel.
+async fn push_channel(session: &Session) -> Ws {
+    let mut ws = ws_raw(session).await;
+    send_json(&mut ws, &ClientMessage::Auth { token: session.device_token.clone() }).await;
+    assert_eq!(next_push(&mut ws).await, Some(PushMessage::Ready));
+    ws
+}
+
+/// The next push message, or `None` if the server closed the connection.
+async fn next_push(ws: &mut Ws) -> Option<PushMessage> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match ws.next().await? {
+                Ok(Message::Text(t)) => return Some(serde_json::from_str(&t).expect("push JSON")),
+                Ok(Message::Close(_)) | Err(_) => return None,
+                Ok(_) => continue,
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for a push message")
+}
+
+async fn assert_silent(ws: &mut Ws) {
+    let quiet = tokio::time::timeout(std::time::Duration::from_millis(300), ws.next()).await;
+    assert!(quiet.is_err(), "unexpected push message: {quiet:?}");
+}
+
+async fn commands(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("cmd@example.com").await;
+    let b = srv.login("cmd@example.com").await;
+
+    let sent = a.client.send_command(&b.device_id, b"encrypted open-tab".to_vec()).await.unwrap();
+    assert!(a.client.commands().await.unwrap().is_empty(), "sender's own queue is untouched");
+    let inbox = b.client.commands().await.unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!((inbox[0].id.as_str(), inbox[0].sender_device.as_str()), (sent.id.as_str(), a.device_id.as_str()));
+    assert_eq!(inbox[0].payload, b"encrypted open-tab");
+
+    // Only the target can acknowledge.
+    assert_eq!(a.client.ack_command(&sent.id).await.err().unwrap().code(), Some("not_found"));
+    b.client.ack_command(&sent.id).await.unwrap();
+    assert!(b.client.commands().await.unwrap().is_empty());
+
+    // Expired commands are hidden; revoking the target drops its queue.
+    a.client.send_command(&b.device_id, b"old".to_vec()).await.unwrap();
+    sqlx::query("UPDATE commands SET expires_at = now() - interval '1 second'").execute(&srv.db).await.unwrap();
+    assert!(b.client.commands().await.unwrap().is_empty());
+    a.client.send_command(&b.device_id, b"pending".to_vec()).await.unwrap();
+    a.client.revoke_device(&b.device_id).await.unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM commands").fetch_one(&srv.db).await.unwrap();
+    assert_eq!(left, 0);
+}
+
+async fn command_validation(pg: &Postgres) {
+    let limits = Limits { max_command_bytes: 100, max_pending_commands: 3, ..Limits::default() };
+    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let a = srv.signup("cmdv@example.com").await;
+    let b = srv.login("cmdv@example.com").await;
+    let other = srv.signup("cmdv-other@example.com").await;
+
+    let code = |r: ubs_client::Result<ubs_proto::CommandCreated>| r.err().unwrap().code().map(str::to_owned);
+    assert_eq!(code(a.client.send_command(&other.device_id, b"x".to_vec()).await).as_deref(), Some("not_found"));
+    assert_eq!(code(a.client.send_command(&b.device_id, vec![0; 101]).await).as_deref(), Some("too_large"));
+    assert_eq!(code(a.client.send_command(&b.device_id, vec![]).await).as_deref(), Some("bad_request"));
+    for _ in 0..3 {
+        a.client.send_command(&b.device_id, b"x".to_vec()).await.unwrap();
+    }
+    assert_eq!(code(a.client.send_command(&b.device_id, b"x".to_vec()).await).as_deref(), Some("too_many_commands"));
+}
+
+async fn push_requires_auth(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("ws-auth@example.com").await;
+    let mut ws = ws_raw(&a).await;
+    send_json(&mut ws, &ClientMessage::Auth { token: "not-a-token".into() }).await;
+    assert_eq!(next_push(&mut ws).await, None, "bad token closes the socket");
+
+    let mut ws = ws_raw(&a).await;
+    send_json(&mut ws, &ClientMessage::Ping).await;
+    assert_eq!(next_push(&mut ws).await, None, "anything but auth first closes the socket");
+
+    let mut ws = push_channel(&a).await;
+    send_json(&mut ws, &ClientMessage::Ping).await;
+    assert_eq!(next_push(&mut ws).await, Some(PushMessage::Pong));
+}
+
+async fn push_targets_devices(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("ws-fan@example.com").await;
+    let b = srv.login("ws-fan@example.com").await;
+    let c = srv.login("ws-fan@example.com").await;
+    let stranger = srv.signup("ws-stranger@example.com").await;
+    let (mut wa, mut wb, mut wc, mut ws) =
+        (push_channel(&a).await, push_channel(&b).await, push_channel(&c).await, push_channel(&stranger).await);
+
+    a.push("tabs", &[rec("r", "x")], None).await.unwrap();
+    let changed = Some(PushMessage::Changed { collections: vec!["tabs".into()] });
+    assert_eq!(next_push(&mut wb).await, changed);
+    assert_eq!(next_push(&mut wc).await, changed);
+    assert_silent(&mut wa).await; // the writer already knows
+    assert_silent(&mut ws).await; // other accounts hear nothing
+
+    a.client.send_command(&c.device_id, b"open".to_vec()).await.unwrap();
+    assert_eq!(next_push(&mut wc).await, Some(PushMessage::Command));
+    assert_silent(&mut wb).await;
+
+    // A failed (412) write must not notify anyone.
+    let stale = a.push("tabs", &[rec("r", "y")], Some(0)).await;
+    assert!(stale.is_err());
+    assert_silent(&mut wb).await;
+}
+
+async fn push_across_replicas(pg: &Postgres) {
+    let one = TestServer::new(pg).await;
+    let two = one.replica().await;
+    let a = one.signup("ws-replica@example.com").await;
+    let b = Session::login(two.client(), "ws-replica@example.com", PASS, device("b")).await.unwrap();
+    let mut wb = push_channel(&b).await; // connected to replica two
+
+    a.push("bookmarks", &[rec("r", "x")], None).await.unwrap(); // written through replica one
+    assert_eq!(next_push(&mut wb).await, Some(PushMessage::Changed { collections: vec!["bookmarks".into()] }));
+}
+
+async fn push_revocation(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("ws-revoke@example.com").await;
+    let b = srv.login("ws-revoke@example.com").await;
+    let mut wb = push_channel(&b).await;
+
+    a.client.revoke_device(&b.device_id).await.unwrap();
+    assert_eq!(next_push(&mut wb).await, Some(PushMessage::DeviceRevoked));
+    assert_eq!(next_push(&mut wb).await, None, "server closes after revocation");
+
+    // Deleting the account disconnects every device.
+    let c = srv.login("ws-revoke@example.com").await;
+    let mut wc = push_channel(&c).await;
+    a.client.delete_account().await.unwrap();
+    assert_eq!(next_push(&mut wc).await, Some(PushMessage::DeviceRevoked));
 }
 
 async fn signup_login_and_unlock(pg: &Postgres) {
