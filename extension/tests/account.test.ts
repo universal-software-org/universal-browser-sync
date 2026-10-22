@@ -7,6 +7,7 @@ import { Syncer } from '@/background/sync';
 import { LoginKeys } from '@/crypto';
 import { accountItem, accountKeyItem } from '@/lib/storage';
 
+import { FakeBookmarks } from './fake-bookmarks';
 import { PASSPHRASE, serverUrl, uniqueLogin } from './helpers';
 
 function creds(login: string, passphrase = PASSPHRASE) {
@@ -76,6 +77,9 @@ describe('Syncer', () => {
   beforeEach(() => {
     // The fake browser has no history backend; an empty history is enough here.
     vi.spyOn(fakeBrowser.history, 'search').mockImplementation((async () => []) as never);
+    // Nor a bookmarks backend: delegate to the in-memory one the bookmark tests use.
+    const bookmarks = new FakeBookmarks('firefox');
+    vi.spyOn(fakeBrowser.bookmarks, 'getTree').mockImplementation((() => bookmarks.getTree()) as never);
   });
 
   it('syncs the open tabs of a signed-in device', async () => {

@@ -1,0 +1,545 @@
+// Bookmarks: one record per item, keyed by a random sync GUID. Items record
+// their parent; folders also list their children, used only for ordering.
+// The four roots have fixed GUIDs shared across browsers.
+//
+// Local changes are found by diffing the live tree against a mirror of the last
+// synced remote state, not by listening to events: our own writes then need no
+// echo suppression, and changes made while the extension slept are not missed.
+//
+// Each sync: pulled records are staged (applyIncoming), applied to the local
+// tree parents-first (start of collectOutgoing), then the tree is diffed
+// against the mirror to produce uploads.
+//
+// Conflicts: an item changed both locally and remotely keeps the local version
+// (it differs from the mirror, so it is re-uploaded). Changed-vs-deleted keeps
+// the change. A folder deleted remotely keeps locally changed contents by
+// moving them to its parent.
+import type { BookmarkMirrorEntry, BookmarkStore } from '@/lib/db';
+import type { Collection, Incoming, Outgoing } from '@/sync/engine';
+
+export const BOOKMARKS_SCHEMA = 1;
+export const ROOT_GUIDS = ['toolbar', 'other', 'mobile', 'menu'] as const;
+export type RootGuid = (typeof ROOT_GUIDS)[number];
+/** Parent of the roots in records. */
+export const PLACES = 'places';
+const MAX_TITLE = 1024;
+const MAX_URL = 8192;
+/** Title of the folder that holds Firefox's Bookmarks Menu in Chrome. */
+export const CHROME_MENU_FOLDER_TITLE = 'Bookmarks Menu';
+
+export type BookmarkRecord =
+  | { type: 'folder'; parentId: string; title: string; children: string[] }
+  | { type: 'bookmark'; parentId: string; title: string; url: string }
+  | { type: 'separator'; parentId: string };
+
+/** A node as returned by `browser.bookmarks` (the fields we use, in both browsers). */
+export interface BookmarkNode {
+  id: string;
+  parentId?: string;
+  index?: number;
+  title: string;
+  url?: string;
+  /** Firefox only. */
+  type?: 'bookmark' | 'folder' | 'separator';
+  /** Chrome 134+: which permanent folder this is. */
+  folderType?: string;
+  /** Chrome: account-storage nodes, synced by Google rather than locally owned. */
+  syncing?: boolean;
+  unmodifiable?: string;
+  children?: BookmarkNode[];
+}
+
+/** The parts of `browser.bookmarks` the collection uses. */
+export interface BookmarksApi {
+  getTree(): Promise<BookmarkNode[]>;
+  getChildren(id: string): Promise<BookmarkNode[]>;
+  create(details: { parentId: string; index?: number; title?: string; url?: string; type?: 'separator' }): Promise<BookmarkNode>;
+  update(id: string, changes: { title?: string; url?: string }): Promise<unknown>;
+  move(id: string, destination: { parentId?: string; index?: number }): Promise<unknown>;
+  remove(id: string): Promise<void>;
+  removeTree(id: string): Promise<void>;
+}
+
+export type Flavor = 'firefox' | 'chrome';
+
+export interface BookmarksDeps {
+  api: BookmarksApi;
+  store: BookmarkStore;
+  flavor: Flavor;
+  newGuid?(): string;
+}
+
+/** Bookmark URLs worth syncing; others (place: queries, file:, about:) stay local. */
+export function isSyncableBookmarkUrl(url: string): boolean {
+  return /^(https?|ftp|javascript):/i.test(url) && url.length <= MAX_URL;
+}
+
+export function randomGuid(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(9));
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+const isRoot = (guid: string): guid is RootGuid => (ROOT_GUIDS as readonly string[]).includes(guid);
+
+/** Validates a decrypted record. */
+export function parseBookmarkRecord(data: unknown): BookmarkRecord | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const d = data as Record<string, unknown>;
+  if (typeof d.parentId !== 'string' || d.parentId.length === 0 || d.parentId.length > 64) return null;
+  const title = typeof d.title === 'string' ? d.title.slice(0, MAX_TITLE) : '';
+  switch (d.type) {
+    case 'folder': {
+      if (!Array.isArray(d.children)) return null;
+      const children = [...new Set(d.children.filter((c): c is string => typeof c === 'string' && c.length <= 64))];
+      return { type: 'folder', parentId: d.parentId, title, children };
+    }
+    case 'bookmark':
+      if (typeof d.url !== 'string' || !isSyncableBookmarkUrl(d.url)) return null;
+      return { type: 'bookmark', parentId: d.parentId, title, url: d.url };
+    case 'separator':
+      return { type: 'separator', parentId: d.parentId };
+    default:
+      return null;
+  }
+}
+
+function sameRecord(a: BookmarkRecord | undefined, b: BookmarkRecord | undefined): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function kindOf(node: BookmarkNode): 'folder' | 'bookmark' | 'separator' {
+  if (node.type) return node.type;
+  return node.url === undefined ? 'folder' : 'bookmark';
+}
+
+/** Whether a local node takes part in sync at all. */
+function isSyncableNode(node: BookmarkNode): boolean {
+  const kind = kindOf(node);
+  if (kind === 'bookmark') return isSyncableBookmarkUrl(node.url ?? '');
+  return !node.unmodifiable;
+}
+
+/** Snapshot of the local tree with the GUID mapping applied. */
+class LocalTree {
+  readonly nodes = new Map<string, BookmarkNode>();
+  readonly roots = new Map<RootGuid, string>();
+  readonly guidOf = new Map<string, string>();
+
+  constructor(
+    tree: BookmarkNode[],
+    flavor: Flavor,
+    readonly map: Map<string, string>,
+  ) {
+    const index = (n: BookmarkNode) => {
+      this.nodes.set(n.id, n);
+      n.children?.forEach(index);
+    };
+    tree.forEach(index);
+    for (const [guid, id] of map) if (this.nodes.has(id)) this.guidOf.set(id, guid);
+
+    const top = tree[0]?.children ?? [];
+    if (flavor === 'firefox') {
+      const ids: Record<string, RootGuid> = {
+        toolbar_____: 'toolbar',
+        unfiled_____: 'other',
+        mobile______: 'mobile',
+        menu________: 'menu',
+      };
+      for (const n of top) if (ids[n.id]) this.roots.set(ids[n.id]!, n.id);
+    } else {
+      const kinds: Record<string, RootGuid> = { 'bookmarks-bar': 'toolbar', other: 'other', mobile: 'mobile' };
+      const legacy: Record<string, string> = { '1': 'bookmarks-bar', '2': 'other', '3': 'mobile' };
+      // Prefer local storage over Google-account storage when Chrome shows both.
+      for (const n of [...top].sort((a, b) => Number(!!a.syncing) - Number(!!b.syncing))) {
+        const root = kinds[n.folderType ?? legacy[n.id] ?? ''];
+        if (root && !n.unmodifiable && !this.roots.has(root)) this.roots.set(root, n.id);
+      }
+      // Firefox's Bookmarks Menu lives in an ordinary folder on Chrome.
+      const menu = map.get('menu');
+      if (menu && this.nodes.has(menu)) this.roots.set('menu', menu);
+    }
+    for (const [guid, id] of this.roots) this.guidOf.set(id, guid);
+  }
+
+  node(guid: string): BookmarkNode | undefined {
+    const id = this.roots.get(guid as RootGuid) ?? this.map.get(guid);
+    return id === undefined ? undefined : this.nodes.get(id);
+  }
+
+  // Keep the snapshot in step with our own writes instead of re-reading the tree.
+
+  added(node: BookmarkNode, guid: string): void {
+    const n = { ...node, children: node.url === undefined && node.type !== 'separator' ? [] : undefined };
+    this.nodes.set(n.id, n);
+    this.nodes.get(n.parentId!)?.children?.push(n);
+    this.map.set(guid, n.id);
+    this.guidOf.set(n.id, guid);
+  }
+
+  /** An existing, unmapped node now stands for `guid`. */
+  adopted(id: string, guid: string): void {
+    this.map.set(guid, id);
+    this.guidOf.set(id, guid);
+  }
+
+  moved(id: string, parentId: string): void {
+    const n = this.nodes.get(id);
+    if (!n) return;
+    const old = this.nodes.get(n.parentId ?? '');
+    if (old?.children) old.children = old.children.filter((c) => c.id !== id);
+    n.parentId = parentId;
+    this.nodes.get(parentId)?.children?.push(n);
+  }
+
+  removed(id: string): void {
+    const n = this.nodes.get(id);
+    if (!n) return;
+    const parent = this.nodes.get(n.parentId ?? '');
+    if (parent?.children) parent.children = parent.children.filter((c) => c.id !== id);
+    const drop = (x: BookmarkNode) => {
+      this.nodes.delete(x.id);
+      this.guidOf.delete(x.id);
+      x.children?.forEach(drop);
+    };
+    drop(n);
+  }
+}
+
+export class BookmarksCollection implements Collection {
+  readonly name = 'bookmarks';
+  readonly schema = BOOKMARKS_SCHEMA;
+
+  constructor(private readonly deps: BookmarksDeps) {}
+
+  private newGuid(): string {
+    return (this.deps.newGuid ?? randomGuid)();
+  }
+
+  async applyIncoming(records: Incoming[]): Promise<void> {
+    for (const r of records) {
+      if (r.schema !== BOOKMARKS_SCHEMA) continue;
+      const record = r.deleted ? null : parseBookmarkRecord(r.data);
+      if (r.deleted || record) await this.deps.store.stage(r.id, record);
+    }
+  }
+
+  async collectOutgoing(): Promise<Outgoing[]> {
+    await this.applyStaged();
+    return this.diff();
+  }
+
+  async onUploaded(records: Outgoing[]): Promise<void> {
+    for (const r of records) {
+      if (r.data === null) {
+        await this.deps.store.deleteMirror(r.id);
+        await this.deps.store.deleteMap(r.id);
+      } else {
+        await this.deps.store.putMirror(r.id, { record: r.data as BookmarkRecord });
+      }
+    }
+  }
+
+  private async loadTree(): Promise<LocalTree> {
+    return new LocalTree(await this.deps.api.getTree(), this.deps.flavor, await this.deps.store.allMap());
+  }
+
+  /** The record a local node would upload now. */
+  private recordFor(tree: LocalTree, node: BookmarkNode, guid: string, mirror: Map<string, BookmarkMirrorEntry>): BookmarkRecord {
+    if (isRoot(guid)) {
+      return { type: 'folder', parentId: PLACES, title: '', children: this.childGuids(tree, node, mirror) };
+    }
+    const parentId = tree.guidOf.get(node.parentId ?? '') ?? 'other';
+    const kind = kindOf(node);
+    if (kind === 'separator') return { type: 'separator', parentId };
+    const title = (node.title ?? '').slice(0, MAX_TITLE);
+    if (kind === 'bookmark') return { type: 'bookmark', parentId, title, url: node.url! };
+    return { type: 'folder', parentId, title, children: this.childGuids(tree, node, mirror) };
+  }
+
+  /** GUIDs of a folder's synced children, in order. Children this browser
+   *  cannot hold are kept where the mirror had them, so they aren't dropped. */
+  private childGuids(tree: LocalTree, folder: BookmarkNode, mirror: Map<string, BookmarkMirrorEntry>): string[] {
+    const local = (folder.children ?? [])
+      .filter(isSyncableNode)
+      .map((c) => tree.guidOf.get(c.id))
+      .filter((g): g is string => g !== undefined && !isRoot(g));
+    const folderGuid = tree.guidOf.get(folder.id);
+    const previous = folderGuid ? mirror.get(folderGuid)?.record : undefined;
+    if (previous?.type !== 'folder') return local;
+    const result = [...local];
+    previous.children.forEach((child, i) => {
+      if (!mirror.get(child)?.unrepresentable || result.includes(child)) return;
+      const before = previous.children.slice(0, i).reverse().find((g) => result.includes(g));
+      result.splice(before === undefined ? 0 : result.indexOf(before) + 1, 0, child);
+    });
+    return result;
+  }
+
+  private async applyStaged(): Promise<void> {
+    const staged = await this.deps.store.allStaged();
+    if (staged.size === 0) return;
+    const { api, store } = this.deps;
+    const mirror = await store.allMirror();
+    let tree = await this.loadTree();
+
+    // The full remote state: the mirror overlaid with what was just pulled.
+    const remote = new Map<string, BookmarkRecord>([...mirror].map(([g, e]) => [g, e.record]));
+    for (const [g, r] of staged) {
+      if (r) remote.set(g, r);
+      else remote.delete(g);
+    }
+
+    // Decide conflicts against the mirror *before* touching anything.
+    const changedLocally = new Set<string>();
+    for (const guid of staged.keys()) {
+      const node = tree.node(guid);
+      if (node && !sameRecord(this.recordFor(tree, node, guid, mirror), mirror.get(guid)?.record)) {
+        changedLocally.add(guid);
+      }
+    }
+
+    const claimed = new Set<string>(tree.map.values());
+    for (const guid of applyOrder(remote, staged)) {
+      const record = staged.get(guid) ?? null;
+      try {
+        await this.applyOne(tree, guid, record, changedLocally.has(guid), mirror, claimed);
+      } catch (err) {
+        // e.g. a concurrent move that would put a folder inside itself. Keep
+        // the local state; recording the remote version as seen makes the
+        // diff upload the local one, which settles the conflict.
+        console.warn('[ubs] could not apply bookmark change', guid, err);
+        if (record) await store.putMirror(guid, { record });
+      }
+    }
+
+    // Order children as the remote folders list them, unless changed locally.
+    tree = await this.loadTree();
+    for (const [guid, record] of staged) {
+      if (record?.type !== 'folder' || changedLocally.has(guid)) continue;
+      const folder = tree.node(guid);
+      if (folder) await this.reorder(folder.id, record.children.map((g) => tree.node(g)?.id));
+    }
+    await store.clearStaged();
+  }
+
+  private async applyOne(
+    tree: LocalTree,
+    guid: string,
+    record: BookmarkRecord | null,
+    changedLocally: boolean,
+    mirror: Map<string, BookmarkMirrorEntry>,
+    claimed: Set<string>,
+  ): Promise<void> {
+    const { api, store } = this.deps;
+    if (isRoot(guid)) {
+      if (record) await store.putMirror(guid, { record });
+      return;
+    }
+    const node = tree.node(guid);
+    if (!record) {
+      if (node && !changedLocally) await this.removeLocal(tree, node, mirror);
+      await store.deleteMirror(guid);
+      await store.deleteMap(guid);
+      tree.map.delete(guid);
+      return;
+    }
+
+    const parentId = await this.localParent(tree, record.parentId);
+    if (!node) {
+      const local = await this.createLocal(tree, parentId, record, claimed);
+      if (local) {
+        claimed.add(local.node.id);
+        await store.setMap(guid, local.node.id);
+        if (local.adopted) tree.adopted(local.node.id, guid);
+        else tree.added(local.node, guid);
+        await store.putMirror(guid, { record });
+      } else {
+        await store.putMirror(guid, { record, unrepresentable: true });
+      }
+      return;
+    }
+    if (!changedLocally) {
+      if (record.type === 'bookmark' && (node.title !== record.title || node.url !== record.url)) {
+        await api.update(node.id, { title: record.title, url: record.url });
+        Object.assign(node, { title: record.title, url: record.url });
+      } else if (record.type === 'folder' && node.title !== record.title) {
+        await api.update(node.id, { title: record.title });
+        node.title = record.title;
+      }
+      if (node.parentId !== parentId) {
+        await api.move(node.id, { parentId });
+        tree.moved(node.id, parentId);
+      }
+    }
+    await store.putMirror(guid, { record });
+  }
+
+  /** Native ID of the folder a record's parent GUID refers to; creates Chrome's
+   *  menu folder on demand and falls back to "other" for unknown parents. */
+  private async localParent(tree: LocalTree, parentGuid: string): Promise<string> {
+    const existing = tree.node(parentGuid);
+    if (existing) return existing.id;
+    if (parentGuid === 'menu' && this.deps.flavor === 'chrome') {
+      const folder = await this.deps.api.create({ parentId: tree.roots.get('other')!, title: CHROME_MENU_FOLDER_TITLE });
+      await this.deps.store.setMap('menu', folder.id);
+      tree.added(folder, 'menu');
+      tree.roots.set('menu', folder.id);
+      return folder.id;
+    }
+    return tree.roots.get('other')!;
+  }
+
+  /** Creates a node for `record`, or adopts an identical unmapped one (first
+   *  sync of a browser that already had the same bookmarks). Returns the node,
+   *  or undefined if this browser cannot hold it. */
+  private async createLocal(
+    tree: LocalTree,
+    parentId: string,
+    record: BookmarkRecord,
+    claimed: Set<string>,
+  ): Promise<{ node: BookmarkNode; adopted: boolean } | undefined> {
+    const twin = tree.nodes.get(parentId)?.children?.find(
+      (c) =>
+        !claimed.has(c.id) &&
+        !tree.guidOf.has(c.id) &&
+        kindOf(c) === record.type &&
+        (record.type === 'separator' || c.title === record.title) &&
+        (record.type !== 'bookmark' || c.url === record.url),
+    );
+    if (twin) return { node: twin, adopted: true };
+    if (record.type === 'separator') {
+      if (this.deps.flavor === 'chrome') return undefined;
+      return { node: await this.deps.api.create({ parentId, type: 'separator' }), adopted: false };
+    }
+    try {
+      const node = await this.deps.api.create({
+        parentId,
+        title: record.title,
+        ...(record.type === 'bookmark' ? { url: record.url } : {}),
+      });
+      return { node, adopted: false };
+    } catch (err) {
+      // e.g. a javascript: bookmarklet in a browser that refuses them.
+      console.warn('[ubs] cannot create bookmark here', err);
+      return undefined;
+    }
+  }
+
+  /** Removes a node for a remote deletion, keeping descendants changed locally
+   *  (or created locally) by moving them to the node's parent first. */
+  private async removeLocal(tree: LocalTree, node: BookmarkNode, mirror: Map<string, BookmarkMirrorEntry>): Promise<void> {
+    const survivors: BookmarkNode[] = [];
+    const walk = (n: BookmarkNode) => {
+      for (const c of n.children ?? []) {
+        if (!isSyncableNode(c)) continue;
+        const guid = tree.guidOf.get(c.id);
+        if (!guid || !sameRecord(this.recordFor(tree, c, guid, mirror), mirror.get(guid)?.record)) survivors.push(c);
+        else walk(c);
+      }
+    };
+    walk(node);
+    for (const s of survivors) {
+      await this.deps.api.move(s.id, { parentId: node.parentId });
+      tree.moved(s.id, node.parentId!);
+    }
+    if (kindOf(node) === 'folder') await this.deps.api.removeTree(node.id);
+    else await this.deps.api.remove(node.id);
+    tree.removed(node.id);
+  }
+
+  /** Moves children into `order` (unknown entries skipped), others after. Each
+   *  move goes upward, which both browsers index the same way. */
+  private async reorder(folderId: string, order: Array<string | undefined>): Promise<void> {
+    const current = (await this.deps.api.getChildren(folderId)).map((c) => c.id);
+    const wanted = order.filter((id): id is string => id !== undefined && current.includes(id));
+    for (let i = 0; i < wanted.length; i++) {
+      const at = current.indexOf(wanted[i]!);
+      if (at === i) continue;
+      await this.deps.api.move(wanted[i]!, { parentId: folderId, index: i });
+      current.splice(at, 1);
+      current.splice(i, 0, wanted[i]!);
+    }
+  }
+
+  /** Local items that differ from the mirror, plus deletions. */
+  private async diff(): Promise<Outgoing[]> {
+    const { store } = this.deps;
+    const tree = await this.loadTree();
+    const mirror = await store.allMirror();
+
+    // Give new local items GUIDs first, so folders can list them.
+    const visit = async (node: BookmarkNode) => {
+      for (const c of node.children ?? []) {
+        if (!isSyncableNode(c)) continue;
+        if (!tree.guidOf.has(c.id)) {
+          const guid = this.newGuid();
+          await store.setMap(guid, c.id);
+          tree.map.set(guid, c.id);
+          tree.guidOf.set(c.id, guid);
+        }
+        await visit(c);
+      }
+    };
+    for (const id of tree.roots.values()) await visit(tree.nodes.get(id)!);
+
+    const out: Outgoing[] = [];
+    const seen = new Set<string>();
+    const emit = (node: BookmarkNode, guid: string) => {
+      seen.add(guid);
+      const record = this.recordFor(tree, node, guid, mirror);
+      if (!sameRecord(record, mirror.get(guid)?.record)) out.push({ id: guid, data: record });
+    };
+    const walk = (node: BookmarkNode) => {
+      for (const c of node.children ?? []) {
+        const guid = isSyncableNode(c) ? tree.guidOf.get(c.id) : undefined;
+        if (!guid || isRoot(guid)) continue;
+        emit(c, guid);
+        walk(c);
+      }
+    };
+    for (const [root, id] of tree.roots) {
+      const node = tree.nodes.get(id)!;
+      emit(node, root);
+      walk(node);
+    }
+
+    // Mapped items that are gone locally were deleted here.
+    for (const [guid, id] of tree.map) {
+      if (seen.has(guid) || tree.nodes.has(id)) continue;
+      if (isRoot(guid)) {
+        // Chrome's menu folder was deleted; its contents produce their own deletions.
+        await store.deleteMap(guid);
+      } else if (mirror.has(guid)) {
+        out.push({ id: guid, data: null });
+      } else {
+        await store.deleteMap(guid); // created and deleted between syncs
+      }
+    }
+    return out;
+  }
+}
+
+/** Staged GUIDs ordered parents-first by walking the remote tree from the
+ *  roots; anything unreachable (orphans, deletions) comes last. */
+export function applyOrder(remote: Map<string, BookmarkRecord>, staged: Map<string, unknown>): string[] {
+  const byParent = new Map<string, string[]>();
+  for (const [g, r] of remote) {
+    const siblings = byParent.get(r.parentId);
+    if (siblings) siblings.push(g);
+    else byParent.set(r.parentId, [g]);
+  }
+  const order: string[] = [];
+  const visited = new Set<string>();
+  const walk = (guid: string) => {
+    if (visited.has(guid)) return;
+    visited.add(guid);
+    if (staged.has(guid)) order.push(guid);
+    const record = remote.get(guid);
+    if (record?.type === 'folder') record.children.forEach(walk);
+    // Items whose parent doesn't list them still follow their parent.
+    byParent.get(guid)?.forEach(walk);
+  };
+  ROOT_GUIDS.forEach(walk);
+  for (const guid of staged.keys()) if (!visited.has(guid)) order.push(guid);
+  return order;
+}

@@ -14,6 +14,11 @@ import { repoRoot } from '../tests/dev-server';
 declare const chrome: {
   runtime: { sendMessage(message: unknown): Promise<unknown> };
   history: { search(query: { text: string; startTime?: number }): Promise<Array<{ url?: string }>> };
+  bookmarks: {
+    search(query: { url: string }): Promise<Array<{ id: string; parentId?: string; title: string }>>;
+    get(id: string): Promise<Array<{ id: string; parentId?: string; title: string; folderType?: string }>>;
+    create(details: { parentId: string; title: string; url: string }): Promise<{ id: string }>;
+  };
 };
 
 const extensionPath = path.resolve(import.meta.dirname, '../.output/chrome-mv3-e2e');
@@ -148,4 +153,45 @@ test('history syncs both ways between Chromium and a CLI device', async () => {
     )
     .toBeGreaterThan(0);
   await expect.poll(() => ubs(session, 'get', 'history'), { timeout: 20_000 }).toContain(visitedUrl);
+});
+
+test('bookmarks sync both ways between Chromium and a CLI device', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-bookmarks-${Date.now()}@example.com`;
+  const extensionUrl = await signUpInBrowser(server, login);
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'login', '--server', server, '--login', login);
+
+  // CLI -> browser: one bookmark for the toolbar, one for Firefox's Bookmarks Menu.
+  const put = (guid: string, record: object) => ubs(session, 'put', 'bookmarks', guid, JSON.stringify(record), '--raw-id');
+  put('cliToolbar01', { type: 'bookmark', parentId: 'toolbar', title: 'From the CLI', url: 'https://example.org/cli-bar' });
+  put('cliMenu00001', { type: 'bookmark', parentId: 'menu', title: 'In the menu', url: 'https://example.org/cli-menu' });
+
+  // Browser -> CLI: a bookmark made in Chromium's bookmarks bar.
+  const ext = await context.newPage();
+  await ext.goto(`${extensionUrl}/popup.html`);
+  await ext.evaluate(() =>
+    chrome.bookmarks.create({ parentId: '1', title: 'From Chromium', url: 'https://example.org/from-chromium' }),
+  );
+
+  const parentOf = (url: string) =>
+    ext.evaluate(async (u) => {
+      const [hit] = await chrome.bookmarks.search({ url: u });
+      if (!hit?.parentId) return null;
+      const [parent] = await chrome.bookmarks.get(hit.parentId);
+      return { title: parent!.title, folderType: parent!.folderType ?? null, id: parent!.id };
+    }, url);
+
+  await expect
+    .poll(
+      async () => {
+        await ext.evaluate(() => chrome.runtime.sendMessage({ type: 'syncNow' }));
+        return parentOf('https://example.org/cli-bar');
+      },
+      { timeout: 20_000 },
+    )
+    .toMatchObject({ id: '1' });
+  // Chrome has no Bookmarks Menu; it becomes a folder of that name.
+  expect(await parentOf('https://example.org/cli-menu')).toMatchObject({ title: 'Bookmarks Menu' });
+  await expect.poll(() => ubs(session, 'get', 'bookmarks'), { timeout: 20_000 }).toContain('https://example.org/from-chromium');
 });

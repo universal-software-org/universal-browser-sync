@@ -2,9 +2,10 @@
 import { browser } from 'wxt/browser';
 
 import { ApiError } from '@/api/client';
+import { type BookmarkNode, BookmarksCollection, type BookmarksApi } from '@/collections/bookmarks';
 import { EchoGuard, HistoryCollection, type HistoryApi, HistoryTracker } from '@/collections/history';
 import { TabsCollection, type RawTab } from '@/collections/tabs';
-import { type HistoryStore, idbHistoryStore } from '@/lib/db';
+import { type BookmarkStore, type HistoryStore, idbBookmarkStore, idbHistoryStore } from '@/lib/db';
 import {
   type LastSync,
   accountItem,
@@ -22,6 +23,7 @@ import { type AccountManager, type BrowserName, NotUnlockedError } from './accou
 const PERIODIC_ALARM = 'ubs-periodic-sync';
 const TAB_CHANGE_DEBOUNCE_MS = 5_000;
 const HISTORY_CHANGE_DEBOUNCE_MS = 15_000;
+const BOOKMARK_CHANGE_DEBOUNCE_MS = 5_000;
 
 export class Syncer {
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -34,6 +36,7 @@ export class Syncer {
     private readonly account: AccountManager,
     private readonly browserName: BrowserName,
     private readonly historyStore: HistoryStore = idbHistoryStore,
+    private readonly bookmarkStore: BookmarkStore = idbBookmarkStore,
   ) {
     this.historyTracker = new HistoryTracker(historyStore, this.historyGuard);
   }
@@ -55,6 +58,14 @@ export class Syncer {
     browser.tabs.onUpdated.addListener((_id, change) => {
       if (change.url !== undefined || change.title !== undefined || change.pinned !== undefined) tabsChanged();
     });
+
+    // Bookmark changes are found by diffing the tree, so events only schedule a sync.
+    const bookmarksChanged = () => this.schedule(BOOKMARK_CHANGE_DEBOUNCE_MS);
+    browser.bookmarks.onCreated.addListener(bookmarksChanged);
+    browser.bookmarks.onRemoved.addListener(bookmarksChanged);
+    browser.bookmarks.onChanged.addListener(bookmarksChanged);
+    browser.bookmarks.onMoved.addListener(bookmarksChanged);
+    browser.bookmarks.onChildrenReordered?.addListener(bookmarksChanged);
 
     browser.history.onVisited.addListener((item) => void this.onHistoryChange(() => this.historyTracker.visited(item)));
     browser.history.onVisitRemoved.addListener(
@@ -98,6 +109,24 @@ export class Syncer {
     };
   }
 
+  private bookmarksApi(): BookmarksApi {
+    const firefox = this.browserName === 'firefox';
+    return {
+      getTree: () => browser.bookmarks.getTree() as Promise<BookmarkNode[]>,
+      getChildren: (id) => browser.bookmarks.getChildren(id) as Promise<BookmarkNode[]>,
+      // Chrome has no separators and rejects the `type` property.
+      create: ({ type, ...rest }) =>
+        // `type` is Firefox-only, so WXT's (Chrome-derived) types lack it.
+        browser.bookmarks.create(
+          (firefox && type ? { ...rest, type } : rest) as Parameters<typeof browser.bookmarks.create>[0],
+        ) as Promise<BookmarkNode>,
+      update: (id, changes) => browser.bookmarks.update(id, changes),
+      move: (id, destination) => browser.bookmarks.move(id, destination),
+      remove: (id) => browser.bookmarks.remove(id),
+      removeTree: (id) => browser.bookmarks.removeTree(id),
+    };
+  }
+
   private async syncCollections(): Promise<LastSync> {
     let outcome: LastSync;
     const freeLater: Array<{ free(): void }> = [];
@@ -132,6 +161,15 @@ export class Syncer {
             recordId: (url) => historyKeys.recordId(url),
             guard: this.historyGuard,
             canSetVisitTime: this.browserName === 'firefox',
+          }),
+        );
+      }
+      if (settings.bookmarks) {
+        collections.push(
+          new BookmarksCollection({
+            api: this.bookmarksApi(),
+            store: this.bookmarkStore,
+            flavor: this.browserName === 'firefox' ? 'firefox' : 'chrome',
           }),
         );
       }
