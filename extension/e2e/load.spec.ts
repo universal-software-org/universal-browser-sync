@@ -14,12 +14,20 @@ test.beforeAll(async () => {
 
 test.afterAll(() => context?.close());
 
-test('WASM crypto loads in the MV3 service worker under the extension CSP', async () => {
+test('popup talks to the MV3 service worker and shows the signed-out state', async () => {
   if (!context) throw new Error('browser failed to launch');
   const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
   const extensionId = new URL(worker.url()).host;
 
   const page = await context.newPage();
   await page.goto(`chrome-extension://${extensionId}/popup.html`);
-  await expect(page.locator('#status')).toHaveText('Background: crypto-ready');
+  await expect(page.getByRole('button', { name: 'Sign in or create account' })).toBeVisible();
+});
+
+test('options page renders the sign-in form', async () => {
+  if (!context) throw new Error('browser failed to launch');
+  const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
+  const options = await context.newPage();
+  await options.goto(`chrome-extension://${new URL(worker.url()).host}/options.html`);
+  await expect(options.getByRole('heading', { name: 'Set up sync' })).toBeVisible();
 });

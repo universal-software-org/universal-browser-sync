@@ -1,0 +1,95 @@
+import { describe, expect, it } from 'vitest';
+import { fakeBrowser } from 'wxt/testing/fake-browser';
+
+import { SyncClient } from '@/api/client';
+import { AccountManager } from '@/background/account';
+import { Syncer } from '@/background/sync';
+import { LoginKeys } from '@/crypto';
+import { accountItem, accountKeyItem } from '@/lib/storage';
+
+import { PASSPHRASE, serverUrl, uniqueLogin } from './helpers';
+
+function creds(login: string, passphrase = PASSPHRASE) {
+  return { serverUrl: serverUrl(), login, passphrase, deviceName: 'Test browser' };
+}
+
+describe('AccountManager', () => {
+  it('signs up, locks, unlocks and rejects a wrong passphrase', async () => {
+    const account = new AccountManager('firefox');
+    const recovery = await account.signup(creds(uniqueLogin()));
+    expect(recovery).toMatch(/^([A-Z2-7]{4}-){12}[A-Z2-7]{4}$/);
+    expect((await account.status()).state).toBe('unlocked');
+    // The unlocked key lives only in session storage.
+    expect(await accountKeyItem.getValue()).not.toBeNull();
+    expect(JSON.stringify(await accountItem.getValue())).not.toContain(await accountKeyItem.getValue());
+
+    await account.lock();
+    expect((await account.status()).state).toBe('locked');
+    expect(await accountKeyItem.getValue()).toBeNull();
+    await expect(account.unlock('wrong passphrase')).rejects.toThrow('Wrong passphrase');
+    await account.unlock(PASSPHRASE);
+    expect((await account.status()).state).toBe('unlocked');
+  });
+
+  it('restores the unlocked key after a background restart', async () => {
+    await new AccountManager('chrome').signup(creds(uniqueLogin()));
+    // A fresh manager models a restarted service worker: memory is gone, session storage is not.
+    const restarted = new AccountManager('chrome');
+    expect((await restarted.status()).state).toBe('unlocked');
+  });
+
+  it('gives a second device the same account key', async () => {
+    const login = uniqueLogin();
+    const first = new AccountManager('firefox');
+    await first.signup(creds(login));
+    const firstKey = (await first.accountKey())!.toBytes();
+
+    fakeBrowser.reset(); // a different browser profile
+    const second = new AccountManager('chrome');
+    await second.login(creds(login));
+    expect((await second.accountKey())!.toBytes()).toEqual(firstKey);
+    await expect(new AccountManager('chrome').login(creds(login, 'wrong'))).rejects.toThrow('Wrong login or passphrase');
+  });
+
+  it('revokes the device on logout', async () => {
+    const account = new AccountManager('firefox');
+    await account.signup(creds(uniqueLogin()));
+    const token = (await accountItem.getValue())!.deviceToken;
+    await account.logout();
+    expect((await account.status()).state).toBe('signedOut');
+    await expect(new SyncClient(serverUrl(), token).devices()).rejects.toMatchObject({ status: 401 });
+  });
+
+  it('refuses plain http for anything but localhost', async () => {
+    const account = new AccountManager('firefox');
+    await expect(account.signup({ ...creds(uniqueLogin()), serverUrl: 'http://sync.example.com' })).rejects.toThrow(
+      /https/,
+    );
+  });
+
+  it('refuses KDF parameters a server weakened', () => {
+    expect(() => LoginKeys.derive('pw', new Uint8Array(16), 1024, 1, 1)).toThrow(/minimum/);
+  });
+});
+
+describe('Syncer', () => {
+  it('syncs the open tabs of a signed-in device', async () => {
+    const account = new AccountManager('firefox');
+    await account.signup(creds(uniqueLogin()));
+    const outcome = await new Syncer(account, 'firefox').syncAll();
+    expect(outcome.error).toBeUndefined();
+  });
+
+  it('signs out locally when another device revokes this one', async () => {
+    const login = uniqueLogin();
+    const account = new AccountManager('firefox');
+    await account.signup(creds(login));
+    const { deviceId, deviceToken } = (await accountItem.getValue())!;
+    // Revoke ourselves through the API, as another device's UI would.
+    await new SyncClient(serverUrl(), deviceToken).revokeDevice(deviceId);
+
+    const outcome = await new Syncer(account, 'firefox').syncAll();
+    expect(outcome.error).toBe('This device was signed out');
+    expect((await account.status()).state).toBe('signedOut');
+  });
+});

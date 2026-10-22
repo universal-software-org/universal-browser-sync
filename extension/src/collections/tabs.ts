@@ -1,0 +1,161 @@
+// Open tabs: each device publishes one record (ID = its device ID) holding a
+// snapshot of its windows. Other devices only display these snapshots; tabs
+// are never mirrored into local windows.
+import type { Collection, Incoming, Outgoing } from '@/sync/engine';
+
+export interface TabEntry {
+  url: string;
+  title: string;
+  favIconUrl?: string;
+  pinned: boolean;
+}
+
+export interface TabsRecord {
+  deviceId: string;
+  deviceName: string;
+  browser: string;
+  /** Milliseconds since the epoch when the snapshot was taken. */
+  updated: number;
+  windows: TabEntry[][];
+}
+
+/** What the collection needs from a browser tab. */
+export interface RawTab {
+  windowId: number;
+  index: number;
+  url?: string;
+  title?: string;
+  favIconUrl?: string;
+  pinned: boolean;
+  incognito: boolean;
+  lastAccessed?: number;
+}
+
+interface Item<T> {
+  getValue(): Promise<T>;
+  setValue(value: T): Promise<void>;
+}
+
+export interface TabsDeps {
+  deviceId: string;
+  deviceName: string;
+  browser: string;
+  readTabs(): Promise<RawTab[]>;
+  remoteTabs: Item<Record<string, TabsRecord>>;
+  lastUpload: Item<string | null>;
+  now?(): number;
+}
+
+export const TABS_SCHEMA = 1;
+/** Snapshots from devices that stop syncing expire after three weeks. */
+const TTL_SECS = 21 * 24 * 3600;
+/** Stays well under the server's 256 KiB record limit after encryption. */
+const MAX_SNAPSHOT_BYTES = 200 * 1024;
+const MAX_TITLE = 300;
+const MAX_URL = 4096;
+const MAX_FAVICON_URL = 512;
+
+/** Only these can be reopened from another browser. */
+export function isSyncableUrl(url: string): boolean {
+  return /^https?:\/\//i.test(url) && url.length <= MAX_URL;
+}
+
+export class TabsCollection implements Collection {
+  readonly name = 'tabs';
+  readonly schema = TABS_SCHEMA;
+
+  constructor(private readonly deps: TabsDeps) {}
+
+  async applyIncoming(records: Incoming[]): Promise<void> {
+    const remote = { ...(await this.deps.remoteTabs.getValue()) };
+    for (const r of records) {
+      // Our own snapshot comes back on first sync after a reinstall; ignore it.
+      if (r.id === this.deps.deviceId) continue;
+      const parsed = r.deleted || r.schema !== TABS_SCHEMA ? null : parseTabsRecord(r.data, r.id);
+      if (parsed) remote[r.id] = parsed;
+      else delete remote[r.id];
+    }
+    await this.deps.remoteTabs.setValue(remote);
+  }
+
+  async collectOutgoing(): Promise<Outgoing[]> {
+    const windows = snapshotWindows(await this.deps.readTabs());
+    const key = JSON.stringify([this.deps.deviceName, windows]);
+    if (key === (await this.deps.lastUpload.getValue())) return [];
+    const record: TabsRecord = {
+      deviceId: this.deps.deviceId,
+      deviceName: this.deps.deviceName,
+      browser: this.deps.browser,
+      updated: (this.deps.now ?? Date.now)(),
+      windows,
+    };
+    return [{ id: this.deps.deviceId, data: record, ttlSecs: TTL_SECS }];
+  }
+
+  async onUploaded(records: Outgoing[]): Promise<void> {
+    const record = records[0]?.data as TabsRecord | undefined;
+    if (record) await this.deps.lastUpload.setValue(JSON.stringify([record.deviceName, record.windows]));
+  }
+}
+
+/** Groups syncable, non-private tabs by window in tab order, dropping the
+ *  least recently used tabs if the snapshot would be too large. */
+export function snapshotWindows(tabs: RawTab[]): TabEntry[][] {
+  let kept = tabs.filter((t) => !t.incognito && t.url && isSyncableUrl(t.url));
+  const build = () => {
+    const byWindow = new Map<number, RawTab[]>();
+    for (const t of [...kept].sort((a, b) => a.windowId - b.windowId || a.index - b.index)) {
+      byWindow.set(t.windowId, [...(byWindow.get(t.windowId) ?? []), t]);
+    }
+    return [...byWindow.values()].map((ts) => ts.map(toEntry));
+  };
+  let windows = build();
+  while (kept.length > 0 && JSON.stringify(windows).length > MAX_SNAPSHOT_BYTES) {
+    const byAge = [...kept].sort((a, b) => (a.lastAccessed ?? 0) - (b.lastAccessed ?? 0));
+    const drop = new Set(byAge.slice(0, Math.max(1, Math.ceil(kept.length / 10))));
+    kept = kept.filter((t) => !drop.has(t));
+    windows = build();
+  }
+  return windows;
+}
+
+function toEntry(t: RawTab): TabEntry {
+  const entry: TabEntry = { url: t.url!, title: (t.title || t.url!).slice(0, MAX_TITLE), pinned: t.pinned };
+  // data: favicons can be huge; other devices can refetch normal URLs.
+  if (t.favIconUrl && /^https?:\/\//i.test(t.favIconUrl) && t.favIconUrl.length <= MAX_FAVICON_URL) {
+    entry.favIconUrl = t.favIconUrl;
+  }
+  return entry;
+}
+
+/** Validates a decrypted snapshot from another device, keeping only safe fields. */
+export function parseTabsRecord(data: unknown, id: string): TabsRecord | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const d = data as Record<string, unknown>;
+  if (d.deviceId !== id || typeof d.deviceName !== 'string' || typeof d.updated !== 'number') return null;
+  if (!Array.isArray(d.windows)) return null;
+  const windows = d.windows
+    .filter(Array.isArray)
+    .map((w: unknown[]) =>
+      w.flatMap((t): TabEntry[] => {
+        if (typeof t !== 'object' || t === null) return [];
+        const tab = t as Record<string, unknown>;
+        if (typeof tab.url !== 'string' || !isSyncableUrl(tab.url)) return [];
+        const entry: TabEntry = {
+          url: tab.url,
+          title: typeof tab.title === 'string' ? tab.title.slice(0, MAX_TITLE) : tab.url,
+          pinned: tab.pinned === true,
+        };
+        if (typeof tab.favIconUrl === 'string' && /^https?:\/\//i.test(tab.favIconUrl)) entry.favIconUrl = tab.favIconUrl;
+        return [entry];
+      }),
+    )
+    .filter((w) => w.length > 0);
+  return {
+    deviceId: id,
+    deviceName: d.deviceName.slice(0, 64),
+    browser: typeof d.browser === 'string' ? d.browser : 'other',
+    updated: d.updated,
+    windows,
+  };
+}

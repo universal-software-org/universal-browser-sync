@@ -1,0 +1,63 @@
+// Typed request/response protocol between the UI pages and the background,
+// which owns all keys and network access.
+import { browser } from 'wxt/browser';
+
+import type { TabsRecord } from '@/collections/tabs';
+import type { LastSync } from '@/lib/storage';
+
+export interface SignedInStatus {
+  state: 'locked' | 'unlocked';
+  login: string;
+  serverUrl: string;
+  deviceName: string;
+  lastSync: LastSync | null;
+}
+
+export type Status = { state: 'signedOut' } | SignedInStatus;
+
+export interface Credentials {
+  serverUrl: string;
+  login: string;
+  passphrase: string;
+  deviceName: string;
+}
+
+interface Protocol {
+  getStatus: { req: object; res: Status };
+  signup: { req: Credentials; res: { recoveryKey: string } };
+  login: { req: Credentials; res: object };
+  unlock: { req: { passphrase: string }; res: object };
+  lock: { req: object; res: object };
+  logout: { req: object; res: object };
+  syncNow: { req: object; res: LastSync };
+  getRemoteTabs: { req: object; res: TabsRecord[] };
+}
+
+export type MessageType = keyof Protocol;
+export type Request<T extends MessageType = MessageType> = { type: T } & Protocol[T]['req'];
+export type Response<T extends MessageType> = Protocol[T]['res'];
+export type Handlers = { [T in MessageType]: (req: Request<T>) => Promise<Response<T>> };
+
+type Envelope<T> = { ok: true; value: T } | { ok: false; error: string };
+
+export async function send<T extends MessageType>(type: T, req: Protocol[T]['req']): Promise<Response<T>> {
+  const reply = (await browser.runtime.sendMessage({ ...req, type })) as Envelope<Response<T>> | undefined;
+  if (!reply) throw new Error('background did not respond');
+  if (!reply.ok) throw new Error(reply.error);
+  return reply.value;
+}
+
+/** Routes messages to `handlers`, turning thrown errors into `{ ok: false }` replies. */
+export function listen(handlers: Handlers): void {
+  browser.runtime.onMessage.addListener((message: unknown, sender) => {
+    // Only our own pages may talk to the background.
+    if (sender.id !== browser.runtime.id) return undefined;
+    const req = message as Request;
+    const handler = handlers[req?.type] as ((r: Request) => Promise<unknown>) | undefined;
+    if (!handler) return undefined;
+    return handler(req).then(
+      (value) => ({ ok: true, value }),
+      (err: unknown) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }),
+    );
+  });
+}

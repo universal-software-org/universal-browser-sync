@@ -1,0 +1,54 @@
+// Every piece of persisted extension state, in one place.
+//
+// `local:` survives restarts. `session:` lives in memory until the browser
+// closes, so the unlocked account key is never written to disk.
+import { storage } from 'wxt/utils/storage';
+
+import type { TabsRecord } from '@/collections/tabs';
+import type { Cursor } from '@/sync/engine';
+
+export interface KdfParams {
+  m_cost: number;
+  t_cost: number;
+  p_cost: number;
+}
+
+/** A signed-in device. Holds no plaintext key material. */
+export interface AccountState {
+  serverUrl: string;
+  login: string;
+  accountId: string;
+  deviceId: string;
+  deviceName: string;
+  deviceToken: string;
+  /** base64; with the passphrase, unlocks offline. */
+  salt: string;
+  kdf: KdfParams;
+  /** base64 account key wrapped by the passphrase KEK. */
+  wrappedAk: string;
+}
+
+export interface LastSync {
+  at: number;
+  error?: string;
+}
+
+export const accountItem = storage.defineItem<AccountState | null>('local:account', { fallback: null });
+
+/** base64 account key while unlocked. */
+export const accountKeyItem = storage.defineItem<string | null>('session:accountKey', { fallback: null });
+
+export const cursorsItem = storage.defineItem<Record<string, Cursor>>('local:cursors', { fallback: {} });
+
+export const lastSyncItem = storage.defineItem<LastSync | null>('local:lastSync', { fallback: null });
+
+/** Other devices' open tabs, keyed by device ID. */
+export const remoteTabsItem = storage.defineItem<Record<string, TabsRecord>>('local:remoteTabs', { fallback: {} });
+
+/** JSON of the tabs snapshot last uploaded, to skip no-op uploads. */
+export const lastTabsUploadItem = storage.defineItem<string | null>('local:lastTabsUpload', { fallback: null });
+
+/** Clears everything tied to the signed-in account. */
+export async function clearAccountData(): Promise<void> {
+  await storage.removeItems([accountItem, accountKeyItem, cursorsItem, lastSyncItem, remoteTabsItem, lastTabsUploadItem]);
+}

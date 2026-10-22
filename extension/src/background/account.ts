@@ -1,0 +1,206 @@
+// Account lifecycle on this device. Mirrors `ubs_client::Session` in Rust.
+//
+// - signup/login: derive login keys from the passphrase, talk to the server,
+//   store the wrapped account key plus KDF inputs locally.
+// - unlock: re-derive the KEK locally and unwrap; works offline.
+// - lock: forget the account key. logout: also revoke this device.
+import { ApiError, SyncClient } from '@/api/client';
+import { AccountKey, LoginKeys, RecoveryKey, defaultKdfParams, generateSalt, initCrypto } from '@/crypto';
+import { fromBase64, toBase64 } from '@/lib/bytes';
+import type { Credentials, Status } from '@/lib/messages';
+import {
+  type AccountState,
+  type KdfParams,
+  accountItem,
+  accountKeyItem,
+  clearAccountData,
+  lastSyncItem,
+} from '@/lib/storage';
+
+export type BrowserName = 'firefox' | 'chrome' | 'other';
+
+export class NotUnlockedError extends Error {
+  constructor() {
+    super('Sync is locked');
+    this.name = 'NotUnlockedError';
+  }
+}
+
+function deriveKeys(passphrase: string, salt: Uint8Array, kdf: KdfParams): LoginKeys {
+  // Throws if a server handed out weakened parameters.
+  return LoginKeys.derive(passphrase, salt, kdf.m_cost, kdf.t_cost, kdf.p_cost);
+}
+
+function normalizeServerUrl(url: string): string {
+  const parsed = new URL(url.trim());
+  const local = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && local)) {
+    throw new Error('The server must use https:// (http:// is allowed only for localhost)');
+  }
+  return parsed.origin;
+}
+
+export class AccountManager {
+  private key: AccountKey | undefined;
+
+  constructor(private readonly browserName: BrowserName) {}
+
+  async status(): Promise<Status> {
+    const account = await accountItem.getValue();
+    if (!account) return { state: 'signedOut' };
+    return {
+      state: (await this.accountKey()) ? 'unlocked' : 'locked',
+      login: account.login,
+      serverUrl: account.serverUrl,
+      deviceName: account.deviceName,
+      lastSync: await lastSyncItem.getValue(),
+    };
+  }
+
+  /** Creates an account. Returns the recovery key, which must be shown to the user once. */
+  async signup(c: Credentials): Promise<string> {
+    await initCrypto();
+    const serverUrl = normalizeServerUrl(c.serverUrl);
+    const [m_cost = 0, t_cost = 0, p_cost = 0] = defaultKdfParams();
+    const kdf = { m_cost, t_cost, p_cost };
+    const salt = generateSalt();
+    const keys = deriveKeys(c.passphrase, salt, kdf);
+    const accountKey = AccountKey.generate();
+    const recovery = RecoveryKey.generate();
+    try {
+      const wrappedAk = keys.wrapAccountKey(accountKey);
+      const session = await new SyncClient(serverUrl).signup({
+        login: c.login,
+        salt: toBase64(salt),
+        kdf,
+        auth_key: toBase64(keys.authKey()),
+        wrapped_ak: toBase64(wrappedAk),
+        wrapped_ak_recovery: toBase64(recovery.wrapAccountKey(accountKey)),
+        invite: null,
+        device: { name: c.deviceName, browser: this.browserName },
+      });
+      await this.store({ serverUrl, login: c.login, deviceName: c.deviceName, kdf, salt, session }, accountKey);
+      return recovery.toDisplay();
+    } catch (err) {
+      accountKey.free();
+      throw err;
+    } finally {
+      keys.free();
+      recovery.free();
+    }
+  }
+
+  async login(c: Credentials): Promise<void> {
+    await initCrypto();
+    const serverUrl = normalizeServerUrl(c.serverUrl);
+    const client = new SyncClient(serverUrl);
+    const pre = await client.prelogin(c.login);
+    const salt = fromBase64(pre.salt);
+    const keys = deriveKeys(c.passphrase, salt, pre.kdf);
+    try {
+      const session = await client.login({
+        login: c.login,
+        auth_key: toBase64(keys.authKey()),
+        device: { name: c.deviceName, browser: this.browserName },
+      });
+      const accountKey = keys.unwrapAccountKey(fromBase64(session.wrapped_ak));
+      await this.store({ serverUrl, login: c.login, deviceName: c.deviceName, kdf: pre.kdf, salt, session }, accountKey);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'invalid_credentials') throw new Error('Wrong login or passphrase');
+      throw err;
+    } finally {
+      keys.free();
+    }
+  }
+
+  async unlock(passphrase: string): Promise<void> {
+    await initCrypto();
+    const account = await accountItem.getValue();
+    if (!account) throw new Error('Not signed in');
+    const keys = deriveKeys(passphrase, fromBase64(account.salt), account.kdf);
+    try {
+      this.setKey(keys.unwrapAccountKey(fromBase64(account.wrappedAk)));
+    } catch {
+      throw new Error('Wrong passphrase');
+    } finally {
+      keys.free();
+    }
+    await accountKeyItem.setValue(toBase64(this.key!.toBytes()));
+  }
+
+  async lock(): Promise<void> {
+    this.setKey(undefined);
+    await accountKeyItem.setValue(null);
+  }
+
+  /** Revokes this device on the server (best effort) and forgets the account. */
+  async logout(): Promise<void> {
+    const account = await accountItem.getValue();
+    if (account) {
+      await this.client(account)
+        .revokeDevice(account.deviceId)
+        .catch((err: unknown) => console.warn('[ubs] could not revoke device on logout', err));
+    }
+    await this.forget();
+  }
+
+  /** Drops all local account state, e.g. after the server says this device was revoked. */
+  async forget(): Promise<void> {
+    this.setKey(undefined);
+    await clearAccountData();
+  }
+
+  /** The unlocked account key, restored from session storage after a background restart. */
+  async accountKey(): Promise<AccountKey | undefined> {
+    if (this.key) return this.key;
+    const stored = await accountKeyItem.getValue();
+    if (!stored) return undefined;
+    await initCrypto();
+    this.setKey(AccountKey.fromBytes(fromBase64(stored)));
+    return this.key;
+  }
+
+  async requireUnlocked(): Promise<{ account: AccountState; key: AccountKey; client: SyncClient }> {
+    const account = await accountItem.getValue();
+    const key = await this.accountKey();
+    if (!account || !key) throw new NotUnlockedError();
+    return { account, key, client: this.client(account) };
+  }
+
+  private client(account: AccountState): SyncClient {
+    return new SyncClient(account.serverUrl, account.deviceToken);
+  }
+
+  private setKey(key: AccountKey | undefined): void {
+    if (this.key !== key) this.key?.free();
+    this.key = key;
+  }
+
+  private async store(
+    s: {
+      serverUrl: string;
+      login: string;
+      deviceName: string;
+      kdf: KdfParams;
+      salt: Uint8Array;
+      session: { account_id: string; device_id: string; device_token: string; wrapped_ak: string };
+    },
+    accountKey: AccountKey,
+  ): Promise<void> {
+    // A different account may have been signed in before; start clean.
+    await clearAccountData();
+    await accountItem.setValue({
+      serverUrl: s.serverUrl,
+      login: s.login.trim().toLowerCase(),
+      accountId: s.session.account_id,
+      deviceId: s.session.device_id,
+      deviceName: s.deviceName,
+      deviceToken: s.session.device_token,
+      salt: toBase64(s.salt),
+      kdf: s.kdf,
+      wrappedAk: s.session.wrapped_ak,
+    });
+    this.setKey(accountKey);
+    await accountKeyItem.setValue(toBase64(accountKey.toBytes()));
+  }
+}

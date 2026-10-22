@@ -1,0 +1,126 @@
+// Typed client for the sync server. JSON endpoints go through openapi-fetch
+// with types generated from the server's OpenAPI document; record endpoints
+// speak CBOR so ciphertext travels as raw bytes.
+import { Decoder, Encoder } from 'cbor-x';
+import createClient from 'openapi-fetch';
+
+import type { components, paths } from './schema';
+
+type Schemas = components['schemas'];
+
+// The OpenAPI document describes binary fields as strings; over CBOR they are bytes.
+export type ServerRecord = Omit<Schemas['Record'], 'payload'> & { payload: Uint8Array };
+export type RecordUpload = Omit<Schemas['RecordUpload'], 'payload' | 'ttl_secs'> & {
+  payload: Uint8Array;
+  ttl_secs: number | null;
+};
+export type RecordPage = Omit<Schemas['RecordPage'], 'records'> & { records: ServerRecord[] };
+export type RecordQuery = NonNullable<paths['/v1/collections/{name}']['get']['parameters']['query']>;
+export type UploadResult = Schemas['UploadResult'];
+export type SessionResponse = Schemas['SessionResponse'];
+export type SignupRequest = Schemas['SignupRequest'];
+export type LoginRequest = Schemas['LoginRequest'];
+export type PreloginResponse = Schemas['PreloginResponse'];
+export type Device = Schemas['Device'];
+export type NewDevice = Schemas['NewDevice'];
+
+// Plain CBOR maps and byte strings only: cbor-x's record extension and typed
+// array tags are not understood by the server's decoder. Server timestamps are
+// encoded as 64-bit integers, which cbor-x would otherwise decode as BigInt.
+const cborOptions = { useRecords: false, tagUint8Array: false, mapsAsObjects: true, int64AsNumber: true } as const;
+const encoder = new Encoder(cborOptions);
+const decoder = new Decoder(cborOptions);
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message || code || `HTTP ${status}`);
+    this.name = 'ApiError';
+  }
+}
+
+async function toApiError(resp: Response): Promise<ApiError> {
+  const body = (await resp.json().catch(() => ({}))) as { error?: string; message?: string };
+  return new ApiError(resp.status, body.error ?? '', body.message ?? '');
+}
+
+export class SyncClient {
+  private readonly json;
+
+  constructor(
+    readonly baseUrl: string,
+    private readonly token?: string,
+  ) {
+    this.json = createClient<paths>({ baseUrl: baseUrl.replace(/\/+$/, '') });
+    if (token) {
+      this.json.use({
+        onRequest: ({ request }) => {
+          request.headers.set('Authorization', `Bearer ${token}`);
+          return request;
+        },
+      });
+    }
+  }
+
+  withToken(token: string): SyncClient {
+    return new SyncClient(this.baseUrl, token);
+  }
+
+  private async unwrap<T>(call: Promise<{ data?: T; error?: unknown; response: Response }>): Promise<T> {
+    // openapi-fetch has already consumed the body; the parsed error is in `error`.
+    const { data, error, response } = await call;
+    if (!response.ok) {
+      const body = (error ?? {}) as { error?: string; message?: string };
+      throw new ApiError(response.status, body.error ?? '', body.message ?? '');
+    }
+    return data as T;
+  }
+
+  prelogin(login: string): Promise<PreloginResponse> {
+    return this.unwrap(this.json.POST('/v1/auth/prelogin', { body: { login } }));
+  }
+
+  signup(body: SignupRequest): Promise<SessionResponse> {
+    return this.unwrap(this.json.POST('/v1/accounts', { body }));
+  }
+
+  login(body: LoginRequest): Promise<SessionResponse> {
+    return this.unwrap(this.json.POST('/v1/auth/login', { body }));
+  }
+
+  devices(): Promise<Device[]> {
+    return this.unwrap(this.json.GET('/v1/devices'));
+  }
+
+  async revokeDevice(id: string): Promise<void> {
+    await this.unwrap(this.json.DELETE('/v1/devices/{id}', { params: { path: { id } } }));
+  }
+
+  private async cbor<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const headers = new Headers(init.headers);
+    if (this.token) headers.set('Authorization', `Bearer ${this.token}`);
+    const resp = await fetch(`${this.baseUrl.replace(/\/+$/, '')}/v1${path}`, { ...init, headers });
+    if (!resp.ok) throw await toApiError(resp);
+    return decoder.decode(new Uint8Array(await resp.arrayBuffer())) as T;
+  }
+
+  getRecords(collection: string, query: RecordQuery): Promise<RecordPage> {
+    const params = new URLSearchParams({ since: String(query.since ?? 0) });
+    if (query.after_id != null) params.set('after_id', query.after_id);
+    if (query.limit != null) params.set('limit', String(query.limit));
+    return this.cbor(`/collections/${encodeURIComponent(collection)}?${params}`);
+  }
+
+  uploadRecords(collection: string, records: RecordUpload[], ifUnmodifiedSince?: number): Promise<UploadResult> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/cbor' };
+    if (ifUnmodifiedSince !== undefined) headers['X-If-Unmodified-Since'] = String(ifUnmodifiedSince);
+    return this.cbor(`/collections/${encodeURIComponent(collection)}`, {
+      method: 'POST',
+      headers,
+      body: encoder.encode(records) as Uint8Array<ArrayBuffer>,
+    });
+  }
+}

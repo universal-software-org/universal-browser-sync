@@ -1,0 +1,212 @@
+// Generic sync loop shared by every collection:
+//
+//   1. pull: fetch records changed after our cursor, decrypt, hand to the collection
+//   2. collect local changes from the collection
+//   3. push: encrypt and upload with X-If-Unmodified-Since = the collection's
+//      last-modified time from the pull
+//   4. on 412 (another device wrote in between), go back to 1
+//
+// A successful conditional upload proves nothing else was written since our
+// pull, so the cursor can jump past our own upload instead of downloading it.
+import { ApiError, type RecordPage, type RecordQuery, type RecordUpload, type UploadResult } from '@/api/client';
+import type { AccountKey, CollectionKeys } from '@/crypto';
+import { decodeJson, encodeJson } from '@/lib/bytes';
+
+/** Position in a collection's change feed, persisted between syncs. */
+export interface Cursor {
+  since: number;
+  afterId?: string;
+  /** Collection last-modified time at the last pull or push; the upload precondition. */
+  lastModified: number;
+}
+
+export interface Incoming {
+  id: string;
+  modified: number;
+  schema: number;
+  deleted: boolean;
+  /** Parsed JSON payload; `null` for tombstones. */
+  data: unknown;
+}
+
+export interface Outgoing {
+  id: string;
+  /** JSON-serializable payload; `null` uploads a tombstone. */
+  data: unknown;
+  ttlSecs?: number;
+}
+
+export interface Collection {
+  readonly name: string;
+  /** Payload schema version, bound into each record's encryption. */
+  readonly schema: number;
+  applyIncoming(records: Incoming[]): Promise<void>;
+  collectOutgoing(): Promise<Outgoing[]>;
+  onUploaded(records: Outgoing[], modified: number): Promise<void>;
+}
+
+export interface RecordApi {
+  getRecords(collection: string, query: RecordQuery): Promise<RecordPage>;
+  uploadRecords(collection: string, records: RecordUpload[], ifUnmodifiedSince?: number): Promise<UploadResult>;
+}
+
+export interface CursorStore {
+  get(collection: string): Promise<Cursor | undefined>;
+  set(collection: string, cursor: Cursor): Promise<void>;
+}
+
+export interface SyncResult {
+  downloaded: number;
+  uploaded: number;
+  /** Records skipped because they failed to decrypt or parse. */
+  undecryptable: number;
+  conflicts: number;
+}
+
+export interface EngineOptions {
+  pageSize?: number;
+  batchSize?: number;
+  maxConflictRetries?: number;
+}
+
+export class SyncConflictError extends Error {
+  constructor(collection: string) {
+    super(`${collection}: gave up after repeated concurrent writes`);
+    this.name = 'SyncConflictError';
+  }
+}
+
+const locks = new Map<string, Promise<unknown>>();
+
+/** Runs `fn` after any earlier call with the same key has settled. */
+function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = locks.get(key) ?? Promise.resolve();
+  const run = prev.then(fn, fn);
+  const tail = run.catch(() => undefined);
+  locks.set(key, tail);
+  void tail.then(() => {
+    if (locks.get(key) === tail) locks.delete(key);
+  });
+  return run;
+}
+
+export class SyncEngine {
+  private readonly pageSize: number;
+  private readonly batchSize: number;
+  private readonly maxConflictRetries: number;
+
+  constructor(
+    private readonly api: RecordApi,
+    private readonly accountKey: AccountKey,
+    private readonly cursors: CursorStore,
+    options: EngineOptions = {},
+    /** Distinguishes engines that must not share locks (e.g. two test devices). */
+    private readonly lockScope = '',
+  ) {
+    this.pageSize = options.pageSize ?? 1000;
+    this.batchSize = options.batchSize ?? 500;
+    this.maxConflictRetries = options.maxConflictRetries ?? 5;
+  }
+
+  sync(collection: Collection): Promise<SyncResult> {
+    return withLock(`${this.lockScope}/${collection.name}`, () => this.syncLocked(collection));
+  }
+
+  private async syncLocked(collection: Collection): Promise<SyncResult> {
+    const keys = this.accountKey.collection(collection.name);
+    const result: SyncResult = { downloaded: 0, uploaded: 0, undecryptable: 0, conflicts: 0 };
+    try {
+      for (;;) {
+        const cursor = await this.pull(collection, keys, result);
+        try {
+          await this.push(collection, keys, cursor, result);
+          return result;
+        } catch (err) {
+          if (!(err instanceof ApiError && err.status === 412)) throw err;
+          result.conflicts += 1;
+          if (result.conflicts > this.maxConflictRetries) throw new SyncConflictError(collection.name);
+        }
+      }
+    } finally {
+      keys.free();
+    }
+  }
+
+  private async pull(collection: Collection, keys: CollectionKeys, result: SyncResult): Promise<Cursor> {
+    let cursor = (await this.cursors.get(collection.name)) ?? { since: 0, lastModified: 0 };
+    for (;;) {
+      const page = await this.api.getRecords(collection.name, {
+        since: cursor.since,
+        after_id: cursor.afterId,
+        limit: this.pageSize,
+      });
+
+      const incoming: Incoming[] = [];
+      for (const r of page.records) {
+        try {
+          const data = r.deleted ? null : decodeJson(keys.decrypt(r.id, r.schema, r.payload));
+          incoming.push({ id: r.id, modified: r.modified, schema: r.schema, deleted: r.deleted, data });
+        } catch {
+          // A record we can't read (corrupt, or written by a newer client with
+          // another key) must not wedge the whole collection.
+          result.undecryptable += 1;
+        }
+      }
+      if (incoming.length > 0) await collection.applyIncoming(incoming);
+      result.downloaded += incoming.length;
+
+      const last = page.records.at(-1);
+      const next: Cursor = page.next
+        ? { since: page.next.since, afterId: page.next.after_id, lastModified: page.last_modified }
+        : last
+          ? { since: last.modified, afterId: last.id, lastModified: page.last_modified }
+          : { ...cursor, lastModified: page.last_modified };
+      if (page.next && !cursorAdvanced(cursor, next)) {
+        throw new Error(`${collection.name}: server page cursor did not advance`);
+      }
+      // Persist after applying each page, so an interrupted sync resumes here.
+      await this.cursors.set(collection.name, next);
+      cursor = next;
+      if (!page.next) return cursor;
+    }
+  }
+
+  private async push(collection: Collection, keys: CollectionKeys, cursor: Cursor, result: SyncResult): Promise<void> {
+    const outgoing = await collection.collectOutgoing();
+    for (let i = 0; i < outgoing.length; i += this.batchSize) {
+      const batch = outgoing.slice(i, i + this.batchSize);
+      const uploads: RecordUpload[] = batch.map((r) => ({
+        id: r.id,
+        schema: collection.schema,
+        deleted: r.data === null,
+        payload: r.data === null ? new Uint8Array() : keys.encrypt(r.id, collection.schema, encodeJson(r.data)),
+        ttl_secs: r.ttlSecs ?? null,
+      }));
+      const { modified } = await this.api.uploadRecords(collection.name, uploads, cursor.lastModified);
+      cursor = { since: modified, lastModified: modified };
+      await this.cursors.set(collection.name, cursor);
+      await collection.onUploaded(batch, modified);
+      result.uploaded += batch.length;
+    }
+  }
+}
+
+function cursorAdvanced(prev: Cursor, next: Cursor): boolean {
+  if (next.since !== prev.since) return next.since > prev.since;
+  return (next.afterId ?? '') > (prev.afterId ?? '');
+}
+
+/** Cursor store backed by a single storage item holding a map. */
+export function storageCursorStore(item: {
+  getValue(): Promise<Record<string, Cursor>>;
+  setValue(v: Record<string, Cursor>): Promise<void>;
+}): CursorStore {
+  return {
+    async get(name) {
+      return (await item.getValue())[name];
+    },
+    async set(name, cursor) {
+      await item.setValue({ ...(await item.getValue()), [name]: cursor });
+    },
+  };
+}

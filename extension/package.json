@@ -14,7 +14,9 @@
     "postinstall": "wxt prepare",
     "test:e2e": "playwright test",
     "api:gen": "cargo run -q -p ubs-server -- openapi > src/api/openapi.json && openapi-typescript src/api/openapi.json -o src/api/schema.d.ts",
-    "api:check": "npm run api:gen && git diff --exit-code -- src/api/openapi.json src/api/schema.d.ts"
+    "api:check": "npm run api:gen && git diff --exit-code -- src/api/openapi.json src/api/schema.d.ts",
+    "pretest": "npm run -s wasm",
+    "dev:server": "cargo run --release -p ubs-server --example dev_server"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",
