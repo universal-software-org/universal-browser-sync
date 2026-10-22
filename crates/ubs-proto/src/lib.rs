@@ -59,6 +59,9 @@ pub struct SignupRequest {
     #[serde(with = "b64")]
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub wrapped_ak_recovery: Vec<u8>,
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub recovery_auth_key: Vec<u8>,
     pub invite: Option<String>,
     pub device: NewDevice,
 }
@@ -83,6 +86,143 @@ pub struct SessionResponse {
     #[serde(with = "b64")]
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub wrapped_ak: Vec<u8>,
+}
+
+/// The account's key material, so devices can follow passphrase changes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct AccountKeys {
+    pub login: String,
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub salt: Vec<u8>,
+    pub kdf: KdfParams,
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub wrapped_ak: Vec<u8>,
+}
+
+/// New passphrase material: replaces the salt, KDF parameters, auth key and
+/// the passphrase-wrapped account key. The recovery wrap is unchanged.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct NewPassphrase {
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub salt: Vec<u8>,
+    pub kdf: KdfParams,
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub auth_key: Vec<u8>,
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub wrapped_ak: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ChangePassphraseRequest {
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub current_auth_key: Vec<u8>,
+    pub new: NewPassphrase,
+}
+
+/// Step 1 of recovery: prove the recovery key, receive the account key wrapped by it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RecoverStartRequest {
+    pub login: String,
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub recovery_auth_key: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RecoverStartResponse {
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub wrapped_ak_recovery: Vec<u8>,
+}
+
+/// Step 2 of recovery: set a new passphrase and register this device.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RecoverFinishRequest {
+    pub login: String,
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub recovery_auth_key: Vec<u8>,
+    pub new: NewPassphrase,
+    pub device: NewDevice,
+}
+
+// ---- device pairing (JSON) ----
+//
+// 1. New device: POST /pairing -> channel ID + a secret only it knows.
+// 2. Existing device (signed in): POST /pairing/{id}/join with its public key.
+// 3. Both show the short code derived from the exchange; the user compares.
+// 4. Existing device: POST /pairing/{id}/complete with the account key sealed
+//    to the new device; the server registers the new device.
+// 5. New device: GET /pairing/{id} (with the secret) to receive the sealed
+//    key and its device session. The channel is then deleted.
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PairingCreate {
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub public_key: Vec<u8>,
+    pub device: NewDevice,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PairingCreated {
+    pub channel_id: String,
+    /// Send as `X-Pairing-Secret` when polling the channel.
+    pub secret: String,
+    pub expires: Timestamp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PairingJoin {
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub public_key: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PairingJoined {
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub new_public_key: Vec<u8>,
+    pub new_device: NewDevice,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PairingComplete {
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub sealed: Vec<u8>,
+}
+
+/// What the new device sees while polling.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PairingView {
+    #[serde(default, with = "b64_opt")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = Byte))]
+    pub existing_public_key: Option<Vec<u8>>,
+    #[serde(default, with = "b64_opt")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = Byte))]
+    pub sealed: Option<Vec<u8>>,
+    pub session: Option<SessionResponse>,
+    pub keys: Option<AccountKeys>,
 }
 
 // ---- devices (JSON) ----
@@ -261,6 +401,24 @@ pub mod b64 {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
         let s = String::deserialize(d)?;
         STANDARD.decode(s).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Optional base64 fields in JSON bodies.
+pub mod b64_opt {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        match bytes {
+            Some(b) => s.serialize_some(&STANDARD.encode(b)),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+        Option::<String>::deserialize(d)?.map(|s| STANDARD.decode(s).map_err(serde::de::Error::custom)).transpose()
     }
 }
 

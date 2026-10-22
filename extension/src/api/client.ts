@@ -23,6 +23,11 @@ export type LoginRequest = Schemas['LoginRequest'];
 export type PreloginResponse = Schemas['PreloginResponse'];
 export type Device = Schemas['Device'];
 export type Command = Omit<Schemas['Command'], 'payload'> & { payload: Uint8Array };
+export type AccountKeys = Schemas['AccountKeys'];
+export type NewPassphrase = Schemas['NewPassphrase'];
+export type PairingView = Schemas['PairingView'];
+export type PairingJoined = Schemas['PairingJoined'];
+export type PairingCreated = Schemas['PairingCreated'];
 export type NewDevice = Schemas['NewDevice'];
 
 // Plain CBOR maps and byte strings only: cbor-x's record extension and typed
@@ -90,6 +95,44 @@ export class SyncClient {
 
   login(body: LoginRequest): Promise<SessionResponse> {
     return this.unwrap(this.json.POST('/v1/auth/login', { body }));
+  }
+
+  me(): Promise<AccountKeys> {
+    return this.unwrap(this.json.GET('/v1/accounts/me'));
+  }
+
+  async changePassphrase(currentAuthKey: string, next: NewPassphrase): Promise<void> {
+    await this.unwrap(this.json.POST('/v1/accounts/passphrase', { body: { current_auth_key: currentAuthKey, new: next } }));
+  }
+
+  recoverStart(login: string, recoveryAuthKey: string): Promise<Schemas['RecoverStartResponse']> {
+    return this.unwrap(
+      this.json.POST('/v1/auth/recover/start', { body: { login, recovery_auth_key: recoveryAuthKey } }),
+    );
+  }
+
+  recoverFinish(body: Schemas['RecoverFinishRequest']): Promise<SessionResponse> {
+    return this.unwrap(this.json.POST('/v1/auth/recover/finish', { body }));
+  }
+
+  pairingCreate(publicKey: string, device: NewDevice): Promise<PairingCreated> {
+    return this.unwrap(this.json.POST('/v1/pairing', { body: { public_key: publicKey, device } }));
+  }
+
+  pairingPoll(channel: string, secret: string): Promise<PairingView> {
+    return this.unwrap(
+      this.json.GET('/v1/pairing/{id}', { params: { path: { id: channel }, header: { 'X-Pairing-Secret': secret } } }),
+    );
+  }
+
+  pairingJoin(channel: string, publicKey: string): Promise<PairingJoined> {
+    return this.unwrap(
+      this.json.POST('/v1/pairing/{id}/join', { params: { path: { id: channel } }, body: { public_key: publicKey } }),
+    );
+  }
+
+  async pairingComplete(channel: string, sealed: string): Promise<void> {
+    await this.unwrap(this.json.POST('/v1/pairing/{id}/complete', { params: { path: { id: channel } }, body: { sealed } }));
   }
 
   devices(): Promise<Device[]> {

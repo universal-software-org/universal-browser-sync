@@ -28,13 +28,15 @@ export async function signupDevice(login = uniqueLogin()): Promise<TestDevice & 
   const salt = generateSalt();
   const keys = LoginKeys.derive(PASSPHRASE, salt, FAST_KDF.m_cost, FAST_KDF.t_cost, FAST_KDF.p_cost);
   const key = AccountKey.generate();
+  const recovery = RecoveryKey.generate();
   const session = await new SyncClient(serverUrl()).signup({
     login,
     salt: toBase64(salt),
     kdf: FAST_KDF,
     auth_key: toBase64(keys.authKey()),
     wrapped_ak: toBase64(keys.wrapAccountKey(key)),
-    wrapped_ak_recovery: toBase64(RecoveryKey.generate().wrapAccountKey(key)),
+    wrapped_ak_recovery: toBase64(recovery.wrapAccountKey(key)),
+    recovery_auth_key: toBase64(recovery.authKey()),
     invite: null,
     device: { name: 'test device', browser: 'firefox' },
   });

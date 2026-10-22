@@ -127,6 +127,11 @@ impl RecoveryKey {
     pub fn unwrap_account_key(&self, wrapped: &[u8]) -> Result<AccountKey, JsError> {
         self.0.kek().unwrap(wrapped).map(AccountKey).map_err(js_err)
     }
+
+    #[wasm_bindgen(js_name = authKey)]
+    pub fn auth_key(&self) -> Vec<u8> {
+        self.0.auth_key().to_vec()
+    }
 }
 
 #[wasm_bindgen]

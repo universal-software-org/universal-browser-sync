@@ -101,6 +101,16 @@ impl RecoveryKey {
         Ok(RecoveryKey(key?))
     }
 
+    /// Proves possession of the recovery key to the server (which stores only
+    /// a hash), so a user who forgot the passphrase can still authenticate.
+    pub fn auth_key(&self) -> zeroize::Zeroizing<[u8; KEY_LEN]> {
+        let mut key = zeroize::Zeroizing::new([0u8; KEY_LEN]);
+        Hkdf::<Sha256>::new(None, &self.0)
+            .expand(b"ubs/v1/recovery-auth", key.as_mut())
+            .expect("32 bytes is a valid HKDF-SHA256 output length");
+        key
+    }
+
     /// The KEK this recovery key wraps the account key with.
     pub fn kek(&self) -> Kek {
         let mut kek = [0u8; KEY_LEN];

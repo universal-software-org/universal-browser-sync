@@ -32,14 +32,15 @@ pub struct PairingCode {
 }
 
 impl PairingCode {
-    /// `channel_id` is assigned by the server and must not contain `.`.
+    /// `channel_id` is assigned by the server and must not contain `.`. Codes
+    /// are case-insensitive, so it is normalized to upper case.
     pub fn new(channel_id: &str) -> Result<Self> {
         if channel_id.is_empty() || channel_id.contains('.') {
             return Err(Error::MalformedPairingCode);
         }
         let mut secret = [0u8; CODE_SECRET_LEN];
         OsRng.fill_bytes(&mut secret);
-        Ok(PairingCode { channel_id: channel_id.to_owned(), secret })
+        Ok(PairingCode { channel_id: channel_id.to_ascii_uppercase(), secret })
     }
 
     pub fn channel_id(&self) -> &str {
@@ -56,7 +57,8 @@ impl PairingCode {
             .map_err(|_| Error::MalformedPairingCode)?;
         let secret = bytes.as_slice().try_into().map_err(|_| Error::MalformedPairingCode);
         bytes.zeroize();
-        Ok(PairingCode { channel_id: channel_id.to_owned(), secret: secret? })
+        // Codes are base32, so accept them typed in any case.
+        Ok(PairingCode { channel_id: channel_id.to_ascii_uppercase(), secret: secret? })
     }
 }
 

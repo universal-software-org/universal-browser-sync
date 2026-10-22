@@ -78,6 +78,71 @@
         ]
       }
     },
+    "/v1/accounts/me": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "The account's current key material. Devices refresh their local copy so\noffline unlock follows passphrase changes made elsewhere.",
+        "operationId": "me",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountKeys"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      }
+    },
+    "/v1/accounts/passphrase": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Changes the passphrase. Requires the current auth key as well as a device\ntoken, so a stolen token alone cannot lock the owner out.",
+        "operationId": "change_passphrase",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePassphraseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "401": {
+            "description": "Wrong current passphrase",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      }
+    },
     "/v1/auth/login": {
       "post": {
         "tags": [
@@ -144,6 +209,88 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PreloginResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/recover/finish": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Recovery, step 2: sets a new passphrase and registers the calling device.",
+        "operationId": "recover_finish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecoverFinishRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown login or wrong recovery key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/recover/start": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Recovery, step 1: proves the recovery key and returns the account key wrapped by it.",
+        "operationId": "recover_start",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecoverStartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoverStartResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown login or wrong recovery key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -588,10 +735,231 @@
           }
         ]
       }
+    },
+    "/v1/pairing": {
+      "post": {
+        "tags": [
+          "pairing"
+        ],
+        "summary": "New device: opens a pairing channel.",
+        "operationId": "create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingCreated"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pairing/{id}": {
+      "get": {
+        "tags": [
+          "pairing"
+        ],
+        "summary": "New device: polls the channel. Once the pairing is complete, returns the\nsealed account key and the new device's session, then deletes the channel.",
+        "operationId": "poll",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Pairing-Secret",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pairing/{id}/complete": {
+      "post": {
+        "tags": [
+          "pairing"
+        ],
+        "summary": "Existing device: delivers the sealed account key; the server registers the new device.",
+        "operationId": "complete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingComplete"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": "Unknown, expired, or not joined by this device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      }
+    },
+    "/v1/pairing/{id}/join": {
+      "post": {
+        "tags": [
+          "pairing"
+        ],
+        "summary": "Existing device: joins a channel, binding it to its account.",
+        "operationId": "join",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingJoin"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingJoined"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already joined by a device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      }
     }
   },
   "components": {
     "schemas": {
+      "AccountKeys": {
+        "type": "object",
+        "description": "The account's key material, so devices can follow passphrase changes.",
+        "required": [
+          "login",
+          "salt",
+          "kdf",
+          "wrapped_ak"
+        ],
+        "properties": {
+          "kdf": {
+            "$ref": "#/components/schemas/KdfParams"
+          },
+          "login": {
+            "type": "string"
+          },
+          "salt": {
+            "type": "string",
+            "format": "byte"
+          },
+          "wrapped_ak": {
+            "type": "string",
+            "format": "byte"
+          }
+        }
+      },
       "Browser": {
         "type": "string",
         "enum": [
@@ -599,6 +967,22 @@
           "chrome",
           "other"
         ]
+      },
+      "ChangePassphraseRequest": {
+        "type": "object",
+        "required": [
+          "current_auth_key",
+          "new"
+        ],
+        "properties": {
+          "current_auth_key": {
+            "type": "string",
+            "format": "byte"
+          },
+          "new": {
+            "$ref": "#/components/schemas/NewPassphrase"
+          }
+        }
       },
       "CollectionInfo": {
         "type": "object",
@@ -765,6 +1149,33 @@
           }
         }
       },
+      "NewPassphrase": {
+        "type": "object",
+        "description": "New passphrase material: replaces the salt, KDF parameters, auth key and\nthe passphrase-wrapped account key. The recovery wrap is unchanged.",
+        "required": [
+          "salt",
+          "kdf",
+          "auth_key",
+          "wrapped_ak"
+        ],
+        "properties": {
+          "auth_key": {
+            "type": "string",
+            "format": "byte"
+          },
+          "kdf": {
+            "$ref": "#/components/schemas/KdfParams"
+          },
+          "salt": {
+            "type": "string",
+            "format": "byte"
+          },
+          "wrapped_ak": {
+            "type": "string",
+            "format": "byte"
+          }
+        }
+      },
       "PageCursor": {
         "type": "object",
         "required": [
@@ -777,6 +1188,122 @@
           },
           "since": {
             "$ref": "#/components/schemas/i64"
+          }
+        }
+      },
+      "PairingComplete": {
+        "type": "object",
+        "required": [
+          "sealed"
+        ],
+        "properties": {
+          "sealed": {
+            "type": "string",
+            "format": "byte"
+          }
+        }
+      },
+      "PairingCreate": {
+        "type": "object",
+        "required": [
+          "public_key",
+          "device"
+        ],
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/NewDevice"
+          },
+          "public_key": {
+            "type": "string",
+            "format": "byte"
+          }
+        }
+      },
+      "PairingCreated": {
+        "type": "object",
+        "required": [
+          "channel_id",
+          "secret",
+          "expires"
+        ],
+        "properties": {
+          "channel_id": {
+            "type": "string"
+          },
+          "expires": {
+            "$ref": "#/components/schemas/i64"
+          },
+          "secret": {
+            "type": "string",
+            "description": "Send as `X-Pairing-Secret` when polling the channel."
+          }
+        }
+      },
+      "PairingJoin": {
+        "type": "object",
+        "required": [
+          "public_key"
+        ],
+        "properties": {
+          "public_key": {
+            "type": "string",
+            "format": "byte"
+          }
+        }
+      },
+      "PairingJoined": {
+        "type": "object",
+        "required": [
+          "new_public_key",
+          "new_device"
+        ],
+        "properties": {
+          "new_device": {
+            "$ref": "#/components/schemas/NewDevice"
+          },
+          "new_public_key": {
+            "type": "string",
+            "format": "byte"
+          }
+        }
+      },
+      "PairingView": {
+        "type": "object",
+        "description": "What the new device sees while polling.",
+        "properties": {
+          "existing_public_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "byte"
+          },
+          "keys": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AccountKeys"
+              }
+            ]
+          },
+          "sealed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "byte"
+          },
+          "session": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SessionResponse"
+              }
+            ]
           }
         }
       },
@@ -904,6 +1431,60 @@
           }
         }
       },
+      "RecoverFinishRequest": {
+        "type": "object",
+        "description": "Step 2 of recovery: set a new passphrase and register this device.",
+        "required": [
+          "login",
+          "recovery_auth_key",
+          "new",
+          "device"
+        ],
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/NewDevice"
+          },
+          "login": {
+            "type": "string"
+          },
+          "new": {
+            "$ref": "#/components/schemas/NewPassphrase"
+          },
+          "recovery_auth_key": {
+            "type": "string",
+            "format": "byte"
+          }
+        }
+      },
+      "RecoverStartRequest": {
+        "type": "object",
+        "description": "Step 1 of recovery: prove the recovery key, receive the account key wrapped by it.",
+        "required": [
+          "login",
+          "recovery_auth_key"
+        ],
+        "properties": {
+          "login": {
+            "type": "string"
+          },
+          "recovery_auth_key": {
+            "type": "string",
+            "format": "byte"
+          }
+        }
+      },
+      "RecoverStartResponse": {
+        "type": "object",
+        "required": [
+          "wrapped_ak_recovery"
+        ],
+        "properties": {
+          "wrapped_ak_recovery": {
+            "type": "string",
+            "format": "byte"
+          }
+        }
+      },
       "RenameDevice": {
         "type": "object",
         "required": [
@@ -949,6 +1530,7 @@
           "auth_key",
           "wrapped_ak",
           "wrapped_ak_recovery",
+          "recovery_auth_key",
           "device"
         ],
         "properties": {
@@ -970,6 +1552,10 @@
           },
           "login": {
             "type": "string"
+          },
+          "recovery_auth_key": {
+            "type": "string",
+            "format": "byte"
           },
           "salt": {
             "type": "string",

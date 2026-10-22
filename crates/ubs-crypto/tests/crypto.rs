@@ -54,6 +54,10 @@ fn recovery_key_roundtrip_and_wrap() {
     let wrapped = rk.kek().wrap(&ak);
     assert_eq!(parsed.kek().unwrap(&wrapped).unwrap().as_bytes(), ak.as_bytes());
     assert!(RecoveryKey::parse("not-a-key").is_err());
+
+    // The auth key is stable, and independent of the wrapping key.
+    assert_eq!(*rk.auth_key(), *parsed.auth_key());
+    assert_ne!(*rk.auth_key(), *RecoveryKey::generate().auth_key());
 }
 
 #[test]

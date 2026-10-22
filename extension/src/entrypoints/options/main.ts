@@ -1,17 +1,30 @@
 import '@/lib/ui.css';
+import qrcode from 'qrcode-generator';
 import { browser } from 'wxt/browser';
 
 import { busy, h, render } from '@/lib/dom';
-import { type Credentials, send } from '@/lib/messages';
+import { type Credentials, type SignedInStatus, send } from '@/lib/messages';
 
 const root = document.querySelector<HTMLElement>('#app')!;
 const DEFAULT_SERVER = import.meta.env.DEV ? 'http://localhost:8080' : '';
 const MIN_PASSPHRASE = 10;
+const POLL_MS = 1_000;
+
+let stopPolling: (() => void) | undefined;
 
 async function refresh(): Promise<void> {
+  stopPolling?.();
   const status = await send('getStatus', {});
   if (status.state === 'signedOut') return renderSignIn();
-  const toggles = await renderCollectionToggles();
+  return renderSignedIn(status);
+}
+
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+// ---------------------------------------------------------------- signed in
+
+async function renderSignedIn(status: SignedInStatus): Promise<void> {
+  const unlocked = status.state === 'unlocked';
   render(
     root,
     h('h1', { textContent: 'Universal Browser Sync' }),
@@ -21,8 +34,10 @@ async function refresh(): Promise<void> {
       h('div', {}, 'Signed in as ', h('strong', { textContent: status.login })),
       h('div', { className: 'muted', textContent: `Server: ${status.serverUrl}` }),
       h('div', { className: 'muted', textContent: `This device: ${status.deviceName}` }),
-      h('div', { className: 'muted', textContent: status.state === 'locked' ? 'Locked — unlock from the toolbar button.' : 'Unlocked' }),
-      toggles,
+      unlocked ? null : h('div', { className: 'muted', textContent: 'Locked — unlock from the toolbar button.' }),
+      await renderCollectionToggles(),
+      unlocked ? renderAddDevice() : null,
+      unlocked ? renderChangePassphrase() : null,
       h('button', {
         textContent: 'Sign out of this device',
         onclick: () => {
@@ -52,13 +67,87 @@ async function renderCollectionToggles(): Promise<HTMLElement> {
         settings = await send('setSettings', { settings: { ...settings, [name]: box.checked } });
       } catch (err) {
         box.checked = !box.checked;
-        error.textContent = err instanceof Error ? err.message : String(err);
+        error.textContent = message(err);
       }
     };
     return h('label', { className: 'check' }, box, COLLECTION_LABELS[name]);
   });
   return h('fieldset', { className: 'stack' }, h('legend', { textContent: 'Sync on this device' }), ...boxes, error);
 }
+
+/** Existing device: approve a new one by its pairing code. */
+function renderAddDevice(): HTMLElement {
+  const section = h('fieldset', { className: 'stack' });
+  const showForm = () => {
+    const code = h('input', { type: 'text', placeholder: 'Code shown on the new device', required: true, autocomplete: 'off' });
+    const error = h('div', { className: 'error' });
+    const form = h('form', {}, h('label', {}, 'Pairing code', code), h('button', { type: 'submit', textContent: 'Continue' }), error);
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      void busy(form, error, async () => showConfirm(await send('pairJoin', { code: code.value })));
+    };
+    render(
+      section,
+      h('legend', { textContent: 'Add a device' }),
+      h('p', { className: 'muted', textContent: 'On the new device, choose "Pair with a device" and enter its code here.' }),
+      form,
+    );
+  };
+  const showConfirm = ({ sas, deviceName }: { sas: string; deviceName: string }) => {
+    const error = h('div', { className: 'error' });
+    const approve = h('button', { className: 'primary', textContent: 'Codes match, add device' });
+    const cancel = h('button', { textContent: 'Cancel' });
+    const buttons = h('div', { className: 'row' }, approve, cancel);
+    approve.onclick = () =>
+      void busy(buttons, error, async () => {
+        await send('pairApprove', {});
+        render(section, h('legend', { textContent: 'Add a device' }), h('p', { textContent: `Added ${deviceName}.` }));
+      });
+    cancel.onclick = () => void send('pairCancel', {}).then(showForm);
+    render(
+      section,
+      h('legend', { textContent: 'Add a device' }),
+      h('p', {}, 'Check that ', h('strong', { textContent: deviceName }), ' shows this code:'),
+      h('div', { className: 'sas', textContent: formatSas(sas) }),
+      h('p', { className: 'muted', textContent: 'If it differs, cancel: someone may be interfering.' }),
+      buttons,
+      error,
+    );
+  };
+  showForm();
+  return section;
+}
+
+function renderChangePassphrase(): HTMLElement {
+  const current = h('input', { type: 'password', autocomplete: 'current-password', required: true });
+  const next = h('input', { type: 'password', autocomplete: 'new-password', required: true });
+  const confirmNext = h('input', { type: 'password', autocomplete: 'new-password', required: true });
+  const error = h('div', { className: 'error' });
+  const done = h('div', { className: 'muted' });
+  const form = h(
+    'form',
+    {},
+    h('label', {}, 'Current passphrase', current),
+    h('label', {}, 'New passphrase', next),
+    h('label', {}, 'Confirm new passphrase', confirmNext),
+    h('button', { type: 'submit', textContent: 'Change passphrase' }),
+    error,
+    done,
+  );
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    done.textContent = '';
+    void busy(form, error, async () => {
+      checkNewPassphrase(next.value, confirmNext.value);
+      await send('changePassphrase', { current: current.value, next: next.value });
+      form.reset();
+      done.textContent = 'Passphrase changed. Your other devices pick it up on their next sync.';
+    });
+  };
+  return h('details', {}, h('summary', { textContent: 'Change passphrase' }), form);
+}
+
+// ---------------------------------------------------------------- signed out
 
 /** Asks for access to the server's origin; needs the click that submitted the form. */
 async function requestServerAccess(serverUrl: string): Promise<void> {
@@ -77,13 +166,36 @@ function defaultDeviceName(): string {
   return platform ? `${browserName} on ${platform}` : browserName;
 }
 
+function checkNewPassphrase(passphrase: string, confirmation: string): void {
+  if (passphrase.length < MIN_PASSPHRASE) throw new Error(`Use at least ${MIN_PASSPHRASE} characters`);
+  if (passphrase !== confirmation) throw new Error('Passphrases do not match');
+}
+
+function serverField() {
+  return h('input', { type: 'url', value: DEFAULT_SERVER, placeholder: 'https://sync.example.com', required: true });
+}
+
+function deviceNameField() {
+  return h('input', { type: 'text', value: defaultDeviceName(), required: true, maxLength: 64 });
+}
+
+function otherWays(current: 'password' | 'pair' | 'recover'): HTMLElement {
+  const links = [
+    current !== 'password' && h('button', { type: 'button', textContent: 'Sign in with passphrase', onclick: renderSignIn }),
+    current !== 'pair' && h('button', { type: 'button', textContent: 'Pair with a device', onclick: renderPairNew }),
+    current !== 'recover' && h('button', { type: 'button', textContent: 'Use recovery key', onclick: renderRecover }),
+  ];
+  return h('div', { className: 'row other-ways' }, ...links);
+}
+
 function renderSignIn(): void {
+  stopPolling?.();
   let mode: 'login' | 'signup' = 'login';
-  const serverUrl = h('input', { type: 'url', value: DEFAULT_SERVER, placeholder: 'https://sync.example.com', required: true });
+  const serverUrl = serverField();
   const login = h('input', { type: 'text', autocomplete: 'username', required: true });
   const passphrase = h('input', { type: 'password', autocomplete: 'current-password', required: true });
   const confirmField = h('input', { type: 'password', autocomplete: 'new-password' });
-  const deviceName = h('input', { type: 'text', value: defaultDeviceName(), required: true, maxLength: 64 });
+  const deviceName = deviceNameField();
   const confirmLabel = h('label', {}, 'Confirm passphrase', confirmField);
   const submit = h('button', { className: 'primary', type: 'submit' });
   const toggle = h('button', { type: 'button' });
@@ -121,10 +233,7 @@ function renderSignIn(): void {
     // permissions.request must run synchronously inside the click's user gesture.
     const access = requestServerAccess(serverUrl.value);
     void busy(form, error, async () => {
-      if (mode === 'signup') {
-        if (passphrase.value.length < MIN_PASSPHRASE) throw new Error(`Use at least ${MIN_PASSPHRASE} characters`);
-        if (passphrase.value !== confirmField.value) throw new Error('Passphrases do not match');
-      }
+      if (mode === 'signup') checkNewPassphrase(passphrase.value, confirmField.value);
       await access;
       const creds: Credentials = {
         serverUrl: serverUrl.value,
@@ -143,7 +252,7 @@ function renderSignIn(): void {
   };
 
   setMode('login');
-  render(root, h('h1', { textContent: 'Set up sync' }), form);
+  render(root, h('h1', { textContent: 'Set up sync' }), form, otherWays('password'));
 }
 
 function renderRecoveryKey(recoveryKey: string): void {
@@ -155,11 +264,146 @@ function renderRecoveryKey(recoveryKey: string): void {
         'If you forget your passphrase, this key is the only way to get your data back. It is shown once. Store it somewhere safe, such as a password manager.',
     }),
     h('div', { className: 'recovery', textContent: recoveryKey }),
-    h('div', { className: 'row' },
+    h(
+      'div',
+      { className: 'row' },
       h('button', { textContent: 'Copy', onclick: () => void navigator.clipboard.writeText(recoveryKey) }),
       h('button', { className: 'primary', textContent: 'I saved it', onclick: () => void refresh() }),
     ),
   );
+}
+
+/** New device: show a code for a signed-in device to approve. */
+function renderPairNew(): void {
+  const serverUrl = serverField();
+  const deviceName = deviceNameField();
+  const error = h('div', { className: 'error' });
+  const form = h(
+    'form',
+    {},
+    h('label', {}, 'Server', serverUrl),
+    h('label', {}, 'Name for this device', deviceName),
+    h('button', { className: 'primary', type: 'submit', textContent: 'Get pairing code' }),
+    error,
+  );
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const access = requestServerAccess(serverUrl.value);
+    void busy(form, error, async () => {
+      await access;
+      const { code } = await send('pairStart', { serverUrl: serverUrl.value, deviceName: deviceName.value.trim() });
+      showCode(code);
+    });
+  };
+  render(
+    root,
+    h('h1', { textContent: 'Pair with a device' }),
+    h('p', { className: 'muted', textContent: 'Adds this browser using a device that is already signed in. No passphrase needed.' }),
+    form,
+    otherWays('pair'),
+  );
+
+  const showCode = (code: string) => {
+    const status = h('p', { className: 'muted', textContent: 'Waiting for your other device…' });
+    const sasBox = h('div', {});
+    const error = h('div', { className: 'error' });
+    const cancel = h('button', {
+      textContent: 'Cancel',
+      onclick: () => void send('pairCancel', {}).then(renderPairNew),
+    });
+    render(
+      root,
+      h('h1', { textContent: 'Pair with a device' }),
+      h('p', { textContent: 'On a signed-in device, open these settings, choose "Add a device" and enter:' }),
+      h('div', { className: 'pairing-code', textContent: code }),
+      qrFor(code),
+      status,
+      sasBox,
+      error,
+      cancel,
+    );
+
+    let stopped = false;
+    stopPolling = () => (stopped = true);
+    const tick = async () => {
+      if (stopped) return;
+      try {
+        const progress = await send('pairPoll', {});
+        if (progress.state === 'done') return void refresh();
+        if (progress.state === 'joined' && progress.sas) {
+          status.textContent = 'Your other device should show this code. If it does, approve there.';
+          render(sasBox, h('div', { className: 'sas', textContent: formatSas(progress.sas) }));
+        }
+      } catch (err) {
+        error.textContent = message(err);
+        if (/not.?found/i.test(message(err))) return; // expired or cancelled
+      }
+      setTimeout(() => void tick(), POLL_MS);
+    };
+    void tick();
+  };
+}
+
+function renderRecover(): void {
+  stopPolling?.();
+  const serverUrl = serverField();
+  const login = h('input', { type: 'text', autocomplete: 'username', required: true });
+  const recoveryKey = h('input', { type: 'text', required: true, autocomplete: 'off', spellcheck: false });
+  const passphrase = h('input', { type: 'password', autocomplete: 'new-password', required: true });
+  const confirmField = h('input', { type: 'password', autocomplete: 'new-password', required: true });
+  const deviceName = deviceNameField();
+  const error = h('div', { className: 'error' });
+  const form = h(
+    'form',
+    {},
+    h('label', {}, 'Server', serverUrl),
+    h('label', {}, 'Login (email or username)', login),
+    h('label', {}, 'Recovery key', recoveryKey),
+    h('label', {}, 'New passphrase', passphrase),
+    h('label', {}, 'Confirm new passphrase', confirmField),
+    h('label', {}, 'Name for this device', deviceName),
+    h('button', { className: 'primary', type: 'submit', textContent: 'Recover account' }),
+    error,
+  );
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const access = requestServerAccess(serverUrl.value);
+    void busy(form, error, async () => {
+      checkNewPassphrase(passphrase.value, confirmField.value);
+      await access;
+      await send('recover', {
+        serverUrl: serverUrl.value,
+        login: login.value,
+        passphrase: passphrase.value,
+        recoveryKey: recoveryKey.value,
+        deviceName: deviceName.value.trim(),
+      });
+      await refresh();
+    });
+  };
+  render(
+    root,
+    h('h1', { textContent: 'Recover your account' }),
+    h('p', { className: 'muted', textContent: 'Use the recovery key you saved when creating the account, and choose a new passphrase.' }),
+    form,
+    otherWays('recover'),
+  );
+}
+
+// ---------------------------------------------------------------- helpers
+
+function formatSas(sas: string): string {
+  return `${sas.slice(0, 3)} ${sas.slice(3)}`;
+}
+
+/** QR code of the pairing code, for phones and future mobile clients. */
+function qrFor(text: string): Node {
+  const qr = qrcode(0, 'M');
+  qr.addData(text);
+  qr.make();
+  // The SVG is generated locally from our own code string, never from remote data.
+  const svg = new DOMParser().parseFromString(qr.createSvgTag({ cellSize: 4, margin: 2 }), 'image/svg+xml');
+  return h('div', { className: 'qr' }, document.importNode(svg.documentElement, true));
 }
 
 refresh().catch((err: unknown) => render(root, h('p', { className: 'error', textContent: String(err) })));

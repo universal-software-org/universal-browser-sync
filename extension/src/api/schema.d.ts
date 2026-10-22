@@ -22,6 +22,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/accounts/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The account's current key material. Devices refresh their local copy so
+         *     offline unlock follows passphrase changes made elsewhere.
+         */
+        get: operations["me"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/accounts/passphrase": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Changes the passphrase. Requires the current auth key as well as a device
+         *     token, so a stolen token alone cannot lock the owner out.
+         */
+        post: operations["change_passphrase"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/auth/login": {
         parameters: {
             query?: never;
@@ -54,6 +94,40 @@ export interface paths {
          *     this endpoint cannot be used to check whether an account exists.
          */
         post: operations["prelogin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/recover/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Recovery, step 2: sets a new passphrase and registers the calling device. */
+        post: operations["recover_finish"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/recover/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Recovery, step 1: proves the recovery key and returns the account key wrapped by it. */
+        post: operations["recover_start"];
         delete?: never;
         options?: never;
         head?: never;
@@ -191,12 +265,97 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/pairing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** New device: opens a pairing channel. */
+        post: operations["create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pairing/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * New device: polls the channel. Once the pairing is complete, returns the
+         *     sealed account key and the new device's session, then deletes the channel.
+         */
+        get: operations["poll"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pairing/{id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Existing device: delivers the sealed account key; the server registers the new device. */
+        post: operations["complete"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pairing/{id}/join": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Existing device: joins a channel, binding it to its account. */
+        post: operations["join"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description The account's key material, so devices can follow passphrase changes. */
+        AccountKeys: {
+            kdf: components["schemas"]["KdfParams"];
+            login: string;
+            /** Format: byte */
+            salt: string;
+            /** Format: byte */
+            wrapped_ak: string;
+        };
         /** @enum {string} */
         Browser: "firefox" | "chrome" | "other";
+        ChangePassphraseRequest: {
+            /** Format: byte */
+            current_auth_key: string;
+            new: components["schemas"]["NewPassphrase"];
+        };
         CollectionInfo: {
             last_modified: components["schemas"]["i64"];
             name: string;
@@ -248,9 +407,55 @@ export interface components {
             browser: components["schemas"]["Browser"];
             name: string;
         };
+        /**
+         * @description New passphrase material: replaces the salt, KDF parameters, auth key and
+         *     the passphrase-wrapped account key. The recovery wrap is unchanged.
+         */
+        NewPassphrase: {
+            /** Format: byte */
+            auth_key: string;
+            kdf: components["schemas"]["KdfParams"];
+            /** Format: byte */
+            salt: string;
+            /** Format: byte */
+            wrapped_ak: string;
+        };
         PageCursor: {
             after_id: string;
             since: components["schemas"]["i64"];
+        };
+        PairingComplete: {
+            /** Format: byte */
+            sealed: string;
+        };
+        PairingCreate: {
+            device: components["schemas"]["NewDevice"];
+            /** Format: byte */
+            public_key: string;
+        };
+        PairingCreated: {
+            channel_id: string;
+            expires: components["schemas"]["i64"];
+            /** @description Send as `X-Pairing-Secret` when polling the channel. */
+            secret: string;
+        };
+        PairingJoin: {
+            /** Format: byte */
+            public_key: string;
+        };
+        PairingJoined: {
+            new_device: components["schemas"]["NewDevice"];
+            /** Format: byte */
+            new_public_key: string;
+        };
+        /** @description What the new device sees while polling. */
+        PairingView: {
+            /** Format: byte */
+            existing_public_key?: string | null;
+            keys?: null | components["schemas"]["AccountKeys"];
+            /** Format: byte */
+            sealed?: string | null;
+            session?: null | components["schemas"]["SessionResponse"];
         };
         PreloginRequest: {
             login: string;
@@ -301,6 +506,24 @@ export interface components {
              */
             ttl_secs?: number | null;
         };
+        /** @description Step 2 of recovery: set a new passphrase and register this device. */
+        RecoverFinishRequest: {
+            device: components["schemas"]["NewDevice"];
+            login: string;
+            new: components["schemas"]["NewPassphrase"];
+            /** Format: byte */
+            recovery_auth_key: string;
+        };
+        /** @description Step 1 of recovery: prove the recovery key, receive the account key wrapped by it. */
+        RecoverStartRequest: {
+            login: string;
+            /** Format: byte */
+            recovery_auth_key: string;
+        };
+        RecoverStartResponse: {
+            /** Format: byte */
+            wrapped_ak_recovery: string;
+        };
         RenameDevice: {
             name: string;
         };
@@ -319,6 +542,8 @@ export interface components {
             invite?: string | null;
             kdf: components["schemas"]["KdfParams"];
             login: string;
+            /** Format: byte */
+            recovery_auth_key: string;
             /** Format: byte */
             salt: string;
             /** Format: byte */
@@ -399,6 +624,55 @@ export interface operations {
             };
         };
     };
+    me: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountKeys"];
+                };
+            };
+        };
+    };
+    change_passphrase: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangePassphraseRequest"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Wrong current passphrase */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     login: {
         parameters: {
             query?: never;
@@ -450,6 +724,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PreloginResponse"];
+                };
+            };
+        };
+    };
+    recover_finish: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecoverFinishRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionResponse"];
+                };
+            };
+            /** @description Unknown login or wrong recovery key */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    recover_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecoverStartRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoverStartResponse"];
+                };
+            };
+            /** @description Unknown login or wrong recovery key */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -711,6 +1049,136 @@ export interface operations {
                 };
             };
             /** @description Target has too many pending commands */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairingCreate"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingCreated"];
+                };
+            };
+        };
+    };
+    poll: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Pairing-Secret": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingView"];
+                };
+            };
+            /** @description Unknown or expired */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    complete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairingComplete"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unknown, expired, or not joined by this device */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    join: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairingJoin"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingJoined"];
+                };
+            };
+            /** @description Unknown or expired */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Already joined by a device */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -4,7 +4,7 @@
 //   store the wrapped account key plus KDF inputs locally.
 // - unlock: re-derive the KEK locally and unwrap; works offline.
 // - lock: forget the account key. logout: also revoke this device.
-import { ApiError, SyncClient } from '@/api/client';
+import { type AccountKeys, ApiError, type NewPassphrase, type SessionResponse, SyncClient } from '@/api/client';
 import { AccountKey, LoginKeys, RecoveryKey, defaultKdfParams, generateSalt, initCrypto } from '@/crypto';
 import { fromBase64, toBase64 } from '@/lib/bytes';
 import type { Credentials, Status } from '@/lib/messages';
@@ -39,6 +39,29 @@ function normalizeServerUrl(url: string): string {
   }
   return parsed.origin;
 }
+
+/** Fresh salt, KDF parameters and wrap of the account key for a new passphrase. */
+function newPassphraseMaterial(accountKey: AccountKey, passphrase: string): { material: NewPassphrase; salt: Uint8Array } {
+  const [m_cost = 0, t_cost = 0, p_cost = 0] = defaultKdfParams();
+  const kdf = { m_cost, t_cost, p_cost };
+  const salt = generateSalt();
+  const keys = deriveKeys(passphrase, salt, kdf);
+  try {
+    return {
+      salt,
+      material: {
+        salt: toBase64(salt),
+        kdf,
+        auth_key: toBase64(keys.authKey()),
+        wrapped_ak: toBase64(keys.wrapAccountKey(accountKey)),
+      },
+    };
+  } finally {
+    keys.free();
+  }
+}
+
+export { normalizeServerUrl };
 
 export class AccountManager {
   private key: AccountKey | undefined;
@@ -76,6 +99,7 @@ export class AccountManager {
         auth_key: toBase64(keys.authKey()),
         wrapped_ak: toBase64(wrappedAk),
         wrapped_ak_recovery: toBase64(recovery.wrapAccountKey(accountKey)),
+        recovery_auth_key: toBase64(recovery.authKey()),
         invite: null,
         device: { name: c.deviceName, browser: this.browserName },
       });
@@ -111,6 +135,79 @@ export class AccountManager {
     } finally {
       keys.free();
     }
+  }
+
+  /** Signs in with the recovery key and sets a new passphrase. */
+  async recover(c: Credentials & { recoveryKey: string }): Promise<void> {
+    await initCrypto();
+    const serverUrl = normalizeServerUrl(c.serverUrl);
+    const client = new SyncClient(serverUrl);
+    let recovery: RecoveryKey;
+    try {
+      recovery = RecoveryKey.parse(c.recoveryKey);
+    } catch {
+      throw new Error('That is not a valid recovery key');
+    }
+    try {
+      const recoveryAuthKey = toBase64(recovery.authKey());
+      const start = await client.recoverStart(c.login, recoveryAuthKey).catch((err: unknown) => {
+        if (err instanceof ApiError && err.code === 'invalid_credentials') throw new Error('Wrong login or recovery key');
+        throw err;
+      });
+      const accountKey = recovery.unwrapAccountKey(fromBase64(start.wrapped_ak_recovery));
+      const { material, salt } = newPassphraseMaterial(accountKey, c.passphrase);
+      const session = await client.recoverFinish({
+        login: c.login,
+        recovery_auth_key: recoveryAuthKey,
+        new: material,
+        device: { name: c.deviceName, browser: this.browserName },
+      });
+      await this.store(
+        { serverUrl, login: c.login, deviceName: c.deviceName, kdf: material.kdf, salt, session },
+        accountKey,
+      );
+    } finally {
+      recovery.free();
+    }
+  }
+
+  /** Changes the passphrase everywhere; other devices pick it up on their next sync. */
+  async changePassphrase(current: string, next: string): Promise<void> {
+    const { account, key, client } = await this.requireUnlocked();
+    const currentKeys = deriveKeys(current, fromBase64(account.salt), account.kdf);
+    try {
+      const { material } = newPassphraseMaterial(key, next);
+      await client.changePassphrase(toBase64(currentKeys.authKey()), material).catch((err: unknown) => {
+        if (err instanceof ApiError && err.code === 'invalid_credentials') throw new Error('Current passphrase is wrong');
+        throw err;
+      });
+      await accountItem.setValue({ ...account, salt: material.salt, kdf: material.kdf, wrappedAk: material.wrapped_ak });
+    } finally {
+      currentKeys.free();
+    }
+  }
+
+  /** Follows passphrase changes made on other devices, so offline unlock uses the new one. */
+  async refreshKeys(keys: AccountKeys): Promise<void> {
+    const account = await accountItem.getValue();
+    if (!account) return;
+    if (account.salt === keys.salt && account.wrappedAk === keys.wrapped_ak) return;
+    await accountItem.setValue({ ...account, salt: keys.salt, kdf: keys.kdf, wrappedAk: keys.wrapped_ak });
+  }
+
+  /** Stores the session a pairing produced. */
+  async adoptPairedSession(
+    serverUrl: string,
+    deviceName: string,
+    session: SessionResponse,
+    keys: AccountKeys,
+    accountKey: AccountKey,
+  ): Promise<void> {
+    const url = normalizeServerUrl(serverUrl);
+    await this.store(
+      { serverUrl: url, login: keys.login, deviceName, kdf: keys.kdf, salt: fromBase64(keys.salt), session },
+      accountKey,
+    );
   }
 
   async unlock(passphrase: string): Promise<void> {

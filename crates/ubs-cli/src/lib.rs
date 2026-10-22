@@ -7,6 +7,7 @@
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use ubs_crypto::pairing::{PairingChannel, PairingCode, PairingKeypair, Role};
 use ubs_crypto::{AccountKey, KdfParams as CryptoKdf, RecoveryKey, derive_login_keys, generate_salt};
 use ubs_proto::*;
 
@@ -111,6 +112,39 @@ impl Client {
 
     pub async fn login(&self, req: &LoginRequest) -> Result<SessionResponse> {
         self.json(self.request(Method::POST, "/auth/login").json(req)).await
+    }
+
+    pub async fn me(&self) -> Result<AccountKeys> {
+        self.json(self.request(Method::GET, "/accounts/me")).await
+    }
+
+    pub async fn change_passphrase(&self, req: &ChangePassphraseRequest) -> Result<()> {
+        self.empty(self.request(Method::POST, "/accounts/passphrase").json(req)).await
+    }
+
+    pub async fn recover_start(&self, req: &RecoverStartRequest) -> Result<RecoverStartResponse> {
+        self.json(self.request(Method::POST, "/auth/recover/start").json(req)).await
+    }
+
+    pub async fn recover_finish(&self, req: &RecoverFinishRequest) -> Result<SessionResponse> {
+        self.json(self.request(Method::POST, "/auth/recover/finish").json(req)).await
+    }
+
+    pub async fn pairing_create(&self, req: &PairingCreate) -> Result<PairingCreated> {
+        self.json(self.request(Method::POST, "/pairing").json(req)).await
+    }
+
+    pub async fn pairing_poll(&self, channel: &str, secret: &str) -> Result<PairingView> {
+        self.json(self.request(Method::GET, &format!("/pairing/{channel}")).header("X-Pairing-Secret", secret)).await
+    }
+
+    pub async fn pairing_join(&self, channel: &str, public_key: Vec<u8>) -> Result<PairingJoined> {
+        self.json(self.request(Method::POST, &format!("/pairing/{channel}/join")).json(&PairingJoin { public_key })).await
+    }
+
+    pub async fn pairing_complete(&self, channel: &str, sealed: Vec<u8>) -> Result<()> {
+        self.empty(self.request(Method::POST, &format!("/pairing/{channel}/complete")).json(&PairingComplete { sealed }))
+            .await
     }
 
     pub async fn delete_account(&self) -> Result<()> {
@@ -231,6 +265,7 @@ impl Session {
                 auth_key: keys.auth_key.to_vec(),
                 wrapped_ak: keys.kek.wrap(&account_key),
                 wrapped_ak_recovery: recovery.kek().wrap(&account_key),
+                recovery_auth_key: recovery.auth_key().to_vec(),
                 invite: None,
                 device,
             })
@@ -257,6 +292,55 @@ impl Session {
             device_token: resp.device_token,
             account_key,
         })
+    }
+
+    /// Recovers an account with its recovery key, setting a new passphrase.
+    pub async fn recover(
+        client: Client,
+        login: &str,
+        recovery_key: &str,
+        new_passphrase: &str,
+        device: NewDevice,
+    ) -> Result<Session> {
+        let recovery = RecoveryKey::parse(recovery_key)?;
+        let recovery_auth_key = recovery.auth_key().to_vec();
+        let start = client
+            .recover_start(&RecoverStartRequest { login: login.into(), recovery_auth_key: recovery_auth_key.clone() })
+            .await?;
+        let account_key = recovery.kek().unwrap(&start.wrapped_ak_recovery)?;
+        let new = new_passphrase_material(&account_key, new_passphrase)?;
+        let resp = client
+            .recover_finish(&RecoverFinishRequest { login: login.into(), recovery_auth_key, new, device })
+            .await?;
+        Ok(Session {
+            client: client.with_token(&resp.device_token),
+            device_id: resp.device_id,
+            device_token: resp.device_token,
+            account_key,
+        })
+    }
+
+    /// Changes the passphrase; `current` must be the passphrase in use.
+    pub async fn change_passphrase(&self, current: &str, new_passphrase: &str) -> Result<()> {
+        let keys = self.client.me().await?;
+        let kdf = CryptoKdf { m_cost: keys.kdf.m_cost, t_cost: keys.kdf.t_cost, p_cost: keys.kdf.p_cost };
+        let current_keys = derive_login_keys(current.as_bytes(), &keys.salt, &kdf)?;
+        let new = new_passphrase_material(&self.account_key, new_passphrase)?;
+        self.client
+            .change_passphrase(&ChangePassphraseRequest { current_auth_key: current_keys.auth_key.to_vec(), new })
+            .await
+    }
+
+    /// Existing device: joins the pairing shown on a new device. Returns the
+    /// short code to compare; call [`PairingApproval::approve`] once they match.
+    pub async fn join_pairing(&self, code: &str) -> Result<PairingApproval<'_>> {
+        let code = PairingCode::parse(code)?;
+        let keypair = PairingKeypair::generate();
+        let joined = self.client.pairing_join(code.channel_id(), keypair.public_bytes().to_vec()).await?;
+        let peer: [u8; 32] =
+            joined.new_public_key.as_slice().try_into().map_err(|_| ClientError::Protocol("bad public key"))?;
+        let channel = keypair.finish(Role::ExistingDevice, &code, &peer)?;
+        Ok(PairingApproval { session: self, code, channel, new_device: joined.new_device })
     }
 
     /// Encrypts and uploads `(record_id, data)` pairs; `None` data uploads a tombstone.
@@ -341,6 +425,92 @@ impl Session {
                 }
                 None => return Ok(out),
             }
+        }
+    }
+}
+
+/// Fresh salt, KDF parameters and wraps for `passphrase`.
+fn new_passphrase_material(account_key: &AccountKey, passphrase: &str) -> Result<NewPassphrase> {
+    let kdf = CryptoKdf::default();
+    let salt = generate_salt();
+    let keys = derive_login_keys(passphrase.as_bytes(), &salt, &kdf)?;
+    Ok(NewPassphrase {
+        salt: salt.to_vec(),
+        kdf: KdfParams { m_cost: kdf.m_cost, t_cost: kdf.t_cost, p_cost: kdf.p_cost },
+        auth_key: keys.auth_key.to_vec(),
+        wrapped_ak: keys.kek.wrap(account_key),
+    })
+}
+
+/// Existing device's side of a pairing, after joining.
+pub struct PairingApproval<'a> {
+    session: &'a Session,
+    code: PairingCode,
+    channel: PairingChannel,
+    pub new_device: NewDevice,
+}
+
+impl PairingApproval<'_> {
+    /// Must match the code the new device shows.
+    pub fn sas(&self) -> &str {
+        self.channel.sas()
+    }
+
+    /// Sends the account key, sealed to the new device.
+    pub async fn approve(self) -> Result<()> {
+        let sealed = self.channel.seal(self.session.account_key.as_bytes());
+        self.session.client.pairing_complete(self.code.channel_id(), sealed).await
+    }
+}
+
+/// New device's side of a pairing.
+pub struct NewDevicePairing {
+    client: Client,
+    keypair: Option<PairingKeypair>,
+    channel: Option<PairingChannel>,
+    pub code: PairingCode,
+    secret: String,
+}
+
+pub enum PairingProgress {
+    /// No device has joined yet.
+    Waiting,
+    /// A device joined; show this code so the user can compare it.
+    Joined { sas: String },
+    Done(Session, AccountKeys),
+}
+
+impl NewDevicePairing {
+    pub async fn start(client: Client, device: NewDevice) -> Result<NewDevicePairing> {
+        let keypair = PairingKeypair::generate();
+        let created = client.pairing_create(&PairingCreate { public_key: keypair.public_bytes().to_vec(), device }).await?;
+        let code = PairingCode::new(&created.channel_id)?;
+        Ok(NewDevicePairing { client, keypair: Some(keypair), channel: None, code, secret: created.secret })
+    }
+
+    pub async fn poll(&mut self) -> Result<PairingProgress> {
+        let view = self.client.pairing_poll(self.code.channel_id(), &self.secret).await?;
+        if self.channel.is_none() {
+            let Some(peer) = view.existing_public_key else { return Ok(PairingProgress::Waiting) };
+            let peer: [u8; 32] = peer.as_slice().try_into().map_err(|_| ClientError::Protocol("bad public key"))?;
+            let keypair = self.keypair.take().ok_or(ClientError::Protocol("pairing already finished"))?;
+            self.channel = Some(keypair.finish(Role::NewDevice, &self.code, &peer)?);
+        }
+        let channel = self.channel.as_ref().expect("set above");
+        match (view.sealed, view.session, view.keys) {
+            (Some(sealed), Some(session), Some(keys)) => {
+                let account_key = AccountKey::from_slice(&channel.open(&sealed)?)?;
+                Ok(PairingProgress::Done(
+                    Session {
+                        client: self.client.clone().with_token(&session.device_token),
+                        device_id: session.device_id,
+                        device_token: session.device_token,
+                        account_key,
+                    },
+                    keys,
+                ))
+            }
+            _ => Ok(PairingProgress::Joined { sas: channel.sas().to_owned() }),
         }
     }
 }

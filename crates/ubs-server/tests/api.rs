@@ -16,7 +16,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
-use ubs_client::{Client, PlainRecord, Session};
+use ubs_client::{Client, NewDevicePairing, PairingProgress, PlainRecord, Session};
 use ubs_proto::{
     Browser, ClientMessage, KdfParams, LoginRequest, NewDevice, PushMessage, RecordQuery, RecordUpload, SignupRequest,
 };
@@ -134,6 +134,105 @@ async fn api() {
     scenario("push targets the right devices", push_targets_devices(&pg)).await;
     scenario("push reaches clients on other replicas", push_across_replicas(&pg)).await;
     scenario("push disconnects revoked devices", push_revocation(&pg)).await;
+    scenario("recovery key resets the passphrase", recovery(&pg)).await;
+    scenario("passphrase change", change_passphrase(&pg)).await;
+    scenario("device pairing", pairing(&pg)).await;
+    scenario("pairing channel access control", pairing_access(&pg)).await;
+}
+
+async fn recovery(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let (first, recovery_key) = Session::signup(srv.client(), "rec@example.com", PASS, device("a")).await.unwrap();
+    first.push("tabs", &[rec("t", "kept")], None).await.unwrap();
+
+    let wrong = ubs_crypto::RecoveryKey::generate().to_display();
+    let bad = Session::recover(srv.client(), "rec@example.com", &wrong, "new passphrase!", device("x")).await;
+    assert_eq!(bad.err().unwrap().code(), Some("invalid_credentials"));
+    let unknown = Session::recover(srv.client(), "nobody@example.com", &recovery_key, "x", device("x")).await;
+    assert_eq!(unknown.err().unwrap().code(), Some("invalid_credentials"));
+
+    let recovered =
+        Session::recover(srv.client(), "rec@example.com", &recovery_key.to_lowercase(), "new passphrase!", device("r"))
+            .await
+            .unwrap();
+    assert_eq!(recovered.account_key.as_bytes(), first.account_key.as_bytes(), "same account key, data still readable");
+    assert_eq!(recovered.pull("tabs", 0, None).await.unwrap().records[0].data, b"kept");
+
+    let old = Session::login(srv.client(), "rec@example.com", PASS, device("x")).await;
+    assert_eq!(old.err().unwrap().code(), Some("invalid_credentials"));
+    Session::login(srv.client(), "rec@example.com", "new passphrase!", device("x")).await.unwrap();
+    // The recovery key keeps working after a recovery.
+    Session::recover(srv.client(), "rec@example.com", &recovery_key, "third passphrase", device("y")).await.unwrap();
+}
+
+async fn change_passphrase(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("chg@example.com").await;
+    let before = a.client.me().await.unwrap();
+    let wrong = a.change_passphrase("not the passphrase", "new one").await;
+    assert_eq!(wrong.err().unwrap().code(), Some("invalid_credentials"));
+
+    a.change_passphrase(PASS, "a brand new passphrase").await.unwrap();
+    let after = a.client.me().await.unwrap();
+    assert_ne!(after.salt, before.salt);
+    assert_ne!(after.wrapped_ak, before.wrapped_ak);
+    let b = Session::login(srv.client(), "chg@example.com", "a brand new passphrase", device("b")).await.unwrap();
+    assert_eq!(b.account_key.as_bytes(), a.account_key.as_bytes());
+    assert!(Session::login(srv.client(), "chg@example.com", PASS, device("c")).await.is_err());
+}
+
+async fn pairing(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let existing = srv.signup("pair@example.com").await;
+    let mut new = NewDevicePairing::start(srv.client(), device("Paired laptop")).await.unwrap();
+    assert!(matches!(new.poll().await.unwrap(), PairingProgress::Waiting));
+
+    let approval = existing.join_pairing(&new.code.to_string().to_lowercase()).await.unwrap();
+    assert_eq!(approval.new_device.name, "Paired laptop");
+    let PairingProgress::Joined { sas } = new.poll().await.unwrap() else { panic!("expected joined") };
+    assert_eq!(sas, approval.sas(), "both devices show the same code");
+
+    approval.approve().await.unwrap();
+    let PairingProgress::Done(paired, keys) = new.poll().await.unwrap() else { panic!("expected done") };
+    assert_eq!(paired.account_key.as_bytes(), existing.account_key.as_bytes());
+    assert_eq!(keys.login, "pair@example.com");
+    let names: Vec<_> = existing.client.devices().await.unwrap().into_iter().map(|d| d.name).collect();
+    assert!(names.contains(&"Paired laptop".to_owned()));
+    paired.push("tabs", &[rec("t", "from paired")], None).await.unwrap();
+    assert_eq!(existing.pull("tabs", 0, None).await.unwrap().records.len(), 1);
+
+    // The channel (and the token it held) is gone once collected.
+    assert_eq!(new.poll().await.err().unwrap().code(), Some("not_found"));
+    let leftover: i64 = sqlx::query_scalar("SELECT count(*) FROM pairing_channels").fetch_one(&srv.db).await.unwrap();
+    assert_eq!(leftover, 0);
+}
+
+async fn pairing_access(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let owner = srv.signup("pair-acl@example.com").await;
+    let other_device = srv.login("pair-acl@example.com").await;
+    let stranger = srv.signup("pair-stranger@example.com").await;
+    let new = NewDevicePairing::start(srv.client(), device("new")).await.unwrap();
+    let channel = new.code.channel_id().to_owned();
+
+    // Polling needs the secret only the new device has.
+    let wrong = srv.client().pairing_poll(&channel, "guess").await;
+    assert_eq!(wrong.err().unwrap().code(), Some("not_found"));
+
+    let approval = owner.join_pairing(&new.code.to_string()).await.unwrap();
+    // Nobody else can take over the channel once joined...
+    let again = stranger.join_pairing(&new.code.to_string()).await;
+    assert_eq!(again.err().unwrap().code(), Some("already_joined"));
+    // ...or complete it, even from the same account.
+    let hijack = other_device.client.pairing_complete(&channel, vec![0; 73]).await;
+    assert_eq!(hijack.err().unwrap().code(), Some("not_found"));
+    drop(approval);
+
+    // Expired channels are gone.
+    let late = NewDevicePairing::start(srv.client(), device("late")).await.unwrap();
+    sqlx::query("UPDATE pairing_channels SET expires_at = now() - interval '1 second'").execute(&srv.db).await.unwrap();
+    let joined = owner.join_pairing(&late.code.to_string()).await;
+    assert_eq!(joined.err().unwrap().code(), Some("not_found"));
 }
 
 type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -328,6 +427,7 @@ async fn signup_validation(pg: &Postgres) {
         auth_key: vec![1; 32],
         wrapped_ak: vec![2; 73],
         wrapped_ak_recovery: vec![3; 73],
+        recovery_auth_key: vec![4; 32],
         invite: None,
         device: device("d"),
     };

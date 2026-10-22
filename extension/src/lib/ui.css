@@ -53,3 +53,12 @@ button:disabled { opacity: .6; cursor: default; }
   font: 13px/1.6 ui-monospace, monospace; padding: 10px; border: 1px dashed var(--accent);
   border-radius: 6px; word-break: break-all; user-select: all;
 }
+.sas, .pairing-code {
+  font: 600 22px/1.4 ui-monospace, monospace; letter-spacing: .08em; text-align: center;
+  padding: 10px; border: 1px solid var(--border); border-radius: 6px; user-select: all;
+}
+.pairing-code { font-size: 16px; word-break: break-all; }
+.qr { display: flex; justify-content: center; margin: 12px 0; }
+.qr svg { background: #fff; border-radius: 4px; }
+.other-ways { justify-content: flex-start; flex-wrap: wrap; margin-top: 16px; }
+details summary { cursor: pointer; margin: 4px 0; }

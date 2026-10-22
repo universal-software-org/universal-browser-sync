@@ -2,7 +2,9 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use ubs_proto::{
-    KdfParams, LoginRequest, NewDevice, PreloginRequest, PreloginResponse, PushMessage, SessionResponse, SignupRequest,
+    AccountKeys, ChangePassphraseRequest, KdfParams, LoginRequest, NewDevice, NewPassphrase, PreloginRequest,
+    PreloginResponse, PushMessage, RecoverFinishRequest, RecoverStartRequest, RecoverStartResponse, SessionResponse,
+    SignupRequest,
 };
 use uuid::Uuid;
 
@@ -32,14 +34,22 @@ fn validate_kdf(kdf: &KdfParams) -> ApiResult<()> {
         .map_err(|_| ApiError::BadRequest("weak_kdf", "KDF parameters are outside the allowed range".into()))
 }
 
-fn validate_device(device: &NewDevice) -> ApiResult<()> {
+fn validate_new_passphrase(new: &NewPassphrase) -> ApiResult<()> {
+    validate_kdf(&new.kdf)?;
+    if new.salt.len() != SALT_LEN || new.auth_key.len() != AUTH_KEY_LEN || new.wrapped_ak.len() != WRAPPED_KEY_LEN {
+        return Err(ApiError::bad_request("salt, auth_key or wrapped key has the wrong length"));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_device(device: &NewDevice) -> ApiResult<()> {
     if !(1..=64).contains(&device.name.trim().chars().count()) {
         return Err(ApiError::bad_request("device name must be 1-64 characters"));
     }
     Ok(())
 }
 
-fn browser_str(device: &NewDevice) -> String {
+pub(crate) fn browser_str(device: &NewDevice) -> String {
     serde_json::to_value(device.browser).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
 }
 
@@ -91,16 +101,19 @@ pub async fn signup(
         || req.auth_key.len() != AUTH_KEY_LEN
         || req.wrapped_ak.len() != WRAPPED_KEY_LEN
         || req.wrapped_ak_recovery.len() != WRAPPED_KEY_LEN
+        || req.recovery_auth_key.len() != AUTH_KEY_LEN
     {
-        return Err(ApiError::bad_request("salt, auth_key or wrapped keys have the wrong length"));
+        return Err(ApiError::bad_request("salt, auth keys or wrapped keys have the wrong length"));
     }
 
     let auth_hash = auth::hash_auth_key(req.auth_key).await?;
+    let recovery_auth_hash = auth::hash_auth_key(req.recovery_auth_key).await?;
     let account_id = Uuid::now_v7();
     let mut tx = state.db.begin().await?;
     let inserted = sqlx::query(
-        "INSERT INTO accounts (id, login, auth_hash, kdf_salt, kdf_m_cost, kdf_t_cost, kdf_p_cost, wrapped_ak, wrapped_ak_recovery)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (login) DO NOTHING",
+        "INSERT INTO accounts (id, login, auth_hash, kdf_salt, kdf_m_cost, kdf_t_cost, kdf_p_cost, wrapped_ak,
+                               wrapped_ak_recovery, recovery_auth_hash)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (login) DO NOTHING",
     )
     .bind(account_id)
     .bind(&login)
@@ -111,6 +124,7 @@ pub async fn signup(
     .bind(req.kdf.p_cost as i32)
     .bind(&req.wrapped_ak)
     .bind(&req.wrapped_ak_recovery)
+    .bind(recovery_auth_hash)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -160,7 +174,116 @@ pub async fn delete_account(State(state): State<AppState>, auth: DeviceAuth) -> 
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn create_device(
+/// The account's current key material. Devices refresh their local copy so
+/// offline unlock follows passphrase changes made elsewhere.
+#[utoipa::path(get, path = "/accounts/me", tag = "auth", security(("device_token" = [])),
+    responses((status = 200, body = AccountKeys)))]
+pub async fn me(State(state): State<AppState>, auth: DeviceAuth) -> ApiResult<Json<AccountKeys>> {
+    account_keys(&state.db, auth.account_id).await.map(Json)
+}
+
+pub(crate) async fn account_keys(db: &sqlx::PgPool, account_id: Uuid) -> ApiResult<AccountKeys> {
+    let (login, salt, m, t, p, wrapped_ak): (String, Vec<u8>, i32, i32, i32, Vec<u8>) = sqlx::query_as(
+        "SELECT login, kdf_salt, kdf_m_cost, kdf_t_cost, kdf_p_cost, wrapped_ak FROM accounts WHERE id = $1",
+    )
+    .bind(account_id)
+    .fetch_one(db)
+    .await?;
+    Ok(AccountKeys { login, salt, kdf: KdfParams { m_cost: m as u32, t_cost: t as u32, p_cost: p as u32 }, wrapped_ak })
+}
+
+/// Changes the passphrase. Requires the current auth key as well as a device
+/// token, so a stolen token alone cannot lock the owner out.
+#[utoipa::path(post, path = "/accounts/passphrase", tag = "auth", security(("device_token" = [])),
+    request_body = ChangePassphraseRequest,
+    responses((status = 204), (status = 401, body = ErrorBody, description = "Wrong current passphrase")))]
+pub async fn change_passphrase(
+    State(state): State<AppState>,
+    auth: DeviceAuth,
+    Json(req): Json<ChangePassphraseRequest>,
+) -> ApiResult<StatusCode> {
+    validate_new_passphrase(&req.new)?;
+    let stored: String = sqlx::query_scalar("SELECT auth_hash FROM accounts WHERE id = $1")
+        .bind(auth.account_id)
+        .fetch_one(&state.db)
+        .await?;
+    if !auth::verify_auth_key(req.current_auth_key, Some(stored)).await? {
+        return Err(ApiError::InvalidCredentials);
+    }
+    set_passphrase(&state.db, auth.account_id, req.new).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_passphrase(db: &sqlx::PgPool, account_id: Uuid, new: NewPassphrase) -> ApiResult<()> {
+    let auth_hash = auth::hash_auth_key(new.auth_key).await?;
+    sqlx::query(
+        "UPDATE accounts SET auth_hash = $2, kdf_salt = $3, kdf_m_cost = $4, kdf_t_cost = $5, kdf_p_cost = $6,
+                             wrapped_ak = $7
+         WHERE id = $1",
+    )
+    .bind(account_id)
+    .bind(auth_hash)
+    .bind(&new.salt)
+    .bind(new.kdf.m_cost as i32)
+    .bind(new.kdf.t_cost as i32)
+    .bind(new.kdf.p_cost as i32)
+    .bind(&new.wrapped_ak)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Checks a recovery auth key; unknown logins take as long and fail the same way.
+async fn verify_recovery(db: &sqlx::PgPool, login: &str, key: Vec<u8>) -> ApiResult<(Uuid, Vec<u8>)> {
+    let row: Option<(Uuid, Option<String>, Vec<u8>)> =
+        sqlx::query_as("SELECT id, recovery_auth_hash, wrapped_ak_recovery FROM accounts WHERE login = $1")
+            .bind(login)
+            .fetch_optional(db)
+            .await?;
+    let stored = row.as_ref().and_then(|(_, hash, _)| hash.clone());
+    if !auth::verify_auth_key(key, stored).await? {
+        return Err(ApiError::InvalidCredentials);
+    }
+    let (id, _, wrapped) = row.ok_or(ApiError::InvalidCredentials)?;
+    Ok((id, wrapped))
+}
+
+/// Recovery, step 1: proves the recovery key and returns the account key wrapped by it.
+#[utoipa::path(post, path = "/auth/recover/start", tag = "auth", request_body = RecoverStartRequest, responses(
+    (status = 200, body = RecoverStartResponse),
+    (status = 401, body = ErrorBody, description = "Unknown login or wrong recovery key"),
+))]
+pub async fn recover_start(
+    State(state): State<AppState>,
+    Json(req): Json<RecoverStartRequest>,
+) -> ApiResult<Json<RecoverStartResponse>> {
+    let login = normalize_login(&req.login)?;
+    let (_, wrapped_ak_recovery) = verify_recovery(&state.db, &login, req.recovery_auth_key).await?;
+    Ok(Json(RecoverStartResponse { wrapped_ak_recovery }))
+}
+
+/// Recovery, step 2: sets a new passphrase and registers the calling device.
+#[utoipa::path(post, path = "/auth/recover/finish", tag = "auth", request_body = RecoverFinishRequest, responses(
+    (status = 200, body = SessionResponse),
+    (status = 401, body = ErrorBody, description = "Unknown login or wrong recovery key"),
+))]
+pub async fn recover_finish(
+    State(state): State<AppState>,
+    Json(req): Json<RecoverFinishRequest>,
+) -> ApiResult<Json<SessionResponse>> {
+    let login = normalize_login(&req.login)?;
+    validate_new_passphrase(&req.new)?;
+    validate_device(&req.device)?;
+    let (account_id, _) = verify_recovery(&state.db, &login, req.recovery_auth_key).await?;
+    let wrapped_ak = req.new.wrapped_ak.clone();
+    set_passphrase(&state.db, account_id, req.new).await?;
+    let mut tx = state.db.begin().await?;
+    let session = create_device(&mut tx, account_id, &req.device, wrapped_ak).await?;
+    tx.commit().await?;
+    Ok(Json(session))
+}
+
+pub(crate) async fn create_device(
     tx: &mut sqlx::PgConnection,
     account_id: Uuid,
     device: &NewDevice,

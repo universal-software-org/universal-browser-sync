@@ -10,7 +10,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
-use ubs_client::{Client, Session};
+use ubs_client::{Client, NewDevicePairing, PairingProgress, Session};
 use ubs_crypto::AccountKey;
 use ubs_proto::{Browser, NewDevice};
 
@@ -30,6 +30,33 @@ enum Command {
     Signup { #[arg(long)] server: String, #[arg(long)] login: String, #[arg(long, env = "UBS_PASSPHRASE")] passphrase: String },
     /// Log in as a new device and save the session.
     Login { #[arg(long)] server: String, #[arg(long)] login: String, #[arg(long, env = "UBS_PASSPHRASE")] passphrase: String },
+    /// Recover an account with its recovery key, setting a new passphrase (UBS_PASSPHRASE).
+    Recover {
+        #[arg(long)]
+        server: String,
+        #[arg(long)]
+        login: String,
+        #[arg(long, env = "UBS_RECOVERY_KEY", hide_env_values = true)]
+        recovery_key: String,
+        #[arg(long, env = "UBS_PASSPHRASE", hide_env_values = true)]
+        passphrase: String,
+    },
+    /// Change the passphrase.
+    ChangePassphrase {
+        #[arg(long, env = "UBS_PASSPHRASE", hide_env_values = true)]
+        current: String,
+        #[arg(long, env = "UBS_NEW_PASSPHRASE", hide_env_values = true)]
+        new: String,
+    },
+    /// Add this machine as a new device by pairing with a signed-in device.
+    PairNew { #[arg(long)] server: String },
+    /// Approve a pairing code shown on a new device.
+    PairApprove {
+        code: String,
+        /// Skip the prompt to compare codes (for scripts and tests).
+        #[arg(long)]
+        yes: bool,
+    },
     /// List the account's devices.
     Devices,
     /// Revoke a device by ID.
@@ -95,6 +122,49 @@ async fn main() -> anyhow::Result<()> {
         Command::Login { server, login, passphrase } => {
             let session = Session::login(Client::new(&server), &login, &passphrase, device()).await?;
             save(&cli.session, &server, &session)?;
+        }
+        Command::Recover { server, login, recovery_key, passphrase } => {
+            let session = Session::recover(Client::new(&server), &login, &recovery_key, &passphrase, device()).await?;
+            println!("Recovered; the passphrase is now the one you gave.");
+            save(&cli.session, &server, &session)?;
+        }
+        Command::ChangePassphrase { current, new } => {
+            load(&cli.session)?.change_passphrase(&current, &new).await?;
+            println!("Passphrase changed.");
+        }
+        Command::PairNew { server } => {
+            let mut pairing = NewDevicePairing::start(Client::new(&server), device()).await?;
+            println!("Pairing code: {}", pairing.code);
+            let mut shown = false;
+            loop {
+                match pairing.poll().await? {
+                    PairingProgress::Waiting => {}
+                    PairingProgress::Joined { sas } if !shown => {
+                        println!("Confirm the other device shows: {sas}");
+                        shown = true;
+                    }
+                    PairingProgress::Joined { .. } => {}
+                    PairingProgress::Done(session, _) => {
+                        println!("Paired.");
+                        save(&cli.session, &server, &session)?;
+                        break;
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+        }
+        Command::PairApprove { code, yes } => {
+            let session = load(&cli.session)?;
+            let approval = session.join_pairing(&code).await?;
+            println!("New device: {}\nCode: {}", approval.new_device.name, approval.sas());
+            if !yes {
+                eprint!("Does the new device show the same code? [y/N] ");
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                anyhow::ensure!(answer.trim().eq_ignore_ascii_case("y"), "pairing cancelled");
+            }
+            approval.approve().await?;
+            println!("Approved.");
         }
         Command::Devices => {
             for d in load(&cli.session)?.client.devices().await? {

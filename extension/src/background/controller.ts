@@ -17,6 +17,7 @@ import {
 import { CommandProcessor, type OpenTabCommand, sendTab } from '@/sync/commands';
 
 import { AccountManager, type BrowserName, NotUnlockedError } from './account';
+import { ApprovalFlow, NewDeviceFlow } from './pairing';
 import { PushChannel } from './push';
 import { Syncer } from './sync';
 
@@ -31,6 +32,8 @@ export class Controller {
   private readonly syncer: Syncer;
   private push: PushChannel | undefined;
   private changeTimer: ReturnType<typeof setTimeout> | undefined;
+  private newDevice: { flow: NewDeviceFlow; serverUrl: string; deviceName: string } | undefined;
+  private approval: ApprovalFlow | undefined;
 
   constructor(private readonly browserName: BrowserName) {
     this.account = new AccountManager(browserName);
@@ -81,6 +84,61 @@ export class Controller {
       getRemoteTabs: async () => Object.values(await remoteTabsItem.getValue()).sort((a, b) => b.updated - a.updated),
       getDevices: async () => (await devicesItem.getValue()).filter((d) => !d.current),
       getSettings: () => collectionSettingsItem.getValue(),
+      recover: async (req) => {
+        await this.account.recover(req);
+        await this.onUnlocked();
+        return {};
+      },
+      changePassphrase: async ({ current, next }) => {
+        await this.account.changePassphrase(current, next);
+        return {};
+      },
+      pairStart: async ({ serverUrl, deviceName }) => {
+        this.newDevice?.flow.dispose();
+        const flow = await NewDeviceFlow.start(serverUrl, { name: deviceName, browser: this.browserName });
+        this.newDevice = { flow, serverUrl, deviceName };
+        return { code: flow.code };
+      },
+      pairPoll: async () => {
+        const pending = this.newDevice;
+        if (!pending) return { state: 'none' };
+        const progress = await pending.flow.poll();
+        if (progress.state !== 'done') return progress;
+        this.newDevice = undefined;
+        pending.flow.dispose();
+        await this.account.adoptPairedSession(
+          pending.serverUrl,
+          pending.deviceName,
+          progress.session,
+          progress.keys,
+          progress.accountKey,
+        );
+        await this.onUnlocked();
+        return { state: 'done' };
+      },
+      pairCancel: async () => {
+        this.newDevice?.flow.dispose();
+        this.newDevice = undefined;
+        this.approval?.dispose();
+        this.approval = undefined;
+        return {};
+      },
+      pairJoin: async ({ code }) => {
+        const { client } = await this.account.requireUnlocked();
+        this.approval?.dispose();
+        this.approval = await ApprovalFlow.join(client, code);
+        return { sas: this.approval.sas, deviceName: this.approval.newDevice.name };
+      },
+      pairApprove: async () => {
+        const approval = this.approval;
+        if (!approval) throw new Error('No pairing in progress');
+        const { key } = await this.account.requireUnlocked();
+        await approval.approve(key);
+        approval.dispose();
+        this.approval = undefined;
+        void this.refreshDevices();
+        return {};
+      },
       setSettings: async ({ settings }) => {
         const previous = await collectionSettingsItem.getValue();
         await collectionSettingsItem.setValue(settings);
@@ -177,6 +235,7 @@ export class Controller {
   private async refreshDevices(): Promise<void> {
     try {
       const { client } = await this.account.requireUnlocked();
+      await this.account.refreshKeys(await client.me());
       const devices = await client.devices();
       const previous = await devicesItem.getValue();
       await devicesItem.setValue(devices);

@@ -3,7 +3,7 @@
 // that the browser's WASM crypto, running under the extension CSP, interoperates
 // with the native client through the real server.
 import { type BrowserContext, chromium, expect, test } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
+import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -32,6 +32,31 @@ function ubs(sessionFile: string, ...args: string[]): string {
 }
 
 let context: BrowserContext;
+
+/** Runs `ubs` in the background, collecting its stdout so tests can wait for lines. */
+function ubsLive(sessionFile: string, ...args: string[]) {
+  const child: ChildProcessWithoutNullStreams = spawn(path.join(repoRoot, 'target/release/ubs'), args, {
+    env: { ...process.env, UBS_SESSION_FILE: sessionFile, UBS_PASSPHRASE: PASSPHRASE },
+  });
+  let out = '';
+  child.stdout.on('data', (d: Buffer) => (out += d.toString()));
+  child.stderr.on('data', (d: Buffer) => (out += d.toString()));
+  const exited = new Promise<number | null>((resolve) => child.on('exit', resolve));
+  return {
+    child,
+    exited,
+    /** Resolves with the first capture group of `pattern` once it appears in the output. */
+    async waitFor(pattern: RegExp, timeout = 20_000): Promise<string> {
+      const deadline = Date.now() + timeout;
+      for (;;) {
+        const m = pattern.exec(out);
+        if (m) return m[1] ?? m[0];
+        if (Date.now() > deadline) throw new Error(`timed out waiting for ${pattern}; output:\n${out}`);
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    },
+  };
+}
 
 /** Creates an account through the options page; returns the extension origin. */
 async function signUpInBrowser(server: string, login: string): Promise<string> {
@@ -194,4 +219,49 @@ test('bookmarks sync both ways between Chromium and a CLI device', async () => {
   // Chrome has no Bookmarks Menu; it becomes a folder of that name.
   expect(await parentOf('https://example.org/cli-menu')).toMatchObject({ title: 'Bookmarks Menu' });
   await expect.poll(() => ubs(session, 'get', 'bookmarks'), { timeout: 20_000 }).toContain('https://example.org/from-chromium');
+});
+
+test('pairing: Chromium joins as a new device, approved from the CLI', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-pair-new-${Date.now()}@example.com`;
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'signup', '--server', server, '--login', login);
+
+  const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
+  const options = await context.newPage();
+  await options.goto(`chrome-extension://${new URL(worker.url()).host}/options.html`);
+  await options.getByRole('button', { name: 'Pair with a device' }).click();
+  await options.getByLabel('Server').fill(server);
+  await options.getByRole('button', { name: 'Get pairing code' }).click();
+  const code = (await options.locator('.pairing-code').textContent())!.trim();
+  await expect(options.locator('.qr svg')).toBeVisible();
+
+  const approve = ubsLive(session, 'pair-approve', code);
+  const sas = await approve.waitFor(/Code: (\d{6})/);
+  // The browser shows the same short code before the user approves on the CLI.
+  await expect(options.locator('.sas')).toHaveText(`${sas.slice(0, 3)} ${sas.slice(3)}`);
+  approve.child.stdin.write('y\n');
+  expect(await approve.exited).toBe(0);
+  await expect(options.getByText(`Signed in as ${login}`)).toBeVisible({ timeout: 20_000 });
+});
+
+test('pairing: the CLI joins as a new device, approved in Chromium', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-pair-approve-${Date.now()}@example.com`;
+  const extensionUrl = await signUpInBrowser(server, login);
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+
+  const pairing = ubsLive(session, 'pair-new', '--server', server);
+  const code = await pairing.waitFor(/Pairing code: (\S+)/);
+  const options = await context.newPage();
+  await options.goto(`${extensionUrl}/options.html`);
+  await options.getByLabel('Pairing code').fill(code);
+  await options.getByRole('button', { name: 'Continue' }).click();
+  const shown = (await options.locator('.sas').textContent())!.replace(/\s/g, '');
+  expect(await pairing.waitFor(/Confirm the other device shows: (\d{6})/)).toBe(shown);
+  await options.getByRole('button', { name: 'Codes match, add device' }).click();
+  await expect(options.getByText(/^Added /)).toBeVisible();
+
+  expect(await pairing.exited).toBe(0);
+  expect(ubs(session, 'devices')).toContain('E2E Chromium');
 });

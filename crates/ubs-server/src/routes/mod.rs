@@ -1,6 +1,7 @@
 mod accounts;
 mod commands;
 mod devices;
+mod pairing;
 mod records;
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -16,6 +17,14 @@ pub fn v1() -> OpenApiRouter<AppState> {
         .routes(routes!(accounts::prelogin))
         .routes(routes!(accounts::signup, accounts::delete_account))
         .routes(routes!(accounts::login))
+        .routes(routes!(accounts::me))
+        .routes(routes!(accounts::change_passphrase))
+        .routes(routes!(accounts::recover_start))
+        .routes(routes!(accounts::recover_finish))
+        .routes(routes!(pairing::create))
+        .routes(routes!(pairing::poll))
+        .routes(routes!(pairing::join))
+        .routes(routes!(pairing::complete))
         .routes(routes!(devices::list))
         .routes(routes!(devices::rename, devices::revoke))
         .routes(routes!(records::list_collections))

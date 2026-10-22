@@ -36,6 +36,15 @@ interface Protocol {
   getDevices: { req: object; res: Device[] };
   sendTab: { req: { deviceId: string; url: string; title: string }; res: object };
   getSettings: { req: object; res: CollectionSettings };
+  recover: { req: Credentials & { recoveryKey: string }; res: object };
+  changePassphrase: { req: { current: string; next: string }; res: object };
+  /** New device: open a pairing and get the code to show. */
+  pairStart: { req: { serverUrl: string; deviceName: string }; res: { code: string } };
+  pairPoll: { req: object; res: { state: 'waiting' | 'joined' | 'done' | 'none'; sas?: string } };
+  pairCancel: { req: object; res: object };
+  /** Existing device: join with a code; returns the short code to compare. */
+  pairJoin: { req: { code: string }; res: { sas: string; deviceName: string } };
+  pairApprove: { req: object; res: object };
   setSettings: { req: { settings: CollectionSettings }; res: CollectionSettings };
 }
 
