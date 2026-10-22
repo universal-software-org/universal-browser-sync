@@ -82,3 +82,9 @@ npm run build             # .output/chrome-mv3 and .output/firefox-mv3
 
 The `ubs` CLI (`cargo run -p ubs-cli -- --help`) is a second client used by the
 end-to-end tests; it is handy for poking at a server too.
+
+## License
+
+[AGPL-3.0-or-later](LICENSE). You may use, modify and self-host everything
+here. If you run a modified version as a network service, you must offer its
+source to that service's users.
