@@ -2,20 +2,25 @@ import { defineConfig } from 'wxt';
 
 export default defineConfig({
   srcDir: 'src',
-  manifest: {
+  manifest: ({ mode }) => ({
     name: 'Universal Browser Sync',
     description: 'End-to-end encrypted sync of tabs, history and bookmarks across Firefox and Chrome.',
     permissions: ['bookmarks', 'history', 'tabs', 'storage', 'alarms', 'contextMenus', 'notifications'],
-    // Self-hosted servers are granted at runtime from the options page.
+    // Development and e2e builds talk to a local server without a permission
+    // prompt (headless browsers cannot click it). Release builds request the
+    // chosen server's origin at runtime from the options page.
+    host_permissions: mode === 'production' ? [] : ['http://localhost/*', 'http://127.0.0.1/*'],
     optional_host_permissions: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*'],
     content_security_policy: {
       extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
     },
     browser_specific_settings: {
-      gecko: { id: 'sync@universal-browser-sync', strict_min_version: '140.0',
+      gecko: {
+        id: 'sync@universal-browser-sync',
+        strict_min_version: '140.0',
         // History and bookmarks leave the device, end-to-end encrypted, to the sync server.
         data_collection_permissions: { required: ['browsingActivity', 'bookmarksInfo'] },
       },
     },
-  },
+  }),
 });

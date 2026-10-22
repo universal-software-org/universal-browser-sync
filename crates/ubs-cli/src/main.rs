@@ -36,8 +36,11 @@ enum Command {
     Revoke { id: String },
     /// List collections with their last-modified times.
     Collections,
-    /// Encrypt and upload a record. The record ID is derived from `natural_id`.
-    Put { collection: String, natural_id: String, data: String },
+    /// Encrypt and upload a record. The record ID is derived from `natural_id`
+    /// unless `--raw-id` is given (e.g. tabs records, whose ID is the device ID).
+    Put { collection: String, natural_id: String, data: String, #[arg(long)] raw_id: bool },
+    /// Print this device's ID.
+    DeviceId,
     /// Download and decrypt all records in a collection.
     Get { collection: String, #[arg(long, default_value_t = 0)] since: i64 },
 }
@@ -94,15 +97,16 @@ async fn main() -> anyhow::Result<()> {
                 println!("{}{}  {:?}  {}", if d.current { "* " } else { "  " }, d.id, d.browser, d.name);
             }
         }
+        Command::DeviceId => println!("{}", load(&cli.session)?.device_id),
         Command::Revoke { id } => load(&cli.session)?.client.revoke_device(&id).await?,
         Command::Collections => {
             for c in load(&cli.session)?.client.collections().await? {
                 println!("{}\t{}", c.name, c.last_modified);
             }
         }
-        Command::Put { collection, natural_id, data } => {
+        Command::Put { collection, natural_id, data, raw_id } => {
             let s = load(&cli.session)?;
-            let id = s.account_key.collection_keys(&collection).record_id(&natural_id);
+            let id = if raw_id { natural_id } else { s.account_key.collection_keys(&collection).record_id(&natural_id) };
             let result = s.push(&collection, &[(id.clone(), Some(data.into_bytes()))], None).await?;
             println!("{id}\t{}", result.modified);
         }

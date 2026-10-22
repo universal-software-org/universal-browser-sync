@@ -1,7 +1,7 @@
 import { chromium, expect, test, type BrowserContext } from '@playwright/test';
 import path from 'node:path';
 
-const extensionPath = path.resolve(import.meta.dirname, '../.output/chrome-mv3');
+const extensionPath = path.resolve(import.meta.dirname, '../.output/chrome-mv3-e2e');
 
 let context: BrowserContext | undefined;
 
