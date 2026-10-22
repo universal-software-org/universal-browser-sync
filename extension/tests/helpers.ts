@@ -44,7 +44,7 @@ export async function signupDevice(login = uniqueLogin()): Promise<TestDevice & 
 }
 
 /** Logs in as an additional device of the same account. */
-export async function addDevice(first: TestDevice & { login: string }): Promise<TestDevice> {
+export async function addDevice(first: { login: string }): Promise<TestDevice> {
   const client = new SyncClient(serverUrl());
   const pre = await client.prelogin(first.login);
   const salt = Uint8Array.from(atob(pre.salt), (c) => c.charCodeAt(0));

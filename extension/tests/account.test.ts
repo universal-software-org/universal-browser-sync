@@ -8,7 +8,7 @@ import { LoginKeys } from '@/crypto';
 import { accountItem, accountKeyItem } from '@/lib/storage';
 
 import { FakeBookmarks } from './fake-bookmarks';
-import { PASSPHRASE, serverUrl, uniqueLogin } from './helpers';
+import { PASSPHRASE, addDevice, serverUrl, uniqueLogin } from './helpers';
 
 function creds(login: string, passphrase = PASSPHRASE) {
   return { serverUrl: serverUrl(), login, passphrase, deviceName: 'Test browser' };
@@ -69,12 +69,28 @@ describe('AccountManager', () => {
     const usage = await new SyncClient(serverUrl(), token).usage();
     expect(usage.quota_bytes).toBeGreaterThan(0);
 
-    await expect(account.deleteAccount('someone-else@example.com')).rejects.toThrow('Type your login to confirm');
-    await account.deleteAccount(login.toUpperCase());
+    await expect(account.deleteAccount('someone-else@example.com', PASSPHRASE)).rejects.toThrow('Type your login to confirm');
+    // The device's session alone is not enough.
+    await expect(account.deleteAccount(login, 'not the passphrase')).rejects.toThrow('Wrong passphrase');
+    expect((await account.status()).state).toBe('unlocked');
+    await account.deleteAccount(login.toUpperCase(), PASSPHRASE);
     expect((await account.status()).state).toBe('signedOut');
     await expect(new SyncClient(serverUrl(), token).devices()).rejects.toMatchObject({ status: 401 });
     // The login is free again.
     await new AccountManager('firefox').signup(creds(login));
+  });
+
+  it('signs out the other devices when the passphrase changes, if asked', async () => {
+    const login = uniqueLogin();
+    const account = new AccountManager('firefox');
+    await account.signup(creds(login));
+    const kept = await addDevice({ login });
+    await account.changePassphrase(PASSPHRASE, 'a second passphrase', false);
+    await expect(kept.client.devices()).resolves.toHaveLength(2);
+
+    await account.changePassphrase('a second passphrase', 'a third passphrase', true);
+    await expect(kept.client.devices()).rejects.toMatchObject({ status: 401 });
+    expect((await account.status()).state).toBe('unlocked');
   });
 
   it('refuses plain http for anything but localhost', async () => {

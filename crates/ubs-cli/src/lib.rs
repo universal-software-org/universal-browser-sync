@@ -151,8 +151,8 @@ impl Client {
             .await
     }
 
-    pub async fn delete_account(&self) -> Result<()> {
-        self.empty(self.request(Method::DELETE, "/accounts")).await
+    pub async fn delete_account(&self, req: &DeleteAccountRequest) -> Result<()> {
+        self.empty(self.request(Method::DELETE, "/accounts").json(req)).await
     }
 
     pub async fn devices(&self) -> Result<Vec<Device>> {
@@ -324,14 +324,27 @@ impl Session {
         })
     }
 
+    /// Deletes the account and everything in it; needs the current passphrase.
+    pub async fn delete_account(&self, passphrase: &str) -> Result<()> {
+        let keys = self.client.me().await?;
+        let kdf = CryptoKdf { m_cost: keys.kdf.m_cost, t_cost: keys.kdf.t_cost, p_cost: keys.kdf.p_cost };
+        let login_keys = derive_login_keys(passphrase.as_bytes(), &keys.salt, &kdf)?;
+        self.client.delete_account(&DeleteAccountRequest { auth_key: login_keys.auth_key.to_vec() }).await
+    }
+
     /// Changes the passphrase; `current` must be the passphrase in use.
-    pub async fn change_passphrase(&self, current: &str, new_passphrase: &str) -> Result<()> {
+    /// With `revoke_other_devices`, every other device is signed out.
+    pub async fn change_passphrase(&self, current: &str, new_passphrase: &str, revoke_other_devices: bool) -> Result<()> {
         let keys = self.client.me().await?;
         let kdf = CryptoKdf { m_cost: keys.kdf.m_cost, t_cost: keys.kdf.t_cost, p_cost: keys.kdf.p_cost };
         let current_keys = derive_login_keys(current.as_bytes(), &keys.salt, &kdf)?;
         let new = new_passphrase_material(&self.account_key, new_passphrase)?;
         self.client
-            .change_passphrase(&ChangePassphraseRequest { current_auth_key: current_keys.auth_key.to_vec(), new })
+            .change_passphrase(&ChangePassphraseRequest {
+                current_auth_key: current_keys.auth_key.to_vec(),
+                new,
+                revoke_other_devices,
+            })
             .await
     }
 

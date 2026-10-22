@@ -47,6 +47,9 @@ enum Command {
         current: String,
         #[arg(long, env = "UBS_NEW_PASSPHRASE", hide_env_values = true)]
         new: String,
+        /// Sign out every other device.
+        #[arg(long)]
+        revoke_others: bool,
     },
     /// Add this machine as a new device by pairing with a signed-in device.
     PairNew { #[arg(long)] server: String },
@@ -128,8 +131,8 @@ async fn main() -> anyhow::Result<()> {
             println!("Recovered; the passphrase is now the one you gave.");
             save(&cli.session, &server, &session)?;
         }
-        Command::ChangePassphrase { current, new } => {
-            load(&cli.session)?.change_passphrase(&current, &new).await?;
+        Command::ChangePassphrase { current, new, revoke_others } => {
+            load(&cli.session)?.change_passphrase(&current, &new, revoke_others).await?;
             println!("Passphrase changed.");
         }
         Command::PairNew { server } => {

@@ -101,16 +101,20 @@ export class SyncClient {
     return this.unwrap(this.json.GET('/v1/accounts/usage'));
   }
 
-  async deleteAccount(): Promise<void> {
-    await this.unwrap(this.json.DELETE('/v1/accounts'));
+  async deleteAccount(authKey: string): Promise<void> {
+    await this.unwrap(this.json.DELETE('/v1/accounts', { body: { auth_key: authKey } }));
   }
 
   me(): Promise<AccountKeys> {
     return this.unwrap(this.json.GET('/v1/accounts/me'));
   }
 
-  async changePassphrase(currentAuthKey: string, next: NewPassphrase): Promise<void> {
-    await this.unwrap(this.json.POST('/v1/accounts/passphrase', { body: { current_auth_key: currentAuthKey, new: next } }));
+  async changePassphrase(currentAuthKey: string, next: NewPassphrase, revokeOtherDevices = false): Promise<void> {
+    await this.unwrap(
+      this.json.POST('/v1/accounts/passphrase', {
+        body: { current_auth_key: currentAuthKey, new: next, revoke_other_devices: revokeOtherDevices },
+      }),
+    );
   }
 
   recoverStart(login: string, recoveryAuthKey: string): Promise<Schemas['RecoverStartResponse']> {

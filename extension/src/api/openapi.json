@@ -64,11 +64,31 @@
         "tags": [
           "auth"
         ],
-        "summary": "Permanently deletes the account and all of its data.",
+        "summary": "Permanently deletes the account and all of its data. Needs the current\nauth key as well as a device token.",
         "operationId": "delete_account",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteAccountRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "204": {
             "description": ""
+          },
+          "401": {
+            "description": "Wrong passphrase",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -109,7 +129,7 @@
         "tags": [
           "auth"
         ],
-        "summary": "Changes the passphrase. Requires the current auth key as well as a device\ntoken, so a stolen token alone cannot lock the owner out.",
+        "summary": "Changes the passphrase. Requires the current auth key as well as a device\ntoken, so a stolen token alone cannot lock the owner out. With\n`revoke_other_devices`, every other device is signed out.",
         "operationId": "change_passphrase",
         "requestBody": {
           "content": {
@@ -247,7 +267,7 @@
         "tags": [
           "auth"
         ],
-        "summary": "Recovery, step 2: sets a new passphrase and registers the calling device.",
+        "summary": "Recovery, step 2: sets a new passphrase, signs out every other device and\nregisters the calling device. Recovery is the break-glass path, so it\nassumes the old sessions may be in the wrong hands.",
         "operationId": "recover_finish",
         "requestBody": {
           "content": {
@@ -1024,6 +1044,10 @@
           },
           "new": {
             "$ref": "#/components/schemas/NewPassphrase"
+          },
+          "revoke_other_devices": {
+            "type": "boolean",
+            "description": "Sign out every other device, e.g. after a suspected compromise."
           }
         }
       },
@@ -1086,6 +1110,19 @@
           "payload": {
             "type": "string",
             "format": "binary"
+          }
+        }
+      },
+      "DeleteAccountRequest": {
+        "type": "object",
+        "description": "Deleting an account needs the passphrase as well as a device token, so a\nstolen token alone cannot destroy the account.",
+        "required": [
+          "auth_key"
+        ],
+        "properties": {
+          "auth_key": {
+            "type": "string",
+            "format": "byte"
           }
         }
       },

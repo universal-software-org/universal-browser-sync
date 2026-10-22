@@ -7,7 +7,7 @@ use ubs_proto::{CollectionInfo, PageCursor, PushMessage, Record, RecordPage, Rec
 use uuid::Uuid;
 
 use super::now_ms;
-use crate::AppState;
+use crate::{AppState, RECORD_OVERHEAD_BYTES};
 use crate::auth::DeviceAuth;
 use crate::cbor::Cbor;
 use crate::error::{ApiError, ApiResult, ErrorBody};
@@ -145,15 +145,17 @@ pub async fn upload_records(
     // Storage accounting: what this batch adds minus what it replaces.
     let ids: Vec<&str> = batch.iter().map(|r| r.id.as_str()).collect();
     let replaced: i64 = sqlx::query_scalar(
-        "SELECT coalesce(sum(octet_length(payload)), 0)::bigint FROM records
+        "SELECT coalesce(sum(octet_length(payload) + $4), 0)::bigint FROM records
          WHERE account_id = $1 AND collection = $2 AND id = ANY($3)",
     )
     .bind(auth.account_id)
     .bind(&name)
     .bind(&ids)
+    .bind(RECORD_OVERHEAD_BYTES)
     .fetch_one(&mut *tx)
     .await?;
-    let added: i64 = batch.iter().map(|r| r.payload.len() as i64).sum();
+    let payload_bytes: i64 = batch.iter().map(|r| r.payload.len() as i64).sum();
+    let added = payload_bytes + RECORD_OVERHEAD_BYTES * batch.len() as i64;
     let used_after = used - replaced + added;
     // Shrinking writes (deletions, smaller records) are always allowed.
     if added > replaced && used_after > quota.unwrap_or(state.settings.limits.default_quota_bytes) {
@@ -181,7 +183,7 @@ pub async fn upload_records(
     notify_changed(&mut tx, auth, &name).await?;
     tx.commit().await?;
     crate::metrics::Metrics::inc(&state.metrics.records_uploaded, count);
-    crate::metrics::Metrics::inc(&state.metrics.bytes_uploaded, added as u64);
+    crate::metrics::Metrics::inc(&state.metrics.bytes_uploaded, payload_bytes as u64);
     Ok(Cbor(UploadResult { modified }))
 }
 
@@ -263,11 +265,12 @@ pub async fn delete_collection(
     sqlx::query("SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE").bind(auth.account_id).execute(&mut *tx).await?;
     sqlx::query(
         "UPDATE accounts SET used_bytes = greatest(used_bytes - (
-             SELECT coalesce(sum(octet_length(payload)), 0)::bigint FROM records WHERE account_id = $1 AND collection = $2
+             SELECT coalesce(sum(octet_length(payload) + $3), 0)::bigint FROM records WHERE account_id = $1 AND collection = $2
          ), 0) WHERE id = $1",
     )
     .bind(auth.account_id)
     .bind(&name)
+    .bind(RECORD_OVERHEAD_BYTES)
     .execute(&mut *tx)
     .await?;
     sqlx::query("DELETE FROM collections WHERE account_id = $1 AND name = $2")

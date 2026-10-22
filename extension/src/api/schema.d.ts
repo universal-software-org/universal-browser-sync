@@ -15,7 +15,10 @@ export interface paths {
         put?: never;
         /** Creates an account and registers the calling device. */
         post: operations["signup"];
-        /** Permanently deletes the account and all of its data. */
+        /**
+         * Permanently deletes the account and all of its data. Needs the current
+         *     auth key as well as a device token.
+         */
         delete: operations["delete_account"];
         options?: never;
         head?: never;
@@ -53,7 +56,8 @@ export interface paths {
         put?: never;
         /**
          * Changes the passphrase. Requires the current auth key as well as a device
-         *     token, so a stolen token alone cannot lock the owner out.
+         *     token, so a stolen token alone cannot lock the owner out. With
+         *     `revoke_other_devices`, every other device is signed out.
          */
         post: operations["change_passphrase"];
         delete?: never;
@@ -126,7 +130,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Recovery, step 2: sets a new passphrase and registers the calling device. */
+        /**
+         * Recovery, step 2: sets a new passphrase, signs out every other device and
+         *     registers the calling device. Recovery is the break-glass path, so it
+         *     assumes the old sessions may be in the wrong hands.
+         */
         post: operations["recover_finish"];
         delete?: never;
         options?: never;
@@ -378,6 +386,8 @@ export interface components {
             /** Format: byte */
             current_auth_key: string;
             new: components["schemas"]["NewPassphrase"];
+            /** @description Sign out every other device, e.g. after a suspected compromise. */
+            revoke_other_devices?: boolean;
         };
         CollectionInfo: {
             last_modified: components["schemas"]["i64"];
@@ -396,6 +406,14 @@ export interface components {
         CommandUpload: {
             /** Format: binary */
             payload: string;
+        };
+        /**
+         * @description Deleting an account needs the passphrase as well as a device token, so a
+         *     stolen token alone cannot destroy the account.
+         */
+        DeleteAccountRequest: {
+            /** Format: byte */
+            auth_key: string;
         };
         Device: {
             browser: components["schemas"]["Browser"];
@@ -637,13 +655,26 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteAccountRequest"];
+            };
+        };
         responses: {
             204: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Wrong passphrase */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
             };
         };
     };

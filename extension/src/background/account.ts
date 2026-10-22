@@ -175,12 +175,12 @@ export class AccountManager {
   }
 
   /** Changes the passphrase everywhere; other devices pick it up on their next sync. */
-  async changePassphrase(current: string, next: string): Promise<void> {
+  async changePassphrase(current: string, next: string, signOutOthers = false): Promise<void> {
     const { account, key, client } = await this.requireUnlocked();
     const currentKeys = deriveKeys(current, fromBase64(account.salt), account.kdf);
     try {
       const { material } = newPassphraseMaterial(key, next);
-      await client.changePassphrase(toBase64(currentKeys.authKey()), material).catch((err: unknown) => {
+      await client.changePassphrase(toBase64(currentKeys.authKey()), material, signOutOthers).catch((err: unknown) => {
         if (err instanceof ApiError && err.code === 'invalid_credentials') throw new Error('Current passphrase is wrong');
         throw err;
       });
@@ -244,11 +244,19 @@ export class AccountManager {
     await this.forget();
   }
 
-  /** Deletes the account on the server, then everything local. */
-  async deleteAccount(confirmLogin: string): Promise<void> {
+  /** Deletes the account on the server, then everything local. Needs the passphrase, not just this device's session. */
+  async deleteAccount(confirmLogin: string, passphrase: string): Promise<void> {
     const { account, client } = await this.requireUnlocked();
     if (confirmLogin.trim().toLowerCase() !== account.login) throw new Error('Type your login to confirm');
-    await client.deleteAccount();
+    const keys = deriveKeys(passphrase, fromBase64(account.salt), account.kdf);
+    try {
+      await client.deleteAccount(toBase64(keys.authKey())).catch((err: unknown) => {
+        if (err instanceof ApiError && err.code === 'invalid_credentials') throw new Error('Wrong passphrase');
+        throw err;
+      });
+    } finally {
+      keys.free();
+    }
     await this.forget();
   }
 

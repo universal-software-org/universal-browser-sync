@@ -75,6 +75,15 @@ open and the short codes differ. The new device collects its result with a
 separate polling secret, so knowing the channel ID is not enough to take the
 device token.
 
+## What a malicious server can still do
+
+Each ciphertext is bound to its place, but not to a version. A server that
+turns hostile can withhold records, serve an older version of a record, or
+hide a deletion; it cannot forge or alter content. Devices do not detect
+this. Clients also accept whatever KDF parameters the server returns, down to
+the minimum above, so such a server could make passphrase guessing a few times
+cheaper than at the defaults.
+
 ## What the server knows
 
 Login names; device names, browsers and last-seen times; how many records of

@@ -27,6 +27,9 @@ pub struct Limits {
     pub auth_requests_per_minute: u32,
     /// Requests per minute per client IP to everything else.
     pub requests_per_minute: u32,
+    /// Failed logins, recoveries and password checks per login (or account) per
+    /// minute before further attempts are refused until the minute is up.
+    pub login_failures_per_minute: u32,
 }
 
 impl Default for Limits {
@@ -44,6 +47,7 @@ impl Default for Limits {
             max_push_connections_per_account: 20,
             auth_requests_per_minute: 30,
             requests_per_minute: 1200,
+            login_failures_per_minute: 10,
         }
     }
 }

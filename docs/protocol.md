@@ -15,11 +15,11 @@ Authenticated endpoints take `Authorization: Bearer <device token>`.
 | `POST /auth/prelogin` | Salt and KDF parameters for a login (fake but stable for unknown logins) |
 | `POST /accounts` | Sign up; registers the calling device |
 | `POST /auth/login` | Log in; registers the calling device |
-| `POST /auth/recover/start`, `/finish` | Recovery-key sign-in, setting a new passphrase |
+| `POST /auth/recover/start`, `/finish` | Recovery-key sign-in, setting a new passphrase and signing out every other device |
 | `GET /accounts/me` | Current salt, KDF parameters and wrapped key (to follow passphrase changes) |
-| `POST /accounts/passphrase` | Change passphrase (needs the current one) |
+| `POST /accounts/passphrase` | Change passphrase (needs the current one); `revoke_other_devices` signs the other devices out |
 | `GET /accounts/usage` | Storage used and quota |
-| `DELETE /accounts` | Delete the account and everything in it |
+| `DELETE /accounts` | Delete the account and everything in it (body: the current auth key, so a device token alone is not enough) |
 | `GET /devices`, `PATCH`/`DELETE /devices/{id}` | List, rename, revoke |
 
 ## Records

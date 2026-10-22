@@ -124,6 +124,7 @@ function renderChangePassphrase(): HTMLElement {
   const current = h('input', { type: 'password', autocomplete: 'current-password', required: true });
   const next = h('input', { type: 'password', autocomplete: 'new-password', required: true });
   const confirmNext = h('input', { type: 'password', autocomplete: 'new-password', required: true });
+  const signOutOthers = h('input', { type: 'checkbox', checked: true });
   const error = h('div', { className: 'error' });
   const done = h('div', { className: 'muted' });
   const form = h(
@@ -132,6 +133,7 @@ function renderChangePassphrase(): HTMLElement {
     h('label', {}, 'Current passphrase', current),
     h('label', {}, 'New passphrase', next),
     h('label', {}, 'Confirm new passphrase', confirmNext),
+    h('label', {}, signOutOthers, ' Sign out all other devices (recommended if one may have been lost or compromised)'),
     h('button', { type: 'submit', textContent: 'Change passphrase' }),
     error,
     done,
@@ -141,9 +143,13 @@ function renderChangePassphrase(): HTMLElement {
     done.textContent = '';
     void busy(form, error, async () => {
       checkNewPassphrase(next.value, confirmNext.value);
-      await send('changePassphrase', { current: current.value, next: next.value });
+      const revoke = signOutOthers.checked;
+      await send('changePassphrase', { current: current.value, next: next.value, signOutOthers: revoke });
       form.reset();
-      done.textContent = 'Passphrase changed. Your other devices pick it up on their next sync.';
+      signOutOthers.checked = true;
+      done.textContent = revoke
+        ? 'Passphrase changed. Other devices are signed out.'
+        : 'Passphrase changed. Your other devices pick it up on their next sync.';
     });
   };
   return h('details', {}, h('summary', { textContent: 'Change passphrase' }), form);
@@ -161,6 +167,7 @@ async function renderUsage(): Promise<HTMLElement | null> {
 
 function renderDeleteAccount(login: string): HTMLElement {
   const confirmLogin = h('input', { type: 'text', autocomplete: 'off', placeholder: login });
+  const passphrase = h('input', { type: 'password', autocomplete: 'current-password', required: true });
   const error = h('div', { className: 'error' });
   const form = h(
     'form',
@@ -170,13 +177,14 @@ function renderDeleteAccount(login: string): HTMLElement {
         'Deletes your account and everything synced from the server, and signs out every device. Data on your devices stays. This cannot be undone.',
     }),
     h('label', {}, 'Type your login to confirm', confirmLogin),
+    h('label', {}, 'Passphrase', passphrase),
     h('button', { type: 'submit', className: 'danger', textContent: 'Delete account' }),
     error,
   );
   form.onsubmit = (e) => {
     e.preventDefault();
     void busy(form, error, async () => {
-      await send('deleteAccount', { confirmLogin: confirmLogin.value });
+      await send('deleteAccount', { confirmLogin: confirmLogin.value, passphrase: passphrase.value });
       await refresh();
     });
   };

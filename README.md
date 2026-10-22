@@ -46,6 +46,9 @@ What syncs, per device (each can be switched off in settings):
 - **Chrome cannot backdate history visits.** A page visited on another device
   appears in Chrome's history (and address-bar suggestions) at the time it
   synced. The real visit times are kept and reach Firefox correctly.
+- **Bookmarklets** (`javascript:` bookmarks) stay on the device they were made
+  on: syncing them would let one compromised device run code in the pages of
+  all the others.
 - **Bookmark separators** exist only in Firefox. Chrome keeps their place so
   it never deletes them, but does not show them.
 - Bookmarks with `file:`, `place:` or `about:` URLs are not synced.

@@ -41,8 +41,8 @@ interface Protocol {
   recover: { req: Credentials & { recoveryKey: string }; res: object };
   getUsage: { req: object; res: { usedBytes: number; quotaBytes: number } };
   /** Permanently deletes the account and all its data from the server. */
-  deleteAccount: { req: { confirmLogin: string }; res: object };
-  changePassphrase: { req: { current: string; next: string }; res: object };
+  deleteAccount: { req: { confirmLogin: string; passphrase: string }; res: object };
+  changePassphrase: { req: { current: string; next: string; signOutOthers: boolean }; res: object };
   /** New device: open a pairing and get the code to show. */
   pairStart: { req: { serverUrl: string; deviceName: string }; res: { code: string } };
   pairPoll: { req: object; res: { state: 'waiting' | 'joined' | 'done' | 'none'; sas?: string } };

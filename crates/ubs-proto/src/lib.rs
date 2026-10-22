@@ -133,6 +133,19 @@ pub struct ChangePassphraseRequest {
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub current_auth_key: Vec<u8>,
     pub new: NewPassphrase,
+    /// Sign out every other device, e.g. after a suspected compromise.
+    #[serde(default)]
+    pub revoke_other_devices: bool,
+}
+
+/// Deleting an account needs the passphrase as well as a device token, so a
+/// stolen token alone cannot destroy the account.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct DeleteAccountRequest {
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub auth_key: Vec<u8>,
 }
 
 /// Step 1 of recovery: prove the recovery key, receive the account key wrapped by it.

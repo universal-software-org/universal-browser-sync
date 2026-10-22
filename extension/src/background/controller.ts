@@ -94,13 +94,13 @@ export class Controller {
         const usage = await client.usage();
         return { usedBytes: usage.used_bytes, quotaBytes: usage.quota_bytes };
       },
-      deleteAccount: async ({ confirmLogin }) => {
-        await this.account.deleteAccount(confirmLogin);
+      deleteAccount: async ({ confirmLogin, passphrase }) => {
+        await this.account.deleteAccount(confirmLogin, passphrase);
         await this.afterSignOut();
         return {};
       },
-      changePassphrase: async ({ current, next }) => {
-        await this.account.changePassphrase(current, next);
+      changePassphrase: async ({ current, next, signOutOthers }) => {
+        await this.account.changePassphrase(current, next, signOutOthers);
         return {};
       },
       pairStart: async ({ serverUrl, deviceName }) => {

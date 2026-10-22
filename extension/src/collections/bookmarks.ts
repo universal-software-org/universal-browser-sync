@@ -69,9 +69,11 @@ export interface BookmarksDeps {
   newGuid?(): string;
 }
 
-/** Bookmark URLs worth syncing; others (place: queries, file:, about:) stay local. */
+/** Bookmark URLs worth syncing; others (place: queries, file:, about:) stay local.
+ *  Bookmarklets (`javascript:`) never sync: one planted on a compromised
+ *  device would otherwise run in the pages of every other device. */
 export function isSyncableBookmarkUrl(url: string): boolean {
-  return /^(https?|ftp|javascript):/i.test(url) && url.length <= MAX_URL;
+  return /^(https?|ftp):/i.test(url) && url.length <= MAX_URL;
 }
 
 export function randomGuid(): string {
@@ -419,7 +421,7 @@ export class BookmarksCollection implements Collection {
       });
       return { node, adopted: false };
     } catch (err) {
-      // e.g. a javascript: bookmarklet in a browser that refuses them.
+      // e.g. a URL scheme this browser refuses to bookmark.
       console.warn('[ubs] cannot create bookmark here', err);
       return undefined;
     }

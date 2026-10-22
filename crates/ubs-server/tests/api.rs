@@ -147,6 +147,8 @@ async fn api() {
     scenario("device pairing", pairing(&pg)).await;
     scenario("pairing channel access control", pairing_access(&pg)).await;
     scenario("storage quota", quota(&pg)).await;
+    scenario("tombstones count against the quota", tombstones_are_charged(&pg)).await;
+    scenario("failed logins are throttled per login", login_throttle(&pg)).await;
     scenario("invite-only registration", invites(&pg)).await;
     scenario("rate limiting", rate_limits(&pg)).await;
     scenario("push connection cap", push_connection_cap(&pg)).await;
@@ -159,27 +161,47 @@ async fn used_bytes(db: &PgPool, login: &str) -> i64 {
 }
 
 async fn quota(pg: &Postgres) {
-    let limits = Limits { default_quota_bytes: 2_000, ..test_limits() };
+    // Every record costs its payload plus a fixed overhead.
+    const OV: i64 = ubs_server::RECORD_OVERHEAD_BYTES;
+    let limits = Limits { default_quota_bytes: 3_000, ..test_limits() };
     let srv = TestServer::start(pg, Registration::Open, limits).await;
     let a = srv.signup("quota@example.com").await;
     let raw = |id: &str, n: usize| RecordUpload { id: id.into(), schema: 1, deleted: false, payload: vec![7; n], ttl_secs: None };
+    let tombstone = |id: &str| RecordUpload { deleted: true, payload: vec![], ..raw(id, 0) };
 
     a.client.upload_records("history", &[raw("a", 800), raw("b", 800)], None).await.unwrap();
-    assert_eq!(used_bytes(&srv.db, "quota@example.com").await, 1_600);
-    let over = a.client.upload_records("history", &[raw("c", 500)], None).await;
+    assert_eq!(used_bytes(&srv.db, "quota@example.com").await, 1_600 + 2 * OV);
+    let over = a.client.upload_records("history", &[raw("c", 1_200)], None).await;
     assert_eq!(over.err().unwrap().code(), Some("quota_exceeded"));
     // Replacing a record counts only the difference; shrinking always works.
     a.client.upload_records("history", &[raw("a", 1_100)], None).await.unwrap();
-    assert_eq!(used_bytes(&srv.db, "quota@example.com").await, 1_900);
-    a.client.upload_records("history", &[RecordUpload { deleted: true, payload: vec![], ..raw("b", 0) }], None).await.unwrap();
-    assert_eq!(used_bytes(&srv.db, "quota@example.com").await, 1_100);
+    assert_eq!(used_bytes(&srv.db, "quota@example.com").await, 1_900 + 2 * OV);
+    a.client.upload_records("history", &[tombstone("b")], None).await.unwrap();
+    assert_eq!(used_bytes(&srv.db, "quota@example.com").await, 1_100 + 2 * OV, "a tombstone still costs the overhead");
     let usage = a.client.usage().await.unwrap();
-    assert_eq!((usage.used_bytes, usage.quota_bytes), (1_100, 2_000));
+    assert_eq!((usage.used_bytes, usage.quota_bytes), (1_100 + 2 * OV, 3_000));
     // Deleting a collection frees its bytes; a per-account override wins.
     a.client.delete_collection("history").await.unwrap();
     assert_eq!(used_bytes(&srv.db, "quota@example.com").await, 0);
     ubs_server::admin::set_quota(&srv.db, "quota@example.com", Some(10_000)).await.unwrap();
     a.client.upload_records("tabs", &[raw("big", 5_000)], None).await.unwrap();
+}
+
+/// Empty tombstones are not free, so they can't be used to fill the database.
+async fn tombstones_are_charged(pg: &Postgres) {
+    let limits = Limits { default_quota_bytes: 10 * ubs_server::RECORD_OVERHEAD_BYTES, ..test_limits() };
+    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let a = srv.signup("flood@example.com").await;
+    let tombstones = |range: std::ops::Range<u32>| -> Vec<RecordUpload> {
+        range
+            .map(|i| RecordUpload { id: format!("t{i}"), schema: 1, deleted: true, payload: vec![], ttl_secs: None })
+            .collect()
+    };
+    a.client.upload_records("history", &tombstones(0..6), None).await.unwrap();
+    let flood = a.client.upload_records("history", &tombstones(6..12), None).await;
+    assert_eq!(flood.err().unwrap().code(), Some("quota_exceeded"));
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM records").fetch_one(&srv.db).await.unwrap();
+    assert_eq!(rows, 6, "the rejected batch stored nothing");
 }
 
 async fn invites(pg: &Postgres) {
@@ -269,7 +291,11 @@ async fn purge(pg: &Postgres) {
         ubs_server::maintenance::PurgeReport { records: 2, commands: 1, pairing_channels: 1 },
         "the expired record and the year-old tombstone"
     );
-    assert_eq!(used_bytes(&srv.db, "purge@example.com").await, 100, "only 'fresh' remains counted");
+    assert_eq!(
+        used_bytes(&srv.db, "purge@example.com").await,
+        100 + ubs_server::RECORD_OVERHEAD_BYTES,
+        "only 'fresh' remains counted"
+    );
     assert_eq!(ubs_server::maintenance::purge(&srv.db).await.unwrap(), Default::default());
 }
 
@@ -317,6 +343,7 @@ async fn recovery(pg: &Postgres) {
             .unwrap();
     assert_eq!(recovered.account_key.as_bytes(), first.account_key.as_bytes(), "same account key, data still readable");
     assert_eq!(recovered.pull("tabs", 0, None).await.unwrap().records[0].data, b"kept");
+    assert_eq!(first.client.collections().await.err().unwrap().code(), Some("unauthorized"), "recovery signs out other devices");
 
     let old = Session::login(srv.client(), "rec@example.com", PASS, device("x")).await;
     assert_eq!(old.err().unwrap().code(), Some("invalid_credentials"));
@@ -329,16 +356,50 @@ async fn change_passphrase(pg: &Postgres) {
     let srv = TestServer::new(pg).await;
     let a = srv.signup("chg@example.com").await;
     let before = a.client.me().await.unwrap();
-    let wrong = a.change_passphrase("not the passphrase", "new one").await;
+    let wrong = a.change_passphrase("not the passphrase", "new one", false).await;
     assert_eq!(wrong.err().unwrap().code(), Some("invalid_credentials"));
 
-    a.change_passphrase(PASS, "a brand new passphrase").await.unwrap();
+    a.change_passphrase(PASS, "a brand new passphrase", false).await.unwrap();
     let after = a.client.me().await.unwrap();
     assert_ne!(after.salt, before.salt);
     assert_ne!(after.wrapped_ak, before.wrapped_ak);
     let b = Session::login(srv.client(), "chg@example.com", "a brand new passphrase", device("b")).await.unwrap();
     assert_eq!(b.account_key.as_bytes(), a.account_key.as_bytes());
     assert!(Session::login(srv.client(), "chg@example.com", PASS, device("c")).await.is_err());
+    assert!(a.client.collections().await.is_ok() && b.client.collections().await.is_ok(), "other devices stay by default");
+
+    // Optionally every other device is signed out.
+    a.change_passphrase("a brand new passphrase", "and another one", true).await.unwrap();
+    assert!(a.client.collections().await.is_ok());
+    assert_eq!(b.client.collections().await.err().unwrap().code(), Some("unauthorized"));
+}
+
+async fn login_throttle(pg: &Postgres) {
+    let limits = Limits { login_failures_per_minute: 3, ..test_limits() };
+    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let a = srv.signup("throttle@example.com").await;
+    srv.signup("bystander@example.com").await;
+    for _ in 0..3 {
+        let bad = Session::login(srv.client(), "throttle@example.com", "wrong passphrase", device("x")).await;
+        assert_eq!(bad.err().unwrap().code(), Some("invalid_credentials"));
+    }
+    // Even the right passphrase is refused until the minute is up...
+    let locked = Session::login(srv.client(), "throttle@example.com", PASS, device("x")).await;
+    assert_eq!(locked.err().unwrap().code(), Some("rate_limited"));
+    // ...other logins are unaffected, and a throttled device token can't be used to guess either.
+    Session::login(srv.client(), "bystander@example.com", PASS, device("x")).await.unwrap();
+    for _ in 0..3 {
+        let bad = a.change_passphrase("wrong passphrase", "whatever it is", false).await;
+        assert_eq!(bad.err().unwrap().code(), Some("invalid_credentials"));
+    }
+    assert_eq!(a.delete_account(PASS).await.err().unwrap().code(), Some("rate_limited"));
+    // Unknown logins are throttled identically, so this reveals nothing about which exist.
+    for _ in 0..3 {
+        let bad = Session::login(srv.client(), "nobody@example.com", PASS, device("x")).await;
+        assert_eq!(bad.err().unwrap().code(), Some("invalid_credentials"));
+    }
+    let locked = Session::login(srv.client(), "nobody@example.com", PASS, device("x")).await;
+    assert_eq!(locked.err().unwrap().code(), Some("rate_limited"));
 }
 
 async fn pairing(pg: &Postgres) {
@@ -543,7 +604,7 @@ async fn push_revocation(pg: &Postgres) {
     // Deleting the account disconnects every device.
     let c = srv.login("ws-revoke@example.com").await;
     let mut wc = push_channel(&c).await;
-    a.client.delete_account().await.unwrap();
+    a.delete_account(PASS).await.unwrap();
     assert_eq!(next_push(&mut wc).await, Some(PushMessage::DeviceRevoked));
 }
 
@@ -818,7 +879,10 @@ async fn account_deletion(pg: &Postgres) {
     let b = srv.login("gone@example.com").await;
     a.push("history", &[rec("r", "x")], None).await.unwrap();
 
-    a.client.delete_account().await.unwrap();
+    // A device token alone is not enough.
+    assert_eq!(a.delete_account("not the passphrase").await.err().unwrap().code(), Some("invalid_credentials"));
+    assert!(b.client.collections().await.is_ok(), "the account survives a wrong passphrase");
+    a.delete_account(PASS).await.unwrap();
     assert_eq!(b.client.collections().await.err().unwrap().code(), Some("unauthorized"));
     let counts: (i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM accounts), (SELECT count(*) FROM devices), (SELECT count(*) FROM records)",

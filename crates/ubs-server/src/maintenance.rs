@@ -60,12 +60,13 @@ pub async fn purge(db: &PgPool) -> anyhow::Result<PurgeReport> {
                      DELETE FROM records
                      WHERE account_id = $1 AND (ttl_expires < now()
                         OR (deleted AND modified < (extract(epoch FROM now() - make_interval(days => $2)) * 1000)::bigint))
-                     RETURNING octet_length(payload) AS n
+                     RETURNING octet_length(payload) + $3 AS n
                  )
                  SELECT count(*), coalesce(sum(n), 0)::bigint FROM gone",
             )
             .bind(account)
             .bind(TOMBSTONE_RETENTION_DAYS)
+            .bind(crate::RECORD_OVERHEAD_BYTES)
             .fetch_one(&mut *tx)
             .await?;
             sqlx::query("UPDATE accounts SET used_bytes = greatest(used_bytes - $2, 0) WHERE id = $1")

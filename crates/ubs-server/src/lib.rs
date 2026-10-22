@@ -27,6 +27,11 @@ use utoipa::openapi::security::{Http, HttpAuthScheme, SecurityScheme};
 
 pub use config::Settings;
 
+/// Storage charged per record on top of its payload, for the row and its ID.
+/// Without it, empty tombstones would be free and could fill the database.
+/// Migration 0005 hard-codes the same number.
+pub const RECORD_OVERHEAD_BYTES: i64 = 128;
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
@@ -40,7 +45,11 @@ impl AppState {
     /// Also starts this replica's push listener.
     pub fn new(db: PgPool, settings: Settings) -> Self {
         let hub = push::Hub::start(db.clone());
-        let limits = limits::RateLimits::new(settings.limits.auth_requests_per_minute, settings.limits.requests_per_minute);
+        let limits = limits::RateLimits::new(
+            settings.limits.auth_requests_per_minute,
+            settings.limits.requests_per_minute,
+            settings.limits.login_failures_per_minute,
+        );
         AppState { db, settings: Arc::new(settings), hub, limits, metrics: Default::default() }
     }
 }

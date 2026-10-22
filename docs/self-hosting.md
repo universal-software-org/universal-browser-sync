@@ -29,7 +29,8 @@ Check it is up: `curl http://127.0.0.1:8080/healthz` prints `ok`.
 | `UBS_QUOTA_MIB` | `100` | Default storage per account. |
 | `UBS_TRUST_PROXY` | off | Take client IPs from `X-Forwarded-For`. Turn on only behind a proxy that sets it (compose does). |
 | `UBS_AUTH_RATE_PER_MIN` | `30` | Per-IP limit on sign-up, login, recovery and opening a pairing. |
-| `UBS_RATE_PER_MIN` | `1200` | Per-IP limit on everything else. |
+| `UBS_RATE_PER_MIN` | `1200` | Per-IP limit on everything else. IPv6 clients are limited per /64. |
+| `UBS_LOGIN_FAILURES_PER_MIN` | `10` | Failed passphrase or recovery checks per login per minute; further attempts are refused until the minute is up, from any address. |
 | `UBS_METRICS_BIND` | off | Address for Prometheus `/metrics`. Keep it private. |
 | `UBS_DB_MAX_CONNECTIONS` | `20` | Postgres pool size per replica. |
 | `UBS_LOG_JSON` | off | JSON log lines. Logs never contain payloads. |
@@ -54,6 +55,8 @@ Users can also delete their own account from the extension's settings.
 - **Several replicas** can share one Postgres. Push notifications go through
   Postgres `LISTEN/NOTIFY`, so a client connected to any replica hears about
   writes made through any other. No sticky sessions are needed.
+- **Quotas** count each record's payload plus 128 bytes, so empty tombstones
+  are not free and an account cannot fill the database with them.
 - **Rate limits and quotas** are per replica and per account respectively.
   Behind a load balancer, set `UBS_TRUST_PROXY` and make sure the balancer
   overwrites (not appends to an untrusted) `X-Forwarded-For`.

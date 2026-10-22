@@ -2,7 +2,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use ubs_proto::{
-    AccountKeys, ChangePassphraseRequest, KdfParams, LoginRequest, NewDevice, NewPassphrase, PreloginRequest,
+    AccountKeys, ChangePassphraseRequest, DeleteAccountRequest, KdfParams, LoginRequest, NewDevice, NewPassphrase, PreloginRequest,
     PreloginResponse, PushMessage, RecoverFinishRequest, RecoverStartRequest, RecoverStartResponse, SessionResponse,
     SignupRequest,
 };
@@ -162,6 +162,8 @@ pub async fn signup(
 pub async fn login(State(state): State<AppState>, Json(req): Json<LoginRequest>) -> ApiResult<Json<SessionResponse>> {
     let login = normalize_login(&req.login)?;
     validate_device(&req.device)?;
+    let throttle_key = format!("login:{login}");
+    state.limits.logins.check(&throttle_key)?;
     let row: Option<(Uuid, String, Vec<u8>)> =
         sqlx::query_as("SELECT id, auth_hash, wrapped_ak FROM accounts WHERE login = $1")
             .bind(&login)
@@ -172,8 +174,10 @@ pub async fn login(State(state): State<AppState>, Json(req): Json<LoginRequest>)
         None => (None, None),
     };
     if !auth::verify_auth_key(req.auth_key, stored_hash).await? {
+        state.limits.logins.failed(&throttle_key);
         return Err(ApiError::InvalidCredentials);
     }
+    state.limits.logins.succeeded(&throttle_key);
     let (account_id, wrapped_ak) = account.ok_or(ApiError::InvalidCredentials)?;
     let mut tx = state.db.begin().await?;
     let session = create_device(&mut tx, account_id, &req.device, wrapped_ak).await?;
@@ -181,10 +185,17 @@ pub async fn login(State(state): State<AppState>, Json(req): Json<LoginRequest>)
     Ok(Json(session))
 }
 
-/// Permanently deletes the account and all of its data.
+/// Permanently deletes the account and all of its data. Needs the current
+/// auth key as well as a device token.
 #[utoipa::path(delete, path = "/accounts", tag = "auth", security(("device_token" = [])),
-    responses((status = 204)))]
-pub async fn delete_account(State(state): State<AppState>, auth: DeviceAuth) -> ApiResult<StatusCode> {
+    request_body = DeleteAccountRequest,
+    responses((status = 204), (status = 401, body = ErrorBody, description = "Wrong passphrase")))]
+pub async fn delete_account(
+    State(state): State<AppState>,
+    auth: DeviceAuth,
+    Json(req): Json<DeleteAccountRequest>,
+) -> ApiResult<StatusCode> {
+    verify_current(&state, auth.account_id, req.auth_key).await?;
     let mut tx = state.db.begin().await?;
     // Devices, commands, collections and (through collections) records cascade.
     sqlx::query("DELETE FROM accounts WHERE id = $1").bind(auth.account_id).execute(&mut *tx).await?;
@@ -226,8 +237,26 @@ pub(crate) async fn account_keys(db: &sqlx::PgPool, account_id: Uuid) -> ApiResu
     Ok(AccountKeys { login, salt, kdf: KdfParams { m_cost: m as u32, t_cost: t as u32, p_cost: p as u32 }, wrapped_ak })
 }
 
+/// Checks the account's current auth key, counting failures against the
+/// account so a stolen device token can't be used to guess the passphrase.
+async fn verify_current(state: &AppState, account_id: Uuid, auth_key: Vec<u8>) -> ApiResult<()> {
+    let throttle_key = format!("account:{account_id}");
+    state.limits.logins.check(&throttle_key)?;
+    let stored: String = sqlx::query_scalar("SELECT auth_hash FROM accounts WHERE id = $1")
+        .bind(account_id)
+        .fetch_one(&state.db)
+        .await?;
+    if !auth::verify_auth_key(auth_key, Some(stored)).await? {
+        state.limits.logins.failed(&throttle_key);
+        return Err(ApiError::InvalidCredentials);
+    }
+    state.limits.logins.succeeded(&throttle_key);
+    Ok(())
+}
+
 /// Changes the passphrase. Requires the current auth key as well as a device
-/// token, so a stolen token alone cannot lock the owner out.
+/// token, so a stolen token alone cannot lock the owner out. With
+/// `revoke_other_devices`, every other device is signed out.
 #[utoipa::path(post, path = "/accounts/passphrase", tag = "auth", security(("device_token" = [])),
     request_body = ChangePassphraseRequest,
     responses((status = 204), (status = 401, body = ErrorBody, description = "Wrong current passphrase")))]
@@ -237,19 +266,23 @@ pub async fn change_passphrase(
     Json(req): Json<ChangePassphraseRequest>,
 ) -> ApiResult<StatusCode> {
     validate_new_passphrase(&req.new)?;
-    let stored: String = sqlx::query_scalar("SELECT auth_hash FROM accounts WHERE id = $1")
-        .bind(auth.account_id)
-        .fetch_one(&state.db)
-        .await?;
-    if !auth::verify_auth_key(req.current_auth_key, Some(stored)).await? {
-        return Err(ApiError::InvalidCredentials);
+    verify_current(&state, auth.account_id, req.current_auth_key).await?;
+    let auth_hash = auth::hash_auth_key(req.new.auth_key.clone()).await?;
+    let mut tx = state.db.begin().await?;
+    set_passphrase(&mut tx, auth.account_id, &auth_hash, &req.new).await?;
+    if req.revoke_other_devices {
+        revoke_devices(&mut tx, auth.account_id, Some(auth.device_id)).await?;
     }
-    set_passphrase(&state.db, auth.account_id, req.new).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn set_passphrase(db: &sqlx::PgPool, account_id: Uuid, new: NewPassphrase) -> ApiResult<()> {
-    let auth_hash = auth::hash_auth_key(new.auth_key).await?;
+async fn set_passphrase(
+    conn: &mut sqlx::PgConnection,
+    account_id: Uuid,
+    auth_hash: &str,
+    new: &NewPassphrase,
+) -> ApiResult<()> {
     sqlx::query(
         "UPDATE accounts SET auth_hash = $2, kdf_salt = $3, kdf_m_cost = $4, kdf_t_cost = $5, kdf_p_cost = $6,
                              wrapped_ak = $7
@@ -262,22 +295,41 @@ async fn set_passphrase(db: &sqlx::PgPool, account_id: Uuid, new: NewPassphrase)
     .bind(new.kdf.t_cost as i32)
     .bind(new.kdf.p_cost as i32)
     .bind(&new.wrapped_ak)
-    .execute(db)
+    .execute(conn)
     .await?;
     Ok(())
 }
 
+/// Revokes every device of the account except `keep`, disconnecting their push channels.
+async fn revoke_devices(conn: &mut sqlx::PgConnection, account_id: Uuid, keep: Option<Uuid>) -> ApiResult<()> {
+    let revoked: Vec<Uuid> =
+        sqlx::query_scalar("DELETE FROM devices WHERE account_id = $1 AND id IS DISTINCT FROM $2 RETURNING id")
+            .bind(account_id)
+            .bind(keep)
+            .fetch_all(&mut *conn)
+            .await?;
+    for device in revoked {
+        let event = Event { account: account_id, target: Some(device), exclude: None, message: PushMessage::DeviceRevoked };
+        push::notify(conn, &event).await?;
+    }
+    Ok(())
+}
+
 /// Checks a recovery auth key; unknown logins take as long and fail the same way.
-async fn verify_recovery(db: &sqlx::PgPool, login: &str, key: Vec<u8>) -> ApiResult<(Uuid, Vec<u8>)> {
+async fn verify_recovery(state: &AppState, login: &str, key: Vec<u8>) -> ApiResult<(Uuid, Vec<u8>)> {
+    let throttle_key = format!("recover:{login}");
+    state.limits.logins.check(&throttle_key)?;
     let row: Option<(Uuid, Option<String>, Vec<u8>)> =
         sqlx::query_as("SELECT id, recovery_auth_hash, wrapped_ak_recovery FROM accounts WHERE login = $1")
             .bind(login)
-            .fetch_optional(db)
+            .fetch_optional(&state.db)
             .await?;
     let stored = row.as_ref().and_then(|(_, hash, _)| hash.clone());
     if !auth::verify_auth_key(key, stored).await? {
+        state.limits.logins.failed(&throttle_key);
         return Err(ApiError::InvalidCredentials);
     }
+    state.limits.logins.succeeded(&throttle_key);
     let (id, _, wrapped) = row.ok_or(ApiError::InvalidCredentials)?;
     Ok((id, wrapped))
 }
@@ -292,11 +344,13 @@ pub async fn recover_start(
     Json(req): Json<RecoverStartRequest>,
 ) -> ApiResult<Json<RecoverStartResponse>> {
     let login = normalize_login(&req.login)?;
-    let (_, wrapped_ak_recovery) = verify_recovery(&state.db, &login, req.recovery_auth_key).await?;
+    let (_, wrapped_ak_recovery) = verify_recovery(&state, &login, req.recovery_auth_key).await?;
     Ok(Json(RecoverStartResponse { wrapped_ak_recovery }))
 }
 
-/// Recovery, step 2: sets a new passphrase and registers the calling device.
+/// Recovery, step 2: sets a new passphrase, signs out every other device and
+/// registers the calling device. Recovery is the break-glass path, so it
+/// assumes the old sessions may be in the wrong hands.
 #[utoipa::path(post, path = "/auth/recover/finish", tag = "auth", request_body = RecoverFinishRequest, responses(
     (status = 200, body = SessionResponse),
     (status = 401, body = ErrorBody, description = "Unknown login or wrong recovery key"),
@@ -308,10 +362,12 @@ pub async fn recover_finish(
     let login = normalize_login(&req.login)?;
     validate_new_passphrase(&req.new)?;
     validate_device(&req.device)?;
-    let (account_id, _) = verify_recovery(&state.db, &login, req.recovery_auth_key).await?;
+    let (account_id, _) = verify_recovery(&state, &login, req.recovery_auth_key).await?;
     let wrapped_ak = req.new.wrapped_ak.clone();
-    set_passphrase(&state.db, account_id, req.new).await?;
+    let auth_hash = auth::hash_auth_key(req.new.auth_key.clone()).await?;
     let mut tx = state.db.begin().await?;
+    set_passphrase(&mut tx, account_id, &auth_hash, &req.new).await?;
+    revoke_devices(&mut tx, account_id, None).await?;
     let session = create_device(&mut tx, account_id, &req.device, wrapped_ak).await?;
     tx.commit().await?;
     Ok(Json(session))

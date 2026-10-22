@@ -198,10 +198,11 @@ describe('bookmark sync through the real server', () => {
     const { a, b } = await twoProfiles('firefox', 'chrome');
     await a.bookmarks.create({ parentId: a.bookmarks.root('toolbar'), title: 'Local file', url: 'file:///home/me/notes.txt' });
     await a.bookmarks.create({ parentId: a.bookmarks.root('toolbar'), title: 'Query', url: 'place:sort=8' });
+    await a.bookmarks.create({ parentId: a.bookmarks.root('toolbar'), title: 'Bookmarklet', url: 'javascript:alert(1)' });
     await a.bookmarks.create({ parentId: a.bookmarks.root('toolbar'), title: 'Web', url: 'https://web.example/' });
     await settle(a, b);
     expect(b.bookmarks.shape(b.bookmarks.root('toolbar'))).toEqual(['Web <https://web.example/>']);
-    expect(a.bookmarks.shape(a.bookmarks.root('toolbar'))).toHaveLength(3);
+    expect(a.bookmarks.shape(a.bookmarks.root('toolbar'))).toHaveLength(4);
     await expectStable(a, b);
   });
 });
@@ -222,6 +223,7 @@ describe('parseBookmarkRecord', () => {
   it.each([
     ['unknown type', { type: 'query', parentId: 'toolbar' }],
     ['file URL', { type: 'bookmark', parentId: 'toolbar', title: 'x', url: 'file:///etc/passwd' }],
+    ['bookmarklet', { type: 'bookmark', parentId: 'toolbar', title: 'x', url: 'javascript:alert(1)' }],
     ['folder without children', { type: 'folder', parentId: 'toolbar', title: 'x' }],
     ['missing parent', { type: 'separator' }],
   ])('rejects %s', (_, data) => {

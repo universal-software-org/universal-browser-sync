@@ -72,6 +72,9 @@ struct ServeArgs {
     auth_rate_per_min: u32,
     #[arg(long, env = "UBS_RATE_PER_MIN", default_value_t = 1200)]
     rate_per_min: u32,
+    /// Failed password checks per login per minute before it is locked for the rest of the minute.
+    #[arg(long, env = "UBS_LOGIN_FAILURES_PER_MIN", default_value_t = 10)]
+    login_failures_per_min: u32,
     /// Serve Prometheus metrics on this address (keep it private), e.g. 127.0.0.1:9100.
     #[arg(long, env = "UBS_METRICS_BIND")]
     metrics_bind: Option<SocketAddr>,
@@ -138,6 +141,10 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         tracing_subscriber::fmt().with_env_filter(filter).init();
     }
     anyhow::ensure!(args.server_secret.len() >= 32, "UBS_SERVER_SECRET must be at least 32 characters");
+    anyhow::ensure!(
+        !args.server_secret.to_ascii_lowercase().contains("change-me"),
+        "UBS_SERVER_SECRET is still the placeholder from .env.example; generate one with `openssl rand -base64 48`"
+    );
 
     let db = connect(&args.database_url, args.db_max_connections).await?;
     let settings = Settings {
@@ -147,6 +154,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             default_quota_bytes: args.quota_mib * 1024 * 1024,
             auth_requests_per_minute: args.auth_rate_per_min,
             requests_per_minute: args.rate_per_min,
+            login_failures_per_minute: args.login_failures_per_min,
             ..Limits::default()
         },
         trust_proxy: args.trust_proxy,
