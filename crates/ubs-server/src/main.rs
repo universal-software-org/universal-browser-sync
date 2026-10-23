@@ -238,16 +238,11 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         tokio::spawn(async move { axum::serve(listener, app).await });
     }
 
+    let header_timeout = state.settings.limits.request_header_timeout;
     let (router, _) = ubs_server::app(state);
     let listener = tokio::net::TcpListener::bind(args.bind).await?;
     tracing::info!(addr = %args.bind, registration = ?args.registration, "listening");
-    // Connection info gives the rate limiter the peer address.
-    axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal())
-    .await?;
+    ubs_server::serve(listener, router, header_timeout, shutdown_signal()).await?;
     Ok(())
 }
 

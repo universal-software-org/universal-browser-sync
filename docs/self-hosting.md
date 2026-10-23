@@ -106,6 +106,29 @@ Short codes are safe for two reasons:
   makes outstanding single-use codes stop working. Permanent codes are read
   from the environment, so they keep working.
 
+## Exposure and abuse
+
+The server limits what each client can cost it:
+- per-address request rates, with IPv6 limited per /64;
+- caps on concurrent passphrase hashing, on wrong passphrases per login and
+  on wrong invite codes server-wide;
+- size limits and storage quotas;
+- at most 32 unauthenticated push connections per address, each with 10 s to
+  send its token;
+- a request body that goes silent for 30 s is cut off, and a connection gets
+  5 minutes to send each request's headers.
+
+It can't absorb floods. Traffic that fills the network link, or requests
+spread over enough addresses to stay under every per-address limit (one
+server handles about 5,000 a second), need a proxy or CDN in front with
+DDoS protection, such as Cloudflare. A Cloudflare Tunnel also means the
+server needs no open port; it carries the push WebSocket, and the
+extension's 20-second pings keep it inside Cloudflare's idle timeout.
+
+Whatever is in front, only it may reach the server's port. With
+`UBS_TRUST_PROXY` on, as in compose, a client that reaches the port directly
+can set its own `X-Forwarded-For` and pick its own rate-limit address.
+
 ## Running a hosted service
 
 How many users one server holds, what runs out first and what to tune is in

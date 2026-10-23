@@ -14,6 +14,7 @@ pub mod maintenance;
 pub mod metrics;
 pub mod push;
 pub mod routes;
+pub mod serve;
 pub mod store;
 pub mod version;
 
@@ -30,6 +31,7 @@ use utoipa::openapi::security::{Http, HttpAuthScheme, SecurityScheme};
 use crate::store::OpsStore;
 
 pub use config::Settings;
+pub use serve::serve;
 pub use store::{MIGRATOR, Store};
 
 /// Storage charged per record on top of its payload, for the row and its ID.
@@ -57,6 +59,7 @@ impl AppState {
             settings.limits.requests_per_minute,
             settings.limits.login_failures_per_minute,
             settings.limits.invite_failures_per_minute,
+            settings.limits.max_unauthenticated_push_per_address,
         );
         AppState {
             store,
@@ -105,6 +108,10 @@ pub fn app(state: AppState) -> (Router, utoipa::openapi::OpenApi) {
         .split_for_parts();
     let router = router
         .route("/healthz", get(healthz))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            body_idle_timeout,
+        ))
         .layer(middleware::from_fn(version::check_client))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -120,6 +127,19 @@ pub fn app(state: AppState) -> (Router, utoipa::openapi::OpenApi) {
         .layer(TraceLayer::new_for_http())
         .with_state(state);
     (router, openapi)
+}
+
+/// Cuts off a request body that stops sending (`Limits::request_body_idle_timeout`);
+/// handlers reading it then fail instead of waiting forever.
+async fn body_idle_timeout(
+    State(state): State<AppState>,
+    req: axum::extract::Request,
+    next: middleware::Next,
+) -> axum::response::Response {
+    let idle = state.settings.limits.request_body_idle_timeout;
+    let req =
+        req.map(|body| axum::body::Body::new(tower_http::timeout::TimeoutBody::new(idle, body)));
+    next.run(req).await
 }
 
 /// Router for the metrics listener (`UBS_METRICS_BIND`).

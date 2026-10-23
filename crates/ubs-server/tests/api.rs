@@ -101,17 +101,16 @@ impl TestServer {
     }
 
     async fn serve_with(db: PgPool, settings: Settings) -> TestServer {
+        let header_timeout = settings.limits.request_header_timeout;
         let (router, _) = ubs_server::app(AppState::new(Store::new(db.clone()), settings));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move {
-            axum::serve(
-                listener,
-                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-            )
-            .await
-            .unwrap()
-        });
+        tokio::spawn(ubs_server::serve(
+            listener,
+            router,
+            header_timeout,
+            std::future::pending(),
+        ));
         TestServer { url, db }
     }
 
@@ -281,6 +280,12 @@ async fn api() {
     scenario("background maintenance", background_maintenance(&pg)).await;
     scenario("health check without a database", health_without_db(&pg)).await;
     scenario("permanent invite codes", permanent_invites(&pg)).await;
+    scenario("slow clients are cut off", slow_clients(&pg)).await;
+    scenario(
+        "unauthenticated push connections per address",
+        unauthenticated_push_cap(&pg),
+    )
+    .await;
 }
 
 async fn used_bytes(db: &PgPool, login: &str) -> i64 {
@@ -2379,4 +2384,71 @@ async fn permanent_invites(pg: &Postgres) {
         4,
         "api, server, min_client, registration"
     );
+}
+
+/// Sends `request` over a raw connection and returns what comes back before
+/// the server closes it, failing if it neither answers nor closes in time.
+async fn raw_exchange(url: &str, request: &[u8]) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let addr = url.trim_start_matches("http://");
+    let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+    conn.write_all(request).await.unwrap();
+    let mut reply = Vec::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        conn.read_to_end(&mut reply),
+    )
+    .await
+    .expect("the server should give up on a stalled request")
+    .ok();
+    String::from_utf8_lossy(&reply).into_owned()
+}
+
+async fn slow_clients(pg: &Postgres) {
+    let limits = Limits {
+        request_header_timeout: std::time::Duration::from_millis(300),
+        request_body_idle_timeout: std::time::Duration::from_millis(300),
+        ..test_limits()
+    };
+    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    // Headers that never finish: the connection is closed.
+    let reply = raw_exchange(&srv.url, b"GET /healthz HTTP/1.1\r\nHost: x\r\n").await;
+    assert!(!reply.contains("200 OK"), "{reply}");
+    // A body that stops halfway: the request fails instead of waiting.
+    let stalled =
+        b"POST /v1/auth/prelogin HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+        Content-Length: 100\r\nConnection: close\r\n\r\n{\"login\":";
+    let reply = raw_exchange(&srv.url, stalled).await;
+    assert!(reply.starts_with("HTTP/1.1 4"), "{reply}");
+    // Normal requests are unaffected.
+    let ok = reqwest::get(format!("{}/healthz", srv.url)).await.unwrap();
+    assert_eq!(ok.status().as_u16(), 200);
+}
+
+async fn unauthenticated_push_cap(pg: &Postgres) {
+    let limits = Limits {
+        max_unauthenticated_push_per_address: 2,
+        ..test_limits()
+    };
+    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let a = srv.signup("ws-pending@example.com").await;
+    // Two connections that haven't sent their token yet use up this address's share.
+    let mut first = ws_raw(&a).await;
+    let _second = ws_raw(&a).await;
+    match tokio_tungstenite::connect_async(a.client.push_url()).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
+            assert_eq!(resp.status().as_u16(), 429)
+        }
+        other => panic!("expected 429, got {other:?}"),
+    }
+    // Authenticating frees a slot.
+    send_json(
+        &mut first,
+        &ClientMessage::Auth {
+            token: a.device_token.clone(),
+        },
+    )
+    .await;
+    assert_eq!(next_push(&mut first).await, Some(PushMessage::Ready));
+    let _third = ws_raw(&a).await;
 }

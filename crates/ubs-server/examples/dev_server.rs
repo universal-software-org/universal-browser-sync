@@ -72,6 +72,8 @@ async fn main() -> anyhow::Result<()> {
         limits: Limits {
             auth_requests_per_minute: 100_000,
             requests_per_minute: 1_000_000,
+            // Load tests connect tens of thousands of browsers from one address.
+            max_unauthenticated_push_per_address: 1_000_000,
             ..Limits::default()
         },
         trust_proxy: false,
@@ -87,14 +89,18 @@ async fn main() -> anyhow::Result<()> {
         let app = ubs_server::metrics_app(state.clone());
         tokio::spawn(async move { axum::serve(listener, app).await });
     }
+    let header_timeout = state.settings.limits.request_header_timeout;
     let (router, _) = ubs_server::app(state);
     for _ in 0..env::<usize>("UBS_DEV_EXTRA_LISTENERS").unwrap_or(0) {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
         println!("UBS_DEV_SERVER_ALSO http://{}", listener.local_addr()?);
-        let app = router
-            .clone()
-            .into_make_service_with_connect_info::<std::net::SocketAddr>();
-        tokio::spawn(async move { axum::serve(listener, app).await });
+        let app = router.clone();
+        tokio::spawn(ubs_server::serve(
+            listener,
+            app,
+            header_timeout,
+            std::future::pending(),
+        ));
     }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     println!("UBS_DEV_SERVER_READY http://{}", listener.local_addr()?);
@@ -104,12 +110,7 @@ async fn main() -> anyhow::Result<()> {
             .expect("SIGTERM handler");
         tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
     };
-    axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown)
-    .await?;
+    ubs_server::serve(listener, router, header_timeout, shutdown).await?;
     pg.stop().await?;
     Ok(())
 }

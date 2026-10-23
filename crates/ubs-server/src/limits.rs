@@ -25,6 +25,9 @@ pub struct RateLimits {
     general: DefaultKeyedRateLimiter<IpAddr>,
     pub logins: LoginThrottle,
     pub invites: InviteThrottle,
+    max_pending_push: usize,
+    /// Push connections per address that haven't authenticated yet.
+    pending_push: Mutex<HashMap<IpAddr, usize>>,
 }
 
 impl RateLimits {
@@ -33,6 +36,7 @@ impl RateLimits {
         general_per_minute: u32,
         login_failures_per_minute: u32,
         invite_failures_per_minute: u32,
+        max_unauthenticated_push_per_address: usize,
     ) -> Arc<Self> {
         let quota = |n: u32| Quota::per_minute(NonZeroU32::new(n.max(1)).expect("nonzero"));
         Arc::new(RateLimits {
@@ -40,6 +44,23 @@ impl RateLimits {
             general: RateLimiter::keyed(quota(general_per_minute)),
             logins: LoginThrottle::new(login_failures_per_minute),
             invites: InviteThrottle::new(invite_failures_per_minute),
+            max_pending_push: max_unauthenticated_push_per_address.max(1),
+            pending_push: Mutex::default(),
+        })
+    }
+
+    /// Takes a slot for an unauthenticated push connection from `ip`, unless
+    /// that address already has its share.
+    fn start_push(self: &Arc<Self>, ip: IpAddr) -> Option<PendingPush> {
+        let mut pending = self.pending_push.lock().expect("pending push lock");
+        let n = pending.entry(ip).or_default();
+        if *n >= self.max_pending_push {
+            return None;
+        }
+        *n += 1;
+        Some(PendingPush {
+            limits: self.clone(),
+            ip,
         })
     }
 
@@ -110,6 +131,28 @@ impl LoginThrottle {
     }
 }
 
+/// A push connection's slot while it authenticates; the slot is given back
+/// when this drops. Shared through the request's extensions, hence `Arc`.
+#[derive(Clone)]
+pub struct PendingPushSlot(pub Arc<PendingPush>);
+
+pub struct PendingPush {
+    limits: Arc<RateLimits>,
+    ip: IpAddr,
+}
+
+impl Drop for PendingPush {
+    fn drop(&mut self) {
+        let mut pending = self.limits.pending_push.lock().expect("pending push lock");
+        if let Some(n) = pending.get_mut(&self.ip) {
+            *n -= 1;
+            if *n == 0 {
+                pending.remove(&self.ip);
+            }
+        }
+    }
+}
+
 /// Caps wrong invite codes across the whole server, whatever addresses they
 /// come from: the per-address limits can't stop guessing spread over a botnet,
 /// and invite codes are short. Someone failing on purpose can hold up sign-ups
@@ -147,6 +190,8 @@ impl InviteThrottle {
         w.1 = w.1.saturating_sub(1);
     }
 }
+
+const PUSH_PATH: &str = "/v1/ws";
 
 /// Endpoints that hash a secret or create unauthenticated state.
 fn is_sensitive(method: &Method, path: &str) -> bool {
@@ -209,8 +254,23 @@ fn client_ip(req: &Request, trust_proxy: bool) -> IpAddr {
         .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
 }
 
-pub async fn rate_limit(State(state): State<AppState>, req: Request, next: Next) -> Response {
+pub async fn rate_limit(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     let ip = client_ip(&req, state.settings.trust_proxy);
+    // Opening a push channel holds a connection for up to 10 s before its
+    // token is checked, so each address gets only so many at once.
+    if req.uri().path() == PUSH_PATH {
+        match state.limits.start_push(bucket(ip)) {
+            Some(slot) => {
+                req.extensions_mut().insert(PendingPushSlot(Arc::new(slot)));
+            }
+            None => {
+                let mut resp = ApiError::RateLimited.into_response();
+                resp.headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+                return resp;
+            }
+        }
+    }
     let (limiter, ip) = if is_sensitive(req.method(), req.uri().path()) {
         (&state.limits.auth, coarse_bucket(ip))
     } else {

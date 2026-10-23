@@ -31,6 +31,20 @@ pub struct Limits {
     /// also re-checks that the device still exists, in case its revocation
     /// notification was missed.
     pub push_ping_interval: std::time::Duration,
+    /// Push connections from one address (per IPv6 /64) that haven't
+    /// authenticated yet. Each may wait 10 s for its token.
+    pub max_unauthenticated_push_per_address: usize,
+    /// Time a client gets to send a request's headers. hyper also counts the
+    /// idle wait between requests on a kept-alive connection against it, so it
+    /// must outlast the proxy's idle keep-alive (Caddy 2 min, Cloudflare Tunnel
+    /// 90 s): then the proxy closes idle connections first and never reuses one
+    /// the server is closing. A short value would also make clients reconnect
+    /// for nearly every request. It stops a slow client holding a connection
+    /// forever; the proxy in front is what stops many of them.
+    pub request_header_timeout: std::time::Duration,
+    /// Longest a request body may go without sending anything. Slow but steady
+    /// uploads are fine; a body that stalls is cut off.
+    pub request_body_idle_timeout: std::time::Duration,
     /// Requests per minute per client IP to sign-up, login, recovery and pairing creation.
     pub auth_requests_per_minute: u32,
     /// Requests per minute per client IP to everything else.
@@ -58,6 +72,9 @@ impl Default for Limits {
             default_quota_bytes: 100 * 1024 * 1024,
             max_push_connections_per_account: 20,
             push_ping_interval: std::time::Duration::from_secs(30),
+            max_unauthenticated_push_per_address: 32,
+            request_header_timeout: std::time::Duration::from_secs(300),
+            request_body_idle_timeout: std::time::Duration::from_secs(30),
             auth_requests_per_minute: 30,
             requests_per_minute: 1200,
             login_failures_per_minute: 10,

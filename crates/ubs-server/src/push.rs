@@ -146,7 +146,11 @@ impl Drop for Subscription {
 }
 
 /// `GET /v1/ws`: push channel. See [`ClientMessage`] for the handshake.
-pub async fn ws(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+pub async fn ws(
+    State(state): State<AppState>,
+    slot: Option<axum::Extension<crate::limits::PendingPushSlot>>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
     // Push traffic is a few small messages, but a server holds one channel per
     // browser. The library's defaults (a 128 KiB read buffer allocated up front)
     // made each idle channel cost ~130 KiB.
@@ -157,7 +161,7 @@ pub async fn ws(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Res
         .write_buffer_size(0)
         // Writes only pile up while the socket is failing; don't let them grow without bound.
         .max_write_buffer_size(64 * 1024)
-        .on_upgrade(move |socket| session(state, socket))
+        .on_upgrade(move |socket| session(state, socket, slot.map(|s| s.0)))
 }
 
 fn json(msg: &PushMessage) -> Message {
@@ -214,8 +218,15 @@ impl Drop for ConnectionGauge {
     }
 }
 
-async fn session(state: AppState, mut socket: WebSocket) {
-    let Some(auth) = authenticate(&state, &mut socket).await else {
+async fn session(
+    state: AppState,
+    mut socket: WebSocket,
+    slot: Option<crate::limits::PendingPushSlot>,
+) {
+    let auth = authenticate(&state, &mut socket).await;
+    // Authenticated or not, it no longer counts as waiting.
+    drop(slot);
+    let Some(auth) = auth else {
         return close(socket, CLOSE_UNAUTHORIZED, "unauthorized").await;
     };
     // Subscribe before acknowledging, so no event between "ready" and now is lost.
