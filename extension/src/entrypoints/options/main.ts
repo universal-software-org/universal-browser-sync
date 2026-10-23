@@ -585,6 +585,24 @@ function renderSignIn(): void {
 }
 
 function renderRecoveryKey(recoveryKey: string): void {
+  const copy = h('button', { type: 'button', textContent: 'Copy' });
+  copy.setAttribute('aria-live', 'polite');
+  let reset: ReturnType<typeof setTimeout> | undefined;
+  copy.onclick = () => {
+    void navigator.clipboard.writeText(recoveryKey).then(
+      () => flash('Copied ✓', 'copied'),
+      () => flash('Copy failed: select the key and copy it', 'copy-failed'),
+    );
+  };
+  const flash = (text: string, className: string) => {
+    clearTimeout(reset);
+    copy.textContent = text;
+    copy.className = className;
+    reset = setTimeout(() => {
+      copy.textContent = 'Copy';
+      copy.className = '';
+    }, 2000);
+  };
   render(
     root,
     h('h1', { textContent: 'Save your recovery key' }),
@@ -595,8 +613,8 @@ function renderRecoveryKey(recoveryKey: string): void {
     h('div', { className: 'recovery', textContent: recoveryKey }),
     h(
       'div',
-      { className: 'row' },
-      h('button', { textContent: 'Copy', onclick: () => void navigator.clipboard.writeText(recoveryKey) }),
+      { className: 'row recovery-actions' },
+      copy,
       h('button', { className: 'primary', textContent: 'I saved it', onclick: () => void refresh() }),
     ),
   );

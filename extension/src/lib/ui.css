@@ -249,3 +249,15 @@ button.link {
   text-decoration: underline;
   cursor: pointer;
 }
+
+.recovery-actions {
+  margin-top: 20px;
+}
+button.copied {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+button.copy-failed {
+  border-color: var(--error);
+  color: var(--error);
+}
