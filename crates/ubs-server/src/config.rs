@@ -1,6 +1,7 @@
 use clap::ValueEnum;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum Registration {
     /// Anyone can sign up.
     Open,
@@ -37,6 +38,8 @@ pub struct Limits {
     /// Failed logins, recoveries and password checks per login (or account) per
     /// minute before further attempts are refused until the minute is up.
     pub login_failures_per_minute: u32,
+    /// Wrong invite codes per minute across the whole server (per replica).
+    pub invite_failures_per_minute: u32,
 }
 
 impl Default for Limits {
@@ -58,6 +61,7 @@ impl Default for Limits {
             auth_requests_per_minute: 30,
             requests_per_minute: 1200,
             login_failures_per_minute: 10,
+            invite_failures_per_minute: 60,
         }
     }
 }
@@ -71,4 +75,7 @@ pub struct Settings {
     pub limits: Limits,
     /// Take the client IP from `X-Forwarded-For` (only behind a trusted reverse proxy).
     pub trust_proxy: bool,
+    /// Hashes of reusable invite codes (`UBS_INVITE_CODES`), accepted besides
+    /// the single-use ones in the database. Only used with `Registration::Invite`.
+    pub invite_codes: Vec<[u8; 32]>,
 }

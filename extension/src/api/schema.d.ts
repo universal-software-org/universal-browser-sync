@@ -301,7 +301,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Server version and the client versions it supports. */
+        /** Server version, the client versions it supports, and how sign-up works. */
         get: operations["info"];
         put?: never;
         post?: never;
@@ -626,6 +626,8 @@ export interface components {
             /** Format: byte */
             wrapped_ak_recovery: string;
         };
+        /** @enum {string} */
+        Registration: "open" | "invite" | "closed";
         /** @description What a client needs to know about this server before it signs in. */
         ServerInfo: {
             /**
@@ -635,6 +637,8 @@ export interface components {
             api: number;
             /** @description The oldest client version this server accepts. */
             min_client: string;
+            /** @description Whether sign-up is open, needs an invite code, or is closed. */
+            registration: components["schemas"]["Registration"];
             /** @description This server's release version. */
             server: string;
         };

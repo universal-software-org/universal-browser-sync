@@ -56,4 +56,19 @@ describe('probeServer version handshake', () => {
     expect((await probeServer('https://x', serverWith({ api: 2 }))).message).toContain('Update the extension');
     expect((await probeServer('https://x', serverWith({ api: 0 }))).message).toContain('Update the server');
   });
+
+  it('reports how sign-up works, when the server says', async () => {
+    for (const registration of ['open', 'invite', 'closed']) {
+      expect(await probeServer('https://x', serverWith({ api: 1, registration }))).toMatchObject({
+        state: 'ok',
+        registration,
+      });
+    }
+    expect(
+      (await probeServer('https://x', serverWith({ api: 1, registration: 'maybe' }))).registration,
+    ).toBeUndefined();
+    expect((await probeServer('https://x', serverWith(404))).registration).toBeUndefined();
+    // The real dev server is open.
+    expect((await probeServer(serverUrl())).registration).toBe('open');
+  });
 });

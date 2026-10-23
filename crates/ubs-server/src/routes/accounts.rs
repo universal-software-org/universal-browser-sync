@@ -120,18 +120,33 @@ pub async fn signup(
 
     let account_id = Uuid::new_v4();
     let invite_hash = match (&state.settings.registration, req.invite.as_deref()) {
-        (Registration::Invite, code) => Some(crate::admin::invite_hash(
-            code.ok_or(ApiError::InvalidInvite)?,
-        )),
+        (Registration::Invite, code) => {
+            let code = code.ok_or(ApiError::InvalidInvite)?;
+            // Every attempt counts against the server-wide cap until the code
+            // proves valid, so short codes can't be guessed from many addresses.
+            state.limits.invites.check()?;
+            Some(crate::admin::invite_hash(
+                &state.settings.server_secret,
+                code,
+            ))
+        }
         _ => None,
     };
+    // A configured permanent code is reusable and never claimed; any other code
+    // must be an open single-use invite.
+    let permanent = invite_hash
+        .is_some_and(|h| crate::admin::is_permanent_invite(&state.settings.invite_codes, &h));
+    let single_use = invite_hash.filter(|_| !permanent);
     // An invalid invite must cost nothing and answer the same whether or not the
     // login exists, so look before hashing. This read takes no lock; the claim
     // below does.
-    if let Some(hash) = &invite_hash
+    if let Some(hash) = &single_use
         && !state.store.invite_is_open(hash).await?
     {
         return Err(ApiError::InvalidInvite);
+    }
+    if invite_hash.is_some() {
+        state.limits.invites.succeeded();
     }
     // Hash before taking a connection, so neither the pool slot nor the invite
     // row lock is held while argon2 runs.
@@ -154,12 +169,16 @@ pub async fn signup(
         .store
         .signup(
             account,
-            invite_hash.as_deref(),
+            single_use.as_ref().map(|h| h.as_slice()),
             &token_hash,
             state.settings.limits.max_devices_per_account,
         )
         .await?;
     let session = session(account_id, device_id, token, req.wrapped_ak);
+    if permanent {
+        // A shared code can't say who used it, so leave a trail of what it let in.
+        tracing::info!(account = %account_id, "account created with a permanent invite code");
+    }
     crate::metrics::Metrics::inc(&state.metrics.signups, 1);
     Ok((StatusCode::CREATED, Json(session)))
 }

@@ -798,7 +798,7 @@
         "tags": [
           "meta"
         ],
-        "summary": "Server version and the client versions it supports.",
+        "summary": "Server version, the client versions it supports, and how sign-up works.",
         "operationId": "info",
         "responses": {
           "200": {
@@ -1668,13 +1668,22 @@
           }
         }
       },
+      "Registration": {
+        "type": "string",
+        "enum": [
+          "open",
+          "invite",
+          "closed"
+        ]
+      },
       "ServerInfo": {
         "type": "object",
         "description": "What a client needs to know about this server before it signs in.",
         "required": [
           "api",
           "server",
-          "min_client"
+          "min_client",
+          "registration"
         ],
         "properties": {
           "api": {
@@ -1686,6 +1695,10 @@
           "min_client": {
             "type": "string",
             "description": "The oldest client version this server accepts."
+          },
+          "registration": {
+            "$ref": "#/components/schemas/Registration",
+            "description": "Whether sign-up is open, needs an invite code, or is closed."
           },
           "server": {
             "type": "string",

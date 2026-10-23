@@ -50,7 +50,9 @@ Manager otherwise tries to pull it first.
 | `UBS_DATABASE_URL` | (required) | Postgres URL. Migrations run on start. |
 | `UBS_SERVER_SECRET` | (required) | At least 32 random characters. Keep it stable: it keys the fake salts that stop login enumeration. |
 | `UBS_BIND` | `0.0.0.0:8080` | API listen address. |
-| `UBS_REGISTRATION` | `open` | `open`, `invite` (needs a code) or `closed` (existing accounts only). With `open`, a taken login is reported at sign-up, so account existence can't be hidden. |
+| `UBS_REGISTRATION` | `open` (`invite` with compose) | `open`, `invite` (needs a code) or `closed` (existing accounts only). With `open`, a taken login is reported at sign-up, so account existence can't be hidden. The extension asks for an invite code only when the server is invite-only. |
+| `UBS_INVITE_CODES` | none | Reusable invite codes, comma-separated, accepted besides single-use ones when `UBS_REGISTRATION=invite`. At least 12 characters each; see [Invite codes](#invite-codes). |
+| `UBS_INVITE_FAILURES_PER_MIN` | `60` | Wrong invite codes per minute across the whole server (per replica), from any address. Past it, sign-ups wait for the rest of the minute. |
 | `UBS_QUOTA_MIB` | `100` | Default storage per account. |
 | `UBS_TRUST_PROXY` | off | Take client IPs from `X-Forwarded-For`. Turn on only behind a proxy that sets it (compose does), and never with the app port reachable directly: clients could then pick their own rate-limit key. |
 | `UBS_AUTH_RATE_PER_MIN` | `30` | Per-IP limit on sign-up, login, recovery and opening a pairing. |
@@ -62,10 +64,12 @@ Manager otherwise tries to pull it first.
 
 ## Administration
 
-All `ubs-server admin` commands read `UBS_DATABASE_URL`. With compose, prefix
-them with `docker compose exec server`.
+All `ubs-server admin` commands read `UBS_DATABASE_URL`, and `create-invite`
+also needs `UBS_SERVER_SECRET`. With compose, prefix them with
+`docker compose exec server`, which has both.
 
 ```sh
+ubs-server admin generate-invite-code                # prints a code for UBS_INVITE_CODES (no database needed)
 ubs-server admin create-invite --count 5 --days 30   # prints single-use codes
 ubs-server admin list-accounts
 ubs-server admin set-quota alice@example.com 500     # MiB, or `default`
@@ -74,6 +78,33 @@ ubs-server admin purge                               # run the hourly cleanup no
 ```
 
 Users can also delete their own account from the extension's settings.
+
+### Invite codes
+
+Codes use the recovery key's alphabet and are accepted in any case, with or
+without the dashes. There are two kinds:
+
+- **Single-use** (`admin create-invite`), like `K7QM-V2TA`: each signs up one
+  account, then stays used; unused ones expire after `--days`. Use these to
+  invite individuals; the database records which account used each one.
+- **Permanent** (`UBS_INVITE_CODES`), like `K7QM-V2TA-HX4P`: reusable and
+  never expiring, for a household or team to share. Anyone who has the code
+  can create accounts until you remove it, and the server can't say who used
+  it, though it logs each sign-up made with one. To change a code, add the new
+  one, restart, share it, then remove the old one; existing accounts are
+  unaffected. The server refuses to start with a code under 12 characters, so
+  use `admin generate-invite-code`.
+
+Short codes are safe for two reasons:
+- **Guessing is capped across the whole server.** Wrong codes are capped
+  (`UBS_INVITE_FAILURES_PER_MIN`), not just per address, so spreading guesses
+  over many machines doesn't help. At the default cap, 30 days of guessing
+  finds a given 8-character code with odds of about 1 in 400,000.
+- **A stolen database doesn't help.** Only keyed hashes are kept: HMAC with
+  `UBS_SERVER_SECRET`, which the database never holds, so a copy of it can't
+  be used to try codes offline. The flip side: changing `UBS_SERVER_SECRET`
+  makes outstanding single-use codes stop working. Permanent codes are read
+  from the environment, so they keep working.
 
 ## Running a hosted service
 

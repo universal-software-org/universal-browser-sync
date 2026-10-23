@@ -24,6 +24,7 @@ pub struct RateLimits {
     auth: DefaultKeyedRateLimiter<IpAddr>,
     general: DefaultKeyedRateLimiter<IpAddr>,
     pub logins: LoginThrottle,
+    pub invites: InviteThrottle,
 }
 
 impl RateLimits {
@@ -31,12 +32,14 @@ impl RateLimits {
         auth_per_minute: u32,
         general_per_minute: u32,
         login_failures_per_minute: u32,
+        invite_failures_per_minute: u32,
     ) -> Arc<Self> {
         let quota = |n: u32| Quota::per_minute(NonZeroU32::new(n.max(1)).expect("nonzero"));
         Arc::new(RateLimits {
             auth: RateLimiter::keyed(quota(auth_per_minute)),
             general: RateLimiter::keyed(quota(general_per_minute)),
             logins: LoginThrottle::new(login_failures_per_minute),
+            invites: InviteThrottle::new(invite_failures_per_minute),
         })
     }
 
@@ -104,6 +107,44 @@ impl LoginThrottle {
             .lock()
             .expect("throttle lock")
             .retain(|_, (_, since)| since.elapsed() < THROTTLE_WINDOW);
+    }
+}
+
+/// Caps wrong invite codes across the whole server, whatever addresses they
+/// come from: the per-address limits can't stop guessing spread over a botnet,
+/// and invite codes are short. Someone failing on purpose can hold up sign-ups
+/// for the rest of the minute; existing accounts are unaffected.
+pub struct InviteThrottle {
+    max_failures: u32,
+    window: Mutex<(Instant, u32)>,
+}
+
+impl InviteThrottle {
+    pub fn new(max_failures_per_minute: u32) -> Self {
+        InviteThrottle {
+            max_failures: max_failures_per_minute.max(1),
+            window: Mutex::new((Instant::now(), 0)),
+        }
+    }
+
+    /// Reserves an attempt, refusing once this minute's are used up. Counting
+    /// before the code is checked stops parallel guesses from all getting in.
+    pub fn check(&self) -> Result<(), ApiError> {
+        let mut w = self.window.lock().expect("invite throttle lock");
+        if w.0.elapsed() >= THROTTLE_WINDOW {
+            *w = (Instant::now(), 0);
+        }
+        if w.1 >= self.max_failures {
+            return Err(ApiError::RateLimited);
+        }
+        w.1 += 1;
+        Ok(())
+    }
+
+    /// Gives back the attempt of a code that was valid.
+    pub fn succeeded(&self) {
+        let mut w = self.window.lock().expect("invite throttle lock");
+        w.1 = w.1.saturating_sub(1);
     }
 }
 
@@ -227,6 +268,25 @@ mod tests {
         assert!(t.check("b").is_ok(), "other logins are unaffected");
         t.succeeded("a");
         assert!(t.check("a").is_ok());
+    }
+
+    #[test]
+    fn invite_throttle_counts_only_wrong_codes() {
+        let t = InviteThrottle::new(2);
+        for _ in 0..5 {
+            t.check().unwrap();
+            t.succeeded(); // a valid code costs nothing
+        }
+        t.check().unwrap();
+        t.check().unwrap();
+        assert!(matches!(t.check(), Err(ApiError::RateLimited)));
+        // A new window starts after a minute.
+        let mut w = t.window.lock().unwrap();
+        w.0 =
+            w.0.checked_sub(THROTTLE_WINDOW)
+                .expect("uptime over a minute");
+        drop(w);
+        assert!(t.check().is_ok());
     }
 
     #[test]

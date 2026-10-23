@@ -1,26 +1,96 @@
-//! `ubs-server admin ...`: operator commands that work directly on the database.
+//! `ubs-server admin ...`: operator commands that work directly on the database,
+//! and the invite codes they hand out.
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use data_encoding::BASE32_NOPAD;
+use hmac::{Hmac, Mac};
 use rand_core::{OsRng, RngCore};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 
 use crate::store::{OpsStore, Store};
 
 pub use crate::store::AccountSummary;
 
-pub fn invite_hash(code: &str) -> Vec<u8> {
-    Sha256::digest(code.trim().as_bytes()).to_vec()
+/// Characters in a single-use code: 40 bits. Enough because wrong codes are
+/// capped server-wide (`Limits::invite_failures_per_minute`) and the code
+/// expires; at the default cap, 30 days of guessing finds a given code with
+/// odds of about 1 in 400,000.
+pub const SINGLE_USE_CODE_LEN: usize = 8;
+/// Characters in a generated permanent code (60 bits), and the fewest accepted
+/// in `UBS_INVITE_CODES`: it never expires, and each replica keeps its own cap.
+pub const PERMANENT_CODE_LEN: usize = 12;
+
+/// Invite codes are compared ignoring case, spaces and dashes, so they can be
+/// read aloud, retyped and pasted with or without their grouping.
+fn normalize_invite(code: &str) -> String {
+    code.chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
 }
 
-/// Creates single-use invite codes valid for `days`. Only their hashes are stored.
-pub async fn create_invites(store: &Store, count: u32, days: u32) -> anyhow::Result<Vec<String>> {
+/// What is stored or configured in place of an invite code: an HMAC keyed with
+/// the server secret, which the database never holds. Codes are short, so a
+/// plain hash would let anyone with a copy of the database try every code
+/// offline.
+pub fn invite_hash(server_secret: &[u8], code: &str) -> [u8; 32] {
+    let mut mac =
+        <Hmac<Sha256> as Mac>::new_from_slice(server_secret).expect("HMAC accepts any key length");
+    mac.update(b"ubs/invite\0");
+    mac.update(normalize_invite(code).as_bytes());
+    mac.finalize().into_bytes().into()
+}
+
+/// A random code of `len` base32 characters, in groups of four (`ABCD-EFGH`),
+/// in the recovery key's alphabet.
+pub fn new_invite_code(len: usize) -> String {
+    let mut raw = vec![0u8; (len * 5).div_ceil(8)];
+    OsRng.fill_bytes(&mut raw);
+    BASE32_NOPAD.encode(&raw).as_bytes()[..len]
+        .chunks(4)
+        .map(|c| std::str::from_utf8(c).expect("base32 is ASCII"))
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// Hashes a permanent code from `UBS_INVITE_CODES`, refusing weak ones.
+pub fn permanent_invite_hash(server_secret: &[u8], code: &str) -> anyhow::Result<[u8; 32]> {
+    let normalized = normalize_invite(code);
+    anyhow::ensure!(
+        !normalized.contains("CHANGEME"),
+        "UBS_INVITE_CODES still has the placeholder from .env.example"
+    );
+    anyhow::ensure!(
+        normalized.chars().count() >= PERMANENT_CODE_LEN,
+        "each code in UBS_INVITE_CODES needs at least {PERMANENT_CODE_LEN} characters \
+         (dashes and spaces don't count); generate one with `ubs-server admin generate-invite-code`"
+    );
+    Ok(invite_hash(server_secret, code))
+}
+
+/// Whether `hash` is one of `codes`, comparing every byte of each so the time
+/// taken says nothing about how close a guess came.
+pub fn is_permanent_invite(codes: &[[u8; 32]], hash: &[u8; 32]) -> bool {
+    codes.iter().fold(false, |found, code| {
+        let diff = code.iter().zip(hash).fold(0u8, |d, (a, b)| d | (a ^ b));
+        found | (diff == 0)
+    })
+}
+
+/// Creates single-use invite codes valid for `days`. Only their keyed hashes
+/// are stored, so they stop working if the server secret changes.
+pub async fn create_invites(
+    store: &Store,
+    server_secret: &[u8],
+    count: u32,
+    days: u32,
+) -> anyhow::Result<Vec<String>> {
+    anyhow::ensure!(days > 0, "--days must be at least 1");
     let mut codes = Vec::new();
     for _ in 0..count {
-        let mut raw = [0u8; 16];
-        OsRng.fill_bytes(&mut raw);
-        let code = URL_SAFE_NO_PAD.encode(raw);
-        store.insert_invite(&invite_hash(&code), days).await?;
+        let code = new_invite_code(SINGLE_USE_CODE_LEN);
+        store
+            .insert_invite(&invite_hash(server_secret, &code), days)
+            .await?;
         codes.push(code);
     }
     Ok(codes)
@@ -43,4 +113,74 @@ pub async fn delete_account(store: &Store, login: &str) -> anyhow::Result<()> {
         .await?;
     anyhow::ensure!(deleted, "no account with login {login}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECRET: &[u8] = b"test-secret-test-secret-test-secret";
+
+    #[test]
+    fn codes_have_the_promised_length_and_alphabet() {
+        for (len, shown) in [
+            (SINGLE_USE_CODE_LEN, "XXXX-XXXX"),
+            (PERMANENT_CODE_LEN, "XXXX-XXXX-XXXX"),
+        ] {
+            let code = new_invite_code(len);
+            assert_eq!(code.len(), shown.len(), "{code}");
+            assert_eq!(code.matches('-').count(), shown.matches('-').count());
+            assert!(
+                code.chars()
+                    .all(|c| c == '-' || c.is_ascii_uppercase() || ('2'..='7').contains(&c))
+            );
+        }
+    }
+
+    #[test]
+    fn codes_match_ignoring_case_spaces_and_dashes() {
+        let code = new_invite_code(SINGLE_USE_CODE_LEN);
+        let typed = format!(" {} ", code.to_lowercase().replace('-', " "));
+        assert_eq!(invite_hash(SECRET, &typed), invite_hash(SECRET, &code));
+        assert_ne!(
+            invite_hash(SECRET, &new_invite_code(8)),
+            invite_hash(SECRET, &code)
+        );
+    }
+
+    #[test]
+    fn hashes_depend_on_the_server_secret() {
+        // Without the secret, a copy of the database can't be used to try codes offline.
+        assert_ne!(
+            invite_hash(SECRET, "ABCD-EFGH"),
+            invite_hash(b"another-secret", "ABCD-EFGH")
+        );
+    }
+
+    #[test]
+    fn permanent_codes_must_be_strong() {
+        assert!(permanent_invite_hash(SECRET, &new_invite_code(PERMANENT_CODE_LEN)).is_ok());
+        assert!(permanent_invite_hash(SECRET, &new_invite_code(SINGLE_USE_CODE_LEN)).is_err());
+        assert!(permanent_invite_hash(SECRET, "change-me-change-me").is_err());
+        // Dashes don't count towards the length.
+        assert!(permanent_invite_hash(SECRET, "abcd-efgh-ijk").is_err());
+        assert!(permanent_invite_hash(SECRET, "abcd-efgh-ijkl").is_ok());
+    }
+
+    #[test]
+    fn permanent_codes_are_looked_up_by_hash() {
+        let codes = [
+            invite_hash(SECRET, "first-code-aa"),
+            invite_hash(SECRET, "second-code-b"),
+        ];
+        assert!(is_permanent_invite(
+            &codes,
+            &invite_hash(SECRET, "SECOND-CODE-B")
+        ));
+        assert!(!is_permanent_invite(
+            &codes,
+            &invite_hash(SECRET, "third-code-cc")
+        ));
+        assert!(!is_permanent_invite(&[], &invite_hash(SECRET, "anything")));
+    }
 }

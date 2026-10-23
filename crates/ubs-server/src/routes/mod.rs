@@ -10,6 +10,7 @@ use axum::routing::get;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
+use crate::config::Registration;
 use crate::{AppState, push};
 
 /// What a client needs to know about this server before it signs in.
@@ -21,15 +22,20 @@ pub struct ServerInfo {
     server: &'static str,
     /// The oldest client version this server accepts.
     min_client: &'static str,
+    /// Whether sign-up is open, needs an invite code, or is closed.
+    registration: Registration,
 }
 
-/// Server version and the client versions it supports.
+/// Server version, the client versions it supports, and how sign-up works.
 #[utoipa::path(get, path = "/info", tag = "meta", responses((status = 200, body = ServerInfo)))]
-pub async fn info() -> axum::Json<ServerInfo> {
+pub async fn info(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> axum::Json<ServerInfo> {
     axum::Json(ServerInfo {
         api: crate::version::API_VERSION,
         server: env!("CARGO_PKG_VERSION"),
         min_client: crate::version::MIN_CLIENT_VERSION,
+        registration: state.settings.registration,
     })
 }
 

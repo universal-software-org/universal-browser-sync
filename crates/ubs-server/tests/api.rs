@@ -25,6 +25,8 @@ use ubs_server::config::{Limits, Registration};
 use ubs_server::{AppState, Settings, Store};
 
 const PASS: &str = "correct horse battery staple";
+/// The test servers' UBS_SERVER_SECRET; invite codes are keyed with it.
+const SECRET: &[u8] = b"test-secret-test-secret-test-secret";
 
 struct Postgres {
     admin_url: String,
@@ -141,10 +143,11 @@ impl TestServer {
 
 fn test_settings(limits: Limits) -> Settings {
     Settings {
-        server_secret: b"test-secret-test-secret-test-secret".to_vec(),
+        server_secret: SECRET.to_vec(),
         registration: Registration::Open,
         limits,
         trust_proxy: false,
+        invite_codes: vec![],
     }
 }
 
@@ -277,6 +280,7 @@ async fn api() {
     scenario("trusted proxy addresses", trusted_proxy(&pg)).await;
     scenario("background maintenance", background_maintenance(&pg)).await;
     scenario("health check without a database", health_without_db(&pg)).await;
+    scenario("permanent invite codes", permanent_invites(&pg)).await;
 }
 
 async fn used_bytes(db: &PgPool, login: &str) -> i64 {
@@ -423,7 +427,7 @@ async fn invites(pg: &Postgres) {
         signup(Some("made-up".into())).await,
         Err(Some("invalid_invite".into()))
     );
-    let codes = ubs_server::admin::create_invites(&srv.store(), 2, 7)
+    let codes = ubs_server::admin::create_invites(&srv.store(), SECRET, 2, 7)
         .await
         .unwrap();
     signup(Some(codes[0].clone())).await.unwrap();
@@ -457,7 +461,7 @@ async fn invites(pg: &Postgres) {
 
 async fn invites_dont_reveal_logins(pg: &Postgres) {
     let srv = TestServer::start(pg, Registration::Invite, test_limits()).await;
-    let codes = ubs_server::admin::create_invites(&srv.store(), 1, 7)
+    let codes = ubs_server::admin::create_invites(&srv.store(), SECRET, 1, 7)
         .await
         .unwrap();
     let signup = |login: &str, invite: &str| {
@@ -736,6 +740,7 @@ async fn health_metrics_admin(pg: &Postgres) {
             registration: Registration::Open,
             limits: test_limits(),
             trust_proxy: false,
+            invite_codes: vec![],
         },
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2293,4 +2298,85 @@ async fn health_without_db(pg: &Postgres) {
     assert_eq!(health().await, 200);
     srv.db.close().await;
     assert_eq!(health().await, 503);
+}
+
+async fn permanent_invites(pg: &Postgres) {
+    let family = ubs_server::admin::new_invite_code(ubs_server::admin::PERMANENT_CODE_LEN);
+    let settings = Settings {
+        registration: Registration::Invite,
+        invite_codes: vec![ubs_server::admin::permanent_invite_hash(SECRET, &family).unwrap()],
+        ..test_settings(Limits {
+            invite_failures_per_minute: 3,
+            ..test_limits()
+        })
+    };
+    let srv = TestServer::serve_with(pg.fresh_db().await, settings).await;
+    let signup = |invite: &str| {
+        let client = srv.client();
+        let req = SignupRequest {
+            login: format!("perm-{}@example.com", uuid::Uuid::new_v4().simple()),
+            salt: vec![0; 16],
+            kdf: KdfParams {
+                m_cost: 64 * 1024,
+                t_cost: 3,
+                p_cost: 1,
+            },
+            auth_key: vec![1; 32],
+            wrapped_ak: vec![2; 73],
+            wrapped_ak_recovery: vec![3; 73],
+            recovery_auth_key: vec![4; 32],
+            invite: Some(invite.to_owned()),
+        };
+        async move {
+            client
+                .signup(&req)
+                .await
+                .map(drop)
+                .map_err(|e| e.code().map(str::to_owned))
+        }
+    };
+
+    // Reusable, and typed any way: lower case, spaces instead of dashes.
+    signup(&family).await.unwrap();
+    signup(&family.to_lowercase().replace('-', " "))
+        .await
+        .unwrap();
+    assert_eq!(
+        signup("not-the-code").await,
+        Err(Some("invalid_invite".into()))
+    );
+    // Nothing about it is stored: it isn't an entry in the invites table.
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM invites")
+        .fetch_one(&srv.db)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
+    // Single-use codes still work beside it.
+    let codes = ubs_server::admin::create_invites(&srv.store(), SECRET, 1, 7)
+        .await
+        .unwrap();
+    signup(&codes[0]).await.unwrap();
+    assert_eq!(signup(&codes[0]).await, Err(Some("invalid_invite".into())));
+
+    // Valid codes cost nothing, but the third wrong one this minute (from any
+    // address) uses up the server-wide budget, and then even a right one waits.
+    assert_eq!(
+        signup("still-wrong").await,
+        Err(Some("invalid_invite".into()))
+    );
+    assert_eq!(signup(&family).await, Err(Some("rate_limited".into())));
+
+    // Clients learn the mode before asking for a code, but not whether one is configured.
+    let info: serde_json::Value = reqwest::get(format!("{}/v1/info", srv.url))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(info["registration"], "invite");
+    assert_eq!(
+        info.as_object().unwrap().len(),
+        4,
+        "api, server, min_client, registration"
+    );
 }

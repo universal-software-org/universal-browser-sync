@@ -40,7 +40,9 @@ services:
     environment:
       UBS_DATABASE_URL: postgres://ubs:${POSTGRES_PASSWORD}@postgres/ubs
       UBS_SERVER_SECRET: ${UBS_SERVER_SECRET:?set UBS_SERVER_SECRET in .env}
-      UBS_REGISTRATION: ${UBS_REGISTRATION:-open}
+      # Invite-only unless .env says otherwise: a private server by default.
+      UBS_REGISTRATION: ${UBS_REGISTRATION:-invite}
+      UBS_INVITE_CODES: ${UBS_INVITE_CODES:-}
       UBS_QUOTA_MIB: ${UBS_QUOTA_MIB:-100}
       UBS_BIND: 0.0.0.0:8080
       # Clients always come through a reverse proxy (Caddy here, a Cloudflare

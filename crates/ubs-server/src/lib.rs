@@ -56,6 +56,7 @@ impl AppState {
             settings.limits.auth_requests_per_minute,
             settings.limits.requests_per_minute,
             settings.limits.login_failures_per_minute,
+            settings.limits.invite_failures_per_minute,
         );
         AppState {
             store,

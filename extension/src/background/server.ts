@@ -5,9 +5,13 @@ import { SUPPORTED_API } from '@/api/client';
 
 import { normalizeServerUrl } from './account';
 
+export type Registration = 'open' | 'invite' | 'closed';
+
 export interface ServerCheck {
   state: 'ok' | 'error' | 'needsAccess';
   message: string;
+  /** How sign-up works there, if the server says. */
+  registration?: Registration;
 }
 
 const CHECK_TIMEOUT_MS = 8_000;
@@ -37,8 +41,8 @@ export async function probeServer(origin: string, fetchImpl: typeof fetch = fetc
     if (!resp.ok) return { state: 'error', message: `The server answered HTTP ${resp.status}.` };
     if ((await resp.text()).trim() !== 'ok')
       return { state: 'error', message: 'Reached a web server, but it is not a sync server.' };
-    const mismatch = await apiMismatch(origin, fetchImpl, controller.signal);
-    return mismatch ?? { state: 'ok', message: 'Server reachable.' };
+    const info = await readInfo(origin, fetchImpl, controller.signal);
+    return info.mismatch ?? { state: 'ok', message: 'Server reachable.', registration: info.registration };
   } catch (err) {
     const timedOut = err instanceof DOMException && err.name === 'AbortError';
     return { state: 'error', message: timedOut ? 'The server did not answer in time.' : 'Cannot reach the server.' };
@@ -48,26 +52,37 @@ export async function probeServer(origin: string, fetchImpl: typeof fetch = fetc
 }
 
 /**
- * Compares the server's protocol generation with ours. A server without `/v1/info`
- * predates the handshake, and anything unreadable is not worth blocking sign-in over,
- * so only a clear answer from the server counts.
+ * Reads `/v1/info`: compares the server's protocol generation with ours, and
+ * picks up how sign-up works. A server without `/v1/info` predates the
+ * handshake, and anything unreadable is not worth blocking sign-in over, so
+ * only a clear answer from the server counts.
  */
-async function apiMismatch(origin: string, fetchImpl: typeof fetch, signal: AbortSignal): Promise<ServerCheck | null> {
+async function readInfo(
+  origin: string,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+): Promise<{ mismatch: ServerCheck | null; registration?: Registration }> {
   try {
     const resp = await fetchImpl(`${origin}/v1/info`, { cache: 'no-store', redirect: 'manual', signal });
-    if (!resp.ok) return null;
-    const info = JSON.parse(await resp.text()) as { api?: unknown };
-    if (typeof info.api !== 'number') return null;
+    if (!resp.ok) return { mismatch: null };
+    const info = JSON.parse(await resp.text()) as { api?: unknown; registration?: unknown };
+    const registration = ['open', 'invite', 'closed'].includes(info.registration as string)
+      ? (info.registration as Registration)
+      : undefined;
+    if (typeof info.api !== 'number') return { mismatch: null, registration };
     if (info.api > SUPPORTED_API) {
-      return { state: 'error', message: 'This server is newer than this extension. Update the extension.' };
+      return {
+        mismatch: { state: 'error', message: 'This server is newer than this extension. Update the extension.' },
+      };
     }
     if (info.api < SUPPORTED_API) {
-      return { state: 'error', message: 'This server is older than this extension. Update the server.' };
+      return { mismatch: { state: 'error', message: 'This server is older than this extension. Update the server.' } };
     }
+    return { mismatch: null, registration };
   } catch {
     // Not reporting a version is not an error.
+    return { mismatch: null };
   }
-  return null;
 }
 
 /** Checks `serverUrl`. Needs the browser's permission for the origin first. */

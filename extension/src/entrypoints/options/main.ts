@@ -6,6 +6,7 @@ import { INSECURE_WARNING, isInsecureServer } from '@/lib/server-url';
 import { brandTitle, busy, h, render, timeAgo } from '@/lib/dom';
 import { knownServers } from '@/lib/known-servers';
 import { scanQr } from '@/lib/qr-scan';
+import type { Registration, ServerCheck } from '@/background/server';
 import { type Credentials, type SignedInStatus, WRONG_LOGIN, send } from '@/lib/messages';
 
 const root = document.querySelector<HTMLElement>('#app')!;
@@ -479,8 +480,11 @@ interface ServerBlock {
   element: HTMLElement;
 }
 
-/** The server address with a reachability mark and a Check button. */
-function serverBlock(serverUrl: HTMLInputElement): ServerBlock {
+/**
+ * The server address with a reachability mark and a Check button. `onCheck`
+ * hears each result, or `undefined` while there is none.
+ */
+function serverBlock(serverUrl: HTMLInputElement, onCheck?: (check: ServerCheck | undefined) => void): ServerBlock {
   const mark = h('span', { className: 'status', textContent: '○', title: 'Not checked yet' });
   const note = h('div', { className: 'muted' });
   const insecure = h('div', { className: 'error', hidden: true, textContent: INSECURE_WARNING });
@@ -497,12 +501,14 @@ function serverBlock(serverUrl: HTMLInputElement): ServerBlock {
   let latest = 0;
   const check = async (): Promise<void> => {
     const mine = ++latest;
+    onCheck?.(undefined);
     if (!serverUrl.value.trim()) return show('unknown', '');
     show('checking', 'Checking…');
     try {
       const reply = await send('checkServer', { serverUrl: serverUrl.value });
       if (mine !== latest) return; // a newer check replaced this one
       show(reply.state === 'ok' ? 'ok' : reply.state === 'error' ? 'bad' : 'unknown', reply.message);
+      onCheck?.(reply);
     } catch (err) {
       if (mine === latest) show('bad', text(err));
     }
@@ -559,16 +565,22 @@ function otherWays(current: 'password' | 'pair' | 'recover'): HTMLElement {
 function renderSignIn(): void {
   stopPolling?.();
   let mode: 'login' | 'signup' = 'login';
+  // How the server says sign-up works; until it says, the invite field is optional.
+  let registration: Registration | undefined;
   const serverUrl = serverField();
-  const server = serverBlock(serverUrl);
   const login = h('input', { type: 'text', autocomplete: 'username', required: true });
   const passphrase = h('input', { type: 'password', autocomplete: 'current-password', required: true });
   const confirmField = h('input', { type: 'password', autocomplete: 'new-password' });
   const deviceName = deviceNameField();
   const replace = replaceLocalField();
   const confirmLabel = h('label', {}, 'Confirm passphrase', confirmField);
-  const invite = h('input', { type: 'text', autocomplete: 'off' });
-  const inviteLabel = h('label', {}, 'Invite code (if required)', invite);
+  const invite = h('input', { type: 'text', autocomplete: 'off', spellcheck: false });
+  const inviteText = h('span', { textContent: 'Invite code (if required)' });
+  const inviteLabel = h('label', {}, inviteText, invite);
+  const closed = h('p', {
+    className: 'error',
+    textContent: "This server isn't accepting new accounts. Sign in instead, or ask whoever runs it.",
+  });
   const submit = h('button', { className: 'primary', type: 'submit' });
   const hint = h('p', { className: 'muted' });
   const error = h('div', { className: 'error' });
@@ -585,7 +597,6 @@ function renderSignIn(): void {
     mode = m;
     const signup = m === 'signup';
     confirmLabel.hidden = !signup;
-    inviteLabel.hidden = !signup;
     confirmField.required = signup;
     passphrase.autocomplete = signup ? 'new-password' : 'current-password';
     submit.textContent = signup ? 'Create account' : 'Sign in';
@@ -602,11 +613,26 @@ function renderSignIn(): void {
     hint.textContent = signup
       ? `Your passphrase encrypts everything before it leaves this browser. The server never sees it and cannot reset it. Use at least ${MIN_PASSPHRASE} characters.`
       : '';
+    showRegistration();
   };
+  // Ask for an invite only where one is needed, and say up front when sign-up is closed.
+  function showRegistration(): void {
+    const signup = mode === 'signup';
+    inviteLabel.hidden = !signup || registration === 'open' || registration === 'closed';
+    invite.required = signup && registration === 'invite';
+    inviteText.textContent = registration === 'invite' ? 'Invite code' : 'Invite code (if required)';
+    closed.hidden = !(signup && registration === 'closed');
+    submit.disabled = signup && registration === 'closed';
+  }
   signInTab.onclick = () => setMode('login');
   signUpTab.onclick = () => setMode('signup');
   createLink.onclick = () => setMode('signup');
 
+  // Created last: its first check reports back straight away, into the fields above.
+  const server = serverBlock(serverUrl, (check) => {
+    registration = check?.registration;
+    showRegistration();
+  });
   const form = h(
     'form',
     {},
@@ -616,6 +642,7 @@ function renderSignIn(): void {
     h('label', {}, 'Passphrase', passphrase),
     confirmLabel,
     inviteLabel,
+    closed,
     h('label', {}, 'Name for this device', deviceName),
     replace.element,
     hint,

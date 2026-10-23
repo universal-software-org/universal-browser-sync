@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use anyhow::Context;
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 use ubs_server::config::{Limits, Registration};
@@ -21,8 +22,12 @@ enum Command {
     Openapi,
     /// Operator commands against the database.
     Admin {
+        /// Needed by every command except `generate-invite-code`.
         #[arg(long, env = "UBS_DATABASE_URL")]
-        database_url: String,
+        database_url: Option<String>,
+        /// The server's UBS_SERVER_SECRET; `create-invite` keys its codes with it.
+        #[arg(long, env = "UBS_SERVER_SECRET", hide_env_values = true)]
+        server_secret: Option<String>,
         #[command(subcommand)]
         command: AdminCommand,
     },
@@ -30,7 +35,11 @@ enum Command {
 
 #[derive(Subcommand)]
 enum AdminCommand {
-    /// Create single-use invite codes (for UBS_REGISTRATION=invite).
+    /// Print a new code to put in UBS_INVITE_CODES (reusable; nothing is stored).
+    /// Needs no database or secret.
+    GenerateInviteCode,
+    /// Create single-use invite codes (for UBS_REGISTRATION=invite). Needs
+    /// UBS_SERVER_SECRET: codes are keyed with it and stop working if it changes.
     CreateInvite {
         #[arg(long, default_value_t = 1)]
         count: u32,
@@ -59,6 +68,15 @@ struct ServeArgs {
     server_secret: String,
     #[arg(long, env = "UBS_REGISTRATION", value_enum, default_value = "open")]
     registration: Registration,
+    /// Reusable invite codes, comma-separated, accepted with UBS_REGISTRATION=invite
+    /// besides single-use ones. At least 20 characters each.
+    #[arg(
+        long,
+        env = "UBS_INVITE_CODES",
+        value_delimiter = ',',
+        hide_env_values = true
+    )]
+    invite_codes: Vec<String>,
     /// Default storage quota per account, in MiB.
     #[arg(long, env = "UBS_QUOTA_MIB", default_value_t = 100)]
     quota_mib: i64,
@@ -72,6 +90,9 @@ struct ServeArgs {
     /// Failed password checks per login per minute before it is locked for the rest of the minute.
     #[arg(long, env = "UBS_LOGIN_FAILURES_PER_MIN", default_value_t = 10)]
     login_failures_per_min: u32,
+    /// Wrong invite codes per minute across the whole server, from any address.
+    #[arg(long, env = "UBS_INVITE_FAILURES_PER_MIN", default_value_t = 60)]
+    invite_failures_per_min: u32,
     /// Serve Prometheus metrics on this address (keep it private), e.g. 127.0.0.1:9100.
     #[arg(long, env = "UBS_METRICS_BIND")]
     metrics_bind: Option<SocketAddr>,
@@ -92,8 +113,16 @@ async fn main() -> anyhow::Result<()> {
         Command::Serve(args) => serve(args).await,
         Command::Admin {
             database_url,
+            server_secret,
             command,
-        } => run_admin(&connect(&database_url, 2).await?, command).await,
+        } => {
+            if let AdminCommand::GenerateInviteCode = command {
+                println!("{}", admin::new_invite_code(admin::PERMANENT_CODE_LEN));
+                return Ok(());
+            }
+            let url = database_url.context("set UBS_DATABASE_URL (or --database-url)")?;
+            run_admin(&connect(&url, 2).await?, server_secret, command).await
+        }
     }
 }
 
@@ -101,10 +130,19 @@ async fn connect(url: &str, max_connections: u32) -> anyhow::Result<Store> {
     Store::connect(url, max_connections).await
 }
 
-async fn run_admin(db: &Store, command: AdminCommand) -> anyhow::Result<()> {
+async fn run_admin(
+    db: &Store,
+    server_secret: Option<String>,
+    command: AdminCommand,
+) -> anyhow::Result<()> {
     match command {
+        AdminCommand::GenerateInviteCode => unreachable!("handled without a database"),
         AdminCommand::CreateInvite { count, days } => {
-            for code in admin::create_invites(db, count, days).await? {
+            let secret = server_secret.context(
+                "set UBS_SERVER_SECRET to the server's own: invite codes are keyed with it",
+            )?;
+            check_server_secret(&secret)?;
+            for code in admin::create_invites(db, secret.as_bytes(), count, days).await? {
                 println!("{code}");
             }
         }
@@ -151,17 +189,29 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     } else {
         tracing_subscriber::fmt().with_env_filter(filter).init();
     }
-    anyhow::ensure!(
-        args.server_secret.len() >= 32,
-        "UBS_SERVER_SECRET must be at least 32 characters"
-    );
-    anyhow::ensure!(
-        !args
-            .server_secret
-            .to_ascii_lowercase()
-            .contains("change-me"),
-        "UBS_SERVER_SECRET is still the placeholder from .env.example; generate one with `openssl rand -base64 48`"
-    );
+    check_server_secret(&args.server_secret)?;
+
+    let invite_codes = args
+        .invite_codes
+        .iter()
+        .map(|c| c.trim())
+        .filter(|c| !c.is_empty())
+        .map(|c| admin::permanent_invite_hash(args.server_secret.as_bytes(), c))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    match (args.registration, invite_codes.is_empty()) {
+        (Registration::Invite, true) => tracing::info!(
+            "sign-up needs an invite: create single-use codes with `ubs-server admin create-invite`, \
+             or set UBS_INVITE_CODES (see `ubs-server admin generate-invite-code`)"
+        ),
+        (Registration::Invite, false) => {
+            tracing::info!(
+                count = invite_codes.len(),
+                "permanent invite codes accepted"
+            )
+        }
+        (_, false) => tracing::warn!("UBS_INVITE_CODES is ignored unless UBS_REGISTRATION=invite"),
+        (_, true) => {}
+    }
 
     let db = connect(&args.database_url, args.db_max_connections).await?;
     let settings = Settings {
@@ -172,9 +222,11 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             auth_requests_per_minute: args.auth_rate_per_min,
             requests_per_minute: args.rate_per_min,
             login_failures_per_minute: args.login_failures_per_min,
+            invite_failures_per_minute: args.invite_failures_per_min,
             ..Limits::default()
         },
         trust_proxy: args.trust_proxy,
+        invite_codes,
     };
     let state = AppState::new(db, settings);
     maintenance::spawn(state.clone(), Duration::from_secs(3600));
@@ -216,4 +268,16 @@ async fn shutdown_signal() {
     let term = std::future::pending::<()>();
     tokio::select! { _ = ctrl_c => {}, _ = term => {} }
     tracing::info!("shutting down");
+}
+
+fn check_server_secret(secret: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        secret.len() >= 32,
+        "UBS_SERVER_SECRET must be at least 32 characters"
+    );
+    anyhow::ensure!(
+        !secret.to_ascii_lowercase().contains("change-me"),
+        "UBS_SERVER_SECRET is still the placeholder from .env.example; generate one with `openssl rand -base64 48`"
+    );
+    Ok(())
 }
