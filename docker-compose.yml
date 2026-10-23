@@ -59,9 +59,17 @@ services:
     profiles: ["tls"]
     restart: unless-stopped
     depends_on: [server]
+    # Compose interpolates every service, active or not, so UBS_DOMAIN can't be
+    # a required variable here: that would break the default stack. It is checked
+    # when the container starts instead.
     environment:
-      UBS_DOMAIN: ${UBS_DOMAIN:?set UBS_DOMAIN in .env to use the tls profile}
-    command: caddy reverse-proxy --from ${UBS_DOMAIN} --to server:8080
+      UBS_DOMAIN: ${UBS_DOMAIN:-}
+    command:
+      - sh
+      - -c
+      - |
+        [ -n "$$UBS_DOMAIN" ] || { echo "set UBS_DOMAIN in .env to use the tls profile" >&2; exit 1; }
+        exec caddy reverse-proxy --from "$$UBS_DOMAIN" --to server:8080
     ports:
       - "80:80"
       - "443:443"
