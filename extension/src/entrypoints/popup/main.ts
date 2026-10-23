@@ -104,10 +104,17 @@ async function renderUnlocked(status: SignedInStatus): Promise<void> {
   };
   showLastSync(status.lastSync);
 
-  const syncButton = h('button', { textContent: 'Sync now' });
+  const syncButton = h('button', { className: 'icon-button', textContent: '↻', title: 'Sync now' });
+  syncButton.setAttribute('aria-label', 'Sync now');
   syncButton.onclick = async () => {
     syncButton.disabled = true;
-    showLastSync(await send('syncNow', {}).finally(() => (syncButton.disabled = false)));
+    syncButton.classList.add('spinning');
+    showLastSync(
+      await send('syncNow', {}).finally(() => {
+        syncButton.disabled = false;
+        syncButton.classList.remove('spinning');
+      }),
+    );
     await renderTabs(tabsSection);
   };
   const lockButton = h('button', {
@@ -125,7 +132,7 @@ async function renderUnlocked(status: SignedInStatus): Promise<void> {
       h('h1', { textContent: 'Universal Browser Sync' }),
       h('div', { className: 'row' }, settingsButton(), lockButton),
     ),
-    h('div', { className: 'row' }, syncLine, syncButton),
+    h('div', { className: 'sync-line' }, syncLine, syncButton),
     sendSection,
     h('h2', { textContent: 'Tabs on other devices' }),
     tabsSection,

@@ -135,7 +135,7 @@ export class Controller {
         this.newDevice?.flow.dispose();
         const flow = await NewDeviceFlow.start(serverUrl, { name: deviceName, browser: this.browserName });
         this.newDevice = { flow, serverUrl, deviceName, replaceLocal: replaceLocal === true };
-        return { code: flow.code };
+        return { code: flow.code, expires: flow.expires };
       },
       pairPoll: async () => {
         const pending = this.newDevice;

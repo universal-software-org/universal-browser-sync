@@ -23,6 +23,8 @@ export class NewDeviceFlow {
     /** The device token this device made for itself; the server only ever sees its hash. */
     private readonly token: string,
     keypair: PairingKeypair,
+    /** When the server drops the pairing, in ms since the epoch. */
+    readonly expires: number,
   ) {
     this.keypair = keypair;
   }
@@ -38,7 +40,7 @@ export class NewDeviceFlow {
     const code = new PairingCode(created.channel_id);
     // The code's secret exists only now; the approving device has it too, the server does not.
     await client.pairingDevice(created.channel_id, created.secret, sealPairingMeta(code, device));
-    return new NewDeviceFlow(client, code, created.secret, token, keypair);
+    return new NewDeviceFlow(client, code, created.secret, token, keypair, created.expires);
   }
 
   /** What the user types (or scans) on the existing device. */
