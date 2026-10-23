@@ -18,6 +18,9 @@ jobs:
         with:
           tool: wasm-pack
       - run: cargo clippy --workspace --all-targets --release -- -D warnings
+      # Handlers reach the database only through the store (see docs/architecture.md).
+      - name: Database access stays behind the store
+        run: "! grep -rl sqlx crates/ubs-server/src | grep -vE '^crates/ubs-server/src/(store/|bus/|error\\.rs$)'"
       # Server scenarios download and run an embedded Postgres.
       - run: cargo test --workspace --release
       - run: wasm-pack test --node --release crates/ubs-wasm

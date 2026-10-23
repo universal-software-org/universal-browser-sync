@@ -12,12 +12,12 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, Mac};
 use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::error::ApiError;
+use crate::store::{DeviceStore, Store};
 
 /// The authenticated device behind a request's bearer token.
 #[derive(Debug, Clone, Copy)]
@@ -36,30 +36,13 @@ impl FromRequestParts<AppState> for DeviceAuth {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or(ApiError::Unauthorized)?;
-        authenticate(&state.db, token).await
+        authenticate(&state.store, token).await
     }
 }
 
 /// Resolves a bearer token to its device.
-pub async fn authenticate(db: &PgPool, token: &str) -> Result<DeviceAuth, ApiError> {
-    let (device_id, account_id, stale): (Uuid, Uuid, bool) = sqlx::query_as(
-        "SELECT id, account_id, last_seen < now() - interval '5 minutes' FROM devices WHERE token_hash = $1",
-    )
-    .bind(token_hash(token).as_slice())
-    .fetch_optional(db)
-    .await?
-    .ok_or(ApiError::Unauthorized)?;
-    // Only write last_seen occasionally so reads stay read-only.
-    if stale {
-        sqlx::query("UPDATE devices SET last_seen = now() WHERE id = $1")
-            .bind(device_id)
-            .execute(db)
-            .await?;
-    }
-    Ok(DeviceAuth {
-        account_id,
-        device_id,
-    })
+pub async fn authenticate(store: &Store, token: &str) -> Result<DeviceAuth, ApiError> {
+    store.authenticate(&token_hash(token)).await
 }
 
 /// A fresh 256-bit bearer token and the hash stored in place of it. The token

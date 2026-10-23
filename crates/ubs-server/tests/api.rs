@@ -22,7 +22,7 @@ use ubs_proto::{
     RecordUpload, SignupRequest,
 };
 use ubs_server::config::{Limits, Registration};
-use ubs_server::{AppState, MIGRATOR, Settings};
+use ubs_server::{AppState, MIGRATOR, Settings, Store};
 
 const PASS: &str = "correct horse battery staple";
 
@@ -99,7 +99,7 @@ impl TestServer {
             limits,
             trust_proxy: false,
         };
-        let (router, _) = ubs_server::app(AppState::new(db.clone(), settings));
+        let (router, _) = ubs_server::app(AppState::new(Store::new(db.clone()), settings));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
@@ -115,6 +115,10 @@ impl TestServer {
 
     async fn new(pg: &Postgres) -> TestServer {
         Self::start(pg, Registration::Open, test_limits()).await
+    }
+
+    fn store(&self) -> Store {
+        Store::new(self.db.clone())
     }
 
     fn client(&self) -> Client {
@@ -323,7 +327,7 @@ async fn quota(pg: &Postgres) {
     // Deleting a collection frees its bytes; a per-account override wins.
     a.client.delete_collection("history").await.unwrap();
     assert_eq!(used_bytes(&srv.db, "quota@example.com").await, 0);
-    ubs_server::admin::set_quota(&srv.db, "quota@example.com", Some(10_000))
+    ubs_server::admin::set_quota(&srv.store(), "quota@example.com", Some(10_000))
         .await
         .unwrap();
     a.client
@@ -398,7 +402,7 @@ async fn invites(pg: &Postgres) {
         signup(Some("made-up".into())).await,
         Err(Some("invalid_invite".into()))
     );
-    let codes = ubs_server::admin::create_invites(&srv.db, 2, 7)
+    let codes = ubs_server::admin::create_invites(&srv.store(), 2, 7)
         .await
         .unwrap();
     signup(Some(codes[0].clone())).await.unwrap();
@@ -432,7 +436,7 @@ async fn invites(pg: &Postgres) {
 
 async fn invites_dont_reveal_logins(pg: &Postgres) {
     let srv = TestServer::start(pg, Registration::Invite, test_limits()).await;
-    let codes = ubs_server::admin::create_invites(&srv.db, 1, 7)
+    let codes = ubs_server::admin::create_invites(&srv.store(), 1, 7)
         .await
         .unwrap();
     let signup = |login: &str, invite: &str| {
@@ -669,7 +673,7 @@ async fn purge(pg: &Postgres) {
         .await
         .unwrap();
 
-    let report = ubs_server::maintenance::purge(&srv.db).await.unwrap();
+    let report = ubs_server::maintenance::purge(&srv.store()).await.unwrap();
     assert_eq!(
         report,
         ubs_server::maintenance::PurgeReport {
@@ -685,7 +689,7 @@ async fn purge(pg: &Postgres) {
         "only 'fresh' remains counted"
     );
     assert_eq!(
-        ubs_server::maintenance::purge(&srv.db).await.unwrap(),
+        ubs_server::maintenance::purge(&srv.store()).await.unwrap(),
         Default::default()
     );
 }
@@ -705,7 +709,7 @@ async fn health_metrics_admin(pg: &Postgres) {
     a.push("tabs", &[rec("t", "x")], None).await.unwrap();
 
     let state = AppState::new(
-        srv.db.clone(),
+        srv.store(),
         Settings {
             server_secret: vec![0; 32],
             registration: Registration::Open,
@@ -728,22 +732,24 @@ async fn health_metrics_admin(pg: &Postgres) {
         "no user data in metrics"
     );
 
-    let accounts = ubs_server::admin::list_accounts(&srv.db).await.unwrap();
+    let accounts = ubs_server::admin::list_accounts(&srv.store())
+        .await
+        .unwrap();
     assert_eq!(
         (accounts[0].login.as_str(), accounts[0].devices),
         ("admin@example.com", 1)
     );
-    ubs_server::admin::delete_account(&srv.db, "ADMIN@example.com")
+    ubs_server::admin::delete_account(&srv.store(), "ADMIN@example.com")
         .await
         .unwrap();
     assert!(
-        ubs_server::admin::list_accounts(&srv.db)
+        ubs_server::admin::list_accounts(&srv.store())
             .await
             .unwrap()
             .is_empty()
     );
     assert!(
-        ubs_server::admin::delete_account(&srv.db, "admin@example.com")
+        ubs_server::admin::delete_account(&srv.store(), "admin@example.com")
             .await
             .is_err()
     );

@@ -12,7 +12,7 @@
 
 use postgresql_embedded::{PostgreSQL, Settings as PgSettings};
 use ubs_server::config::{Limits, Registration};
-use ubs_server::{AppState, MIGRATOR, Settings};
+use ubs_server::{AppState, MIGRATOR, Settings, Store};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -55,7 +55,7 @@ async fn main() -> anyhow::Result<()> {
         },
         trust_proxy: false,
     };
-    let (router, _) = ubs_server::app(AppState::new(db, settings));
+    let (router, _) = ubs_server::app(AppState::new(Store::new(db), settings));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     println!("UBS_DEV_SERVER_READY http://{}", listener.local_addr()?);
 

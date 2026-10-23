@@ -72,6 +72,19 @@ can share one database behind a load balancer with no sticky sessions.
 4. Handlers in `routes/`: `accounts`, `devices`, `records`, `commands`,
    `pairing`. Each carries `utoipa` annotations that produce the OpenAPI
    document.
+5. The store (`store/`), the only code that touches the database.
+
+**Storage.** Handlers validate requests, hash secrets and shape responses;
+everything that reads or writes the database goes through the traits in
+`store/mod.rs` (`AccountStore`, `RecordStore`, ...). Each method is one use
+case and runs its whole transaction inside the backend, so a backend can use
+its own locking and bulk statements and a request costs no extra round trips.
+`Store` is an alias for the one backend, `store/pg`, so calls are static. A
+second backend would implement the same traits and turn `Store` into an enum
+forwarding to them, with no change outside `store/`. Rules every backend must
+apply the same way (monotonic timestamps, quota accounting) live in
+`store/rules.rs`. CI fails if `sqlx` appears outside `store/`, `bus/` and
+`error.rs`.
 
 **Data model** (`migrations/`):
 
@@ -96,9 +109,11 @@ per-account quota, tracked in a running `used_bytes`. An hourly job on every
 replica deletes expired records, commands, pairings and invites, and old
 tombstones.
 
-**Push.** A write calls `pg_notify` inside its transaction, so Postgres
-delivers the event only if the write commits, and to every replica. Each
-replica runs a hub that fans events out to its WebSocket connections, filtered
+**Push.** Store writes return the events they produced, and the bus
+(`bus/`) carries them to every replica. With the Postgres bus, the store
+calls `pg_notify` inside the writing transaction, so Postgres delivers the
+event only if the write commits; publishing after the commit has nothing left
+to do. Each replica runs a hub that fans events out to its WebSocket connections, filtered
 by account and device. Messages carry no data, only "collection X changed" or
 "you have a command"; clients respond by syncing over HTTP. If a replica's
 listener reconnects, it tells all its clients to resync.

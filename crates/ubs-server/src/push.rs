@@ -1,10 +1,9 @@
 //! Real-time push over WebSocket.
 //!
-//! Writers call [`notify`] inside their transaction, which issues a Postgres
-//! `NOTIFY`. Postgres delivers it only if the transaction commits, and to every
-//! server replica, so a client connected to replica B hears about a write that
-//! went through replica A. Each replica's [`Hub`] fans events out to its own
-//! WebSocket connections, filtered by account and device.
+//! Store writes produce [`Event`]s, and the [`crate::bus::Bus`] carries them to
+//! every server replica, so a client connected to replica B hears about a
+//! write that went through replica A. Each replica's [`Hub`] fans events out
+//! to its own WebSocket connections, filtered by account and device.
 //!
 //! Push messages carry no data: clients react by syncing over HTTP. If events
 //! might have been lost (listener reconnect, slow consumer), clients are told
@@ -18,17 +17,14 @@ use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
-use sqlx::postgres::PgListener;
 use tokio::sync::broadcast;
 use ubs_proto::{ClientMessage, PushMessage};
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::{self, DeviceAuth};
-use crate::error::ApiResult;
+use crate::store::DeviceStore;
 
-const CHANNEL: &str = "ubs_events";
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(30);
 /// How often an open connection re-checks that its device still exists, in
@@ -64,17 +60,6 @@ impl Event {
     }
 }
 
-/// Queues `event` for delivery when `conn`'s transaction commits.
-pub async fn notify(conn: &mut sqlx::PgConnection, event: &Event) -> ApiResult<()> {
-    let payload = serde_json::to_string(event).map_err(anyhow::Error::from)?;
-    sqlx::query("SELECT pg_notify($1, $2)")
-        .bind(CHANNEL)
-        .bind(payload)
-        .execute(conn)
-        .await?;
-    Ok(())
-}
-
 /// Per-replica fan-out of events to WebSocket connections.
 #[derive(Default)]
 pub struct Hub {
@@ -82,13 +67,6 @@ pub struct Hub {
 }
 
 impl Hub {
-    /// Creates a hub fed by a background task that listens for notifications.
-    pub fn start(db: PgPool) -> Arc<Hub> {
-        let hub = Arc::new(Hub::default());
-        tokio::spawn(listen(db, Arc::downgrade(&hub)));
-        hub
-    }
-
     /// Open connections for `account` on this replica.
     pub fn connections(&self, account: Uuid) -> usize {
         self.accounts
@@ -128,7 +106,7 @@ impl Hub {
         }
     }
 
-    fn dispatch(&self, event: Event) {
+    pub(crate) fn dispatch(&self, event: Event) {
         let accounts = self.accounts.lock().expect("hub lock");
         if let Some(tx) = accounts.get(&event.account) {
             let _ = tx.send(Arc::new(event));
@@ -136,7 +114,7 @@ impl Hub {
     }
 
     /// Tells every connected device to sync everything.
-    fn resync_all(&self) {
+    pub(crate) fn resync_all(&self) {
         let accounts = self.accounts.lock().expect("hub lock");
         for (&account, tx) in accounts.iter() {
             let _ = tx.send(Arc::new(Event::to_account(
@@ -164,48 +142,6 @@ impl Drop for Subscription {
             .is_some_and(|tx| tx.receiver_count() <= 1)
         {
             accounts.remove(&self.account);
-        }
-    }
-}
-
-async fn listen(db: PgPool, hub: std::sync::Weak<Hub>) {
-    let mut first = true;
-    loop {
-        let mut listener = match PgListener::connect_with(&db).await {
-            Ok(l) => l,
-            Err(e) => {
-                tracing::warn!(error = %e, "push listener cannot connect; retrying");
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                continue;
-            }
-        };
-        if let Err(e) = listener.listen(CHANNEL).await {
-            tracing::warn!(error = %e, "LISTEN failed; retrying");
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            continue;
-        }
-        if !first {
-            // Notifications sent while we were disconnected are gone.
-            let Some(hub) = hub.upgrade() else { return };
-            hub.resync_all();
-        }
-        first = false;
-        loop {
-            // try_recv returns Ok(None) when the connection dropped; reconnect then.
-            match listener.try_recv().await {
-                Ok(Some(n)) => {
-                    let Some(hub) = hub.upgrade() else { return };
-                    match serde_json::from_str::<Event>(n.payload()) {
-                        Ok(event) => hub.dispatch(event),
-                        Err(e) => tracing::warn!(error = %e, "malformed push event"),
-                    }
-                }
-                Ok(None) => break,
-                Err(e) => {
-                    tracing::warn!(error = %e, "push listener failed; reconnecting");
-                    break;
-                }
-            }
         }
     }
 }
@@ -242,15 +178,12 @@ async fn authenticate(state: &AppState, socket: &mut WebSocket) -> Option<Device
     let Ok(ClientMessage::Auth { token }) = serde_json::from_str(&text) else {
         return None;
     };
-    auth::authenticate(&state.db, &token).await.ok()
+    auth::authenticate(&state.store, &token).await.ok()
 }
 
-async fn device_exists(db: &PgPool, device: Uuid) -> bool {
-    sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM devices WHERE id = $1)")
-        .bind(device)
-        .fetch_one(db)
-        .await
-        .unwrap_or(true) // a DB hiccup is not a revocation
+async fn device_exists(state: &AppState, device: Uuid) -> bool {
+    // A DB hiccup is not a revocation.
+    state.store.device_exists(device).await.unwrap_or(true)
 }
 
 /// Keeps the open-connections metric right however the session ends.
@@ -323,7 +256,7 @@ async fn session(state: AppState, mut socket: WebSocket) {
             }
             _ = ping.tick() => {
                 pings += 1;
-                if pings.is_multiple_of(RECHECK_EVERY_PINGS) && !device_exists(&state.db, auth.device_id).await {
+                if pings.is_multiple_of(RECHECK_EVERY_PINGS) && !device_exists(&state, auth.device_id).await {
                     let _ = socket.send(json(&PushMessage::DeviceRevoked)).await;
                     return close(socket, CLOSE_REVOKED, "device revoked").await;
                 }

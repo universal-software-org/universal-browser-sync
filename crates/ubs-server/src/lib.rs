@@ -5,6 +5,7 @@
 
 pub mod admin;
 pub mod auth;
+pub mod bus;
 pub mod cbor;
 pub mod config;
 pub mod error;
@@ -13,6 +14,7 @@ pub mod maintenance;
 pub mod metrics;
 pub mod push;
 pub mod routes;
+pub mod store;
 pub mod version;
 
 use std::sync::Arc;
@@ -21,12 +23,14 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Router, middleware};
-use sqlx::PgPool;
 use tower_http::trace::TraceLayer;
 use utoipa::OpenApi;
 use utoipa::openapi::security::{Http, HttpAuthScheme, SecurityScheme};
 
+use crate::store::OpsStore;
+
 pub use config::Settings;
+pub use store::{MIGRATOR, Store};
 
 /// Storage charged per record on top of its payload, for the row and its ID.
 /// Without it, empty tombstones would be free and could fill the database.
@@ -35,7 +39,8 @@ pub const RECORD_OVERHEAD_BYTES: i64 = 128;
 
 #[derive(Clone)]
 pub struct AppState {
-    pub db: PgPool,
+    pub store: Store,
+    pub bus: bus::Bus,
     pub settings: Arc<Settings>,
     pub hub: Arc<push::Hub>,
     pub limits: Arc<limits::RateLimits>,
@@ -44,15 +49,17 @@ pub struct AppState {
 
 impl AppState {
     /// Also starts this replica's push listener.
-    pub fn new(db: PgPool, settings: Settings) -> Self {
-        let hub = push::Hub::start(db.clone());
+    pub fn new(store: Store, settings: Settings) -> Self {
+        let hub = Arc::new(push::Hub::default());
+        let bus = bus::Bus::start(&store, &hub);
         let limits = limits::RateLimits::new(
             settings.limits.auth_requests_per_minute,
             settings.limits.requests_per_minute,
             settings.limits.login_failures_per_minute,
         );
         AppState {
-            db,
+            store,
+            bus,
             settings: Arc::new(settings),
             hub,
             limits,
@@ -61,7 +68,13 @@ impl AppState {
     }
 }
 
-pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
+impl AppState {
+    /// Hands a committed write's events to the bus and returns its result.
+    pub async fn publish<T>(&self, committed: store::Committed<T>) -> T {
+        self.bus.publish(committed.events).await;
+        committed.value
+    }
+}
 
 #[derive(OpenApi)]
 #[openapi(
@@ -117,9 +130,10 @@ pub fn metrics_app(state: AppState) -> Router {
 
 /// Liveness and database reachability, for load balancers and orchestrators.
 async fn healthz(State(state): State<AppState>) -> (StatusCode, &'static str) {
-    match sqlx::query("SELECT 1").execute(&state.db).await {
-        Ok(_) => (StatusCode::OK, "ok"),
-        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "database unavailable"),
+    if state.store.ping().await {
+        (StatusCode::OK, "ok")
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, "database unavailable")
     }
 }
 

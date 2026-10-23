@@ -1,0 +1,331 @@
+//! The storage seam. Handlers reach the database only through these traits.
+//!
+//! Each method is one use case and runs its whole transaction inside the
+//! backend, so a backend can use its native locking and bulk statements and a
+//! request costs the same round trips as hand-written SQL would.
+//!
+//! `Store` is a type alias for the one backend, so calls are static and
+//! inlinable. A second backend would turn it into an enum forwarding each
+//! method; nothing outside this module would change.
+//!
+//! Write methods return [`Committed`]: their result plus the push events the
+//! write produced, for [`crate::bus::Bus`] to deliver once the transaction
+//! has committed.
+
+mod pg;
+pub mod rules;
+
+use ubs_proto::{
+    AccountKeys, CollectionInfo, Command, Device, KdfParams, NewPassphrase, PairingJoined,
+    PairingView, Record, RecordUpload,
+};
+use uuid::Uuid;
+
+pub use pg::{MIGRATOR, PgStore};
+
+use crate::auth::DeviceAuth;
+use crate::config::Limits;
+use crate::error::ApiResult;
+use crate::push::Event;
+
+pub type Store = PgStore;
+
+/// The result of a committed write and the events it produced.
+#[must_use = "events must be published"]
+pub struct Committed<T> {
+    pub value: T,
+    pub events: Vec<Event>,
+}
+
+/// An account to create at sign-up.
+pub struct NewAccount<'a> {
+    pub id: Uuid,
+    pub login: &'a str,
+    pub auth_hash: String,
+    pub recovery_auth_hash: String,
+    pub salt: &'a [u8],
+    pub kdf: &'a KdfParams,
+    pub wrapped_ak: &'a [u8],
+    pub wrapped_ak_recovery: &'a [u8],
+}
+
+pub struct LoginRow {
+    pub account_id: Uuid,
+    pub auth_hash: String,
+    pub wrapped_ak: Vec<u8>,
+}
+
+pub struct RecoveryRow {
+    pub account_id: Uuid,
+    /// `None` for accounts created before recovery login existed.
+    pub recovery_auth_hash: Option<String>,
+    pub wrapped_ak_recovery: Vec<u8>,
+}
+
+/// One upload to a collection.
+pub struct Upload<'a> {
+    pub account_id: Uuid,
+    pub device_id: Uuid,
+    pub collection: &'a str,
+    pub if_unmodified_since: Option<i64>,
+    pub default_quota_bytes: i64,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PurgeReport {
+    pub records: u64,
+    pub commands: u64,
+    pub pairing_channels: u64,
+}
+
+#[derive(Debug)]
+pub struct AccountSummary {
+    pub login: String,
+    pub devices: i64,
+    pub used_bytes: i64,
+    pub quota_bytes: Option<i64>,
+    pub created: String,
+}
+
+pub struct Totals {
+    pub accounts: i64,
+    pub devices: i64,
+    pub stored_bytes: i64,
+}
+
+pub trait AccountStore {
+    /// Salt and KDF parameters of the account with this login.
+    fn prelogin(
+        &self,
+        login: &str,
+    ) -> impl Future<Output = ApiResult<Option<(Vec<u8>, KdfParams)>>> + Send;
+    /// Whether an invite exists, is unused and has not expired. Takes no lock.
+    fn invite_is_open(&self, code_hash: &[u8]) -> impl Future<Output = ApiResult<bool>> + Send;
+    /// Creates the account, claiming `invite` if given, and registers its
+    /// first device. Returns the device ID.
+    fn signup(
+        &self,
+        account: NewAccount<'_>,
+        invite: Option<&[u8]>,
+        token_hash: &[u8],
+        max_devices: i64,
+    ) -> impl Future<Output = ApiResult<Uuid>> + Send;
+    fn login_lookup(&self, login: &str)
+    -> impl Future<Output = ApiResult<Option<LoginRow>>> + Send;
+    /// Registers a device for a login whose `verified_hash` was checked
+    /// without a lock; fails if the passphrase changed since.
+    fn login_add_device(
+        &self,
+        account_id: Uuid,
+        verified_hash: &str,
+        token_hash: &[u8],
+        max_devices: i64,
+    ) -> impl Future<Output = ApiResult<Uuid>> + Send;
+    fn delete_account(
+        &self,
+        account_id: Uuid,
+    ) -> impl Future<Output = ApiResult<Committed<()>>> + Send;
+    fn account_keys(&self, account_id: Uuid)
+    -> impl Future<Output = ApiResult<AccountKeys>> + Send;
+    /// Used bytes and the account's own quota, if it has one.
+    fn usage(&self, account_id: Uuid)
+    -> impl Future<Output = ApiResult<(i64, Option<i64>)>> + Send;
+    fn auth_hash(&self, account_id: Uuid) -> impl Future<Output = ApiResult<String>> + Send;
+    /// Sets a new passphrase; with `revoke_others`, revokes every device but `current`.
+    fn change_passphrase(
+        &self,
+        account_id: Uuid,
+        auth_hash: &str,
+        new: &NewPassphrase,
+        current: Uuid,
+        revoke_others: bool,
+    ) -> impl Future<Output = ApiResult<Committed<()>>> + Send;
+    fn recovery_lookup(
+        &self,
+        login: &str,
+    ) -> impl Future<Output = ApiResult<Option<RecoveryRow>>> + Send;
+    /// Sets a new passphrase, revokes every device and registers a new one.
+    fn recover(
+        &self,
+        account_id: Uuid,
+        auth_hash: &str,
+        new: &NewPassphrase,
+        token_hash: &[u8],
+        max_devices: i64,
+    ) -> impl Future<Output = ApiResult<Committed<Uuid>>> + Send;
+}
+
+pub trait DeviceStore {
+    /// Resolves a token hash to its device, refreshing `last_seen` when stale.
+    fn authenticate(&self, token_hash: &[u8])
+    -> impl Future<Output = ApiResult<DeviceAuth>> + Send;
+    fn list_devices(
+        &self,
+        account_id: Uuid,
+        current: Uuid,
+    ) -> impl Future<Output = ApiResult<Vec<Device>>> + Send;
+    /// False if the account has no such device.
+    fn set_device_meta(
+        &self,
+        account_id: Uuid,
+        device_id: Uuid,
+        meta: &[u8],
+    ) -> impl Future<Output = ApiResult<bool>> + Send;
+    /// Revokes the device and the commands it sent; `NotFound` if it isn't the account's.
+    fn revoke_device(
+        &self,
+        account_id: Uuid,
+        device_id: Uuid,
+    ) -> impl Future<Output = ApiResult<Committed<()>>> + Send;
+    fn device_exists(&self, device_id: Uuid) -> impl Future<Output = ApiResult<bool>> + Send;
+    fn token_in_use(&self, token_hash: &[u8]) -> impl Future<Output = ApiResult<bool>> + Send;
+}
+
+pub trait RecordStore {
+    fn list_collections(
+        &self,
+        account_id: Uuid,
+    ) -> impl Future<Output = ApiResult<Vec<CollectionInfo>>> + Send;
+    /// The collection's last-modified time and up to `fetch` records after the
+    /// cursor, oldest first, read from one snapshot.
+    fn read_records(
+        &self,
+        account_id: Uuid,
+        collection: &str,
+        since: i64,
+        after_id: Option<&str>,
+        fetch: i64,
+    ) -> impl Future<Output = ApiResult<(i64, Vec<Record>)>> + Send;
+    /// Upserts the batch under one new timestamp, which it returns.
+    fn upload_records(
+        &self,
+        upload: Upload<'_>,
+        batch: Vec<RecordUpload>,
+    ) -> impl Future<Output = ApiResult<Committed<i64>>> + Send;
+    fn delete_collection(
+        &self,
+        account_id: Uuid,
+        device_id: Uuid,
+        collection: &str,
+    ) -> impl Future<Output = ApiResult<Committed<()>>> + Send;
+}
+
+pub trait CommandStore {
+    /// Queues a command for `target`; `NotFound` if it isn't the account's device.
+    fn send_command(
+        &self,
+        account_id: Uuid,
+        sender: Uuid,
+        target: Uuid,
+        payload: &[u8],
+        limits: &Limits,
+    ) -> impl Future<Output = ApiResult<Committed<Uuid>>> + Send;
+    fn list_commands(
+        &self,
+        device_id: Uuid,
+        limit: i64,
+    ) -> impl Future<Output = ApiResult<Vec<Command>>> + Send;
+    /// False if the device has no such command.
+    fn ack_command(
+        &self,
+        device_id: Uuid,
+        id: Uuid,
+    ) -> impl Future<Output = ApiResult<bool>> + Send;
+}
+
+pub trait PairingStore {
+    /// Opens a channel; returns its expiry in unix milliseconds.
+    fn create_pairing(
+        &self,
+        id: &str,
+        secret_hash: &[u8],
+        public_key: &[u8],
+        token_hash: &[u8],
+        ttl_secs: i64,
+    ) -> impl Future<Output = ApiResult<i64>> + Send;
+    /// False if the channel is unknown, expired or the secret is wrong.
+    fn set_pairing_meta(
+        &self,
+        id: &str,
+        secret_hash: &[u8],
+        meta: &[u8],
+    ) -> impl Future<Output = ApiResult<bool>> + Send;
+    /// The channel's state; once complete, hands it out and deletes the channel.
+    fn poll_pairing(
+        &self,
+        id: &str,
+        secret_hash: &[u8],
+    ) -> impl Future<Output = ApiResult<Option<PairingView>>> + Send;
+    fn join_pairing(
+        &self,
+        id: &str,
+        account_id: Uuid,
+        device_id: Uuid,
+        public_key: &[u8],
+    ) -> impl Future<Output = ApiResult<PairingJoined>> + Send;
+    /// Stores the sealed key and registers the new device.
+    fn complete_pairing(
+        &self,
+        id: &str,
+        account_id: Uuid,
+        approver: Uuid,
+        sealed: &[u8],
+        max_devices: i64,
+    ) -> impl Future<Output = ApiResult<()>> + Send;
+}
+
+pub trait OpsStore {
+    /// Whether the database answers.
+    fn ping(&self) -> impl Future<Output = bool> + Send;
+    fn totals(&self) -> impl Future<Output = ApiResult<Totals>> + Send;
+    /// Deletes expired records, commands, pairing channels and invites, and old tombstones.
+    fn purge(&self) -> impl Future<Output = ApiResult<PurgeReport>> + Send;
+    fn insert_invite(
+        &self,
+        code_hash: &[u8],
+        days: u32,
+    ) -> impl Future<Output = ApiResult<()>> + Send;
+    /// False if no account has this login.
+    fn set_quota(
+        &self,
+        login: &str,
+        bytes: Option<i64>,
+    ) -> impl Future<Output = ApiResult<bool>> + Send;
+    fn list_accounts(&self) -> impl Future<Output = ApiResult<Vec<AccountSummary>>> + Send;
+    /// False if no account has this login.
+    fn delete_account_by_login(&self, login: &str) -> impl Future<Output = ApiResult<bool>> + Send;
+}
+
+/// Everything a storage backend provides.
+pub trait Backend:
+    AccountStore
+    + DeviceStore
+    + RecordStore
+    + CommandStore
+    + PairingStore
+    + OpsStore
+    + Clone
+    + Send
+    + Sync
+    + 'static
+{
+}
+
+impl<T> Backend for T where
+    T: AccountStore
+        + DeviceStore
+        + RecordStore
+        + CommandStore
+        + PairingStore
+        + OpsStore
+        + Clone
+        + Send
+        + Sync
+        + 'static
+{
+}
+
+const _: fn() = {
+    fn assert_backend<B: Backend>() {}
+    assert_backend::<Store>
+};

@@ -1,13 +1,10 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use anyhow::Context;
 use clap::{Parser, Subcommand};
-use sqlx::PgPool;
-use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
 use ubs_server::config::{Limits, Registration};
-use ubs_server::{AppState, MIGRATOR, Settings, admin, maintenance};
+use ubs_server::{AppState, Settings, Store, admin, maintenance};
 
 #[derive(Parser)]
 #[command(version, about = "Universal Browser Sync server")]
@@ -100,18 +97,11 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
-async fn connect(url: &str, max_connections: u32) -> anyhow::Result<PgPool> {
-    let db = PgPoolOptions::new()
-        .max_connections(max_connections)
-        .acquire_timeout(Duration::from_secs(10))
-        .connect(url)
-        .await
-        .context("connecting to Postgres")?;
-    MIGRATOR.run(&db).await.context("running migrations")?;
-    Ok(db)
+async fn connect(url: &str, max_connections: u32) -> anyhow::Result<Store> {
+    Store::connect(url, max_connections).await
 }
 
-async fn run_admin(db: &PgPool, command: AdminCommand) -> anyhow::Result<()> {
+async fn run_admin(db: &Store, command: AdminCommand) -> anyhow::Result<()> {
     match command {
         AdminCommand::CreateInvite { count, days } => {
             for code in admin::create_invites(db, count, days).await? {

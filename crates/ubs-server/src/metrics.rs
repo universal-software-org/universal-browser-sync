@@ -10,6 +10,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 
 use crate::AppState;
+use crate::store::{OpsStore, Totals};
 
 #[derive(Default)]
 pub struct Metrics {
@@ -93,13 +94,13 @@ pub async fn render(State(state): State<AppState>) -> String {
         "# HELP ubs_push_connections Open push connections on this replica.\n# TYPE ubs_push_connections gauge\nubs_push_connections {}",
         m.push_connections.load(Ordering::Relaxed)
     );
-    let totals: Result<(i64, i64, i64), _> = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM accounts), (SELECT count(*) FROM devices),
-                (SELECT coalesce(sum(used_bytes), 0)::bigint FROM accounts)",
-    )
-    .fetch_one(&state.db)
-    .await;
-    if let Ok((accounts, devices, bytes)) = totals {
+    let totals = state.store.totals().await;
+    if let Ok(Totals {
+        accounts,
+        devices,
+        stored_bytes: bytes,
+    }) = totals
+    {
         for (name, help, v) in [
             ("ubs_accounts", "Accounts.", accounts),
             ("ubs_devices", "Registered devices.", devices),
