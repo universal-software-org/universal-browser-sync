@@ -13,8 +13,10 @@ import {
   historyImportedItem,
   remoteTabsItem,
   seenCommandsItem,
+  sendQueueItem,
 } from '@/lib/storage';
-import { CommandProcessor, type OpenTabCommand, sendTab } from '@/sync/commands';
+import { CommandProcessor, type OpenTabCommand } from '@/sync/commands';
+import { SendQueue, sendOrQueue } from '@/sync/send-queue';
 
 import { AccountManager, type BrowserName, NotUnlockedError } from './account';
 import { ApprovalFlow, NewDeviceFlow } from './pairing';
@@ -33,6 +35,7 @@ const BADGE_TITLE = 'Universal Browser Sync';
 export class Controller {
   readonly account: AccountManager;
   private readonly syncer: Syncer;
+  private readonly sendQueue = new SendQueue(sendQueueItem);
   private push: PushChannel | undefined;
   private changeTimer: ReturnType<typeof setTimeout> | undefined;
   private newDevice: { flow: NewDeviceFlow; serverUrl: string; deviceName: string; replaceLocal: boolean } | undefined;
@@ -237,8 +240,8 @@ export class Controller {
       },
       sendTab: async ({ deviceId, url, title }) => {
         const { account, key, client } = await this.account.requireUnlocked();
-        await sendTab(client, key, account, deviceId, { url, title });
-        return {};
+        const outcome = await sendOrQueue(client, this.sendQueue, key, account, deviceId, { url, title });
+        return outcome === 'queued' ? { queued: true } : {};
       },
     };
   }
@@ -254,8 +257,20 @@ export class Controller {
     await this.updateBadge();
     if (!(await accountItem.getValue())) return this.afterSignOut();
     await this.refreshDevices();
+    await this.flushSendQueue();
     // Without a working push channel, the periodic sync is also how send-tab commands arrive.
     await this.processCommands();
+  }
+
+  /** Delivers tabs that were sent while offline. */
+  private async flushSendQueue(): Promise<void> {
+    try {
+      if ((await this.sendQueue.size()) === 0) return;
+      const { client } = await this.account.requireUnlocked();
+      await this.sendQueue.flush(client);
+    } catch (err) {
+      if (!(err instanceof NotUnlockedError)) console.error('[ubs] sending queued tabs failed', err);
+    }
   }
 
   private async afterSignOut(): Promise<void> {

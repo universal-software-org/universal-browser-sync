@@ -44,14 +44,14 @@ export function encryptCommand(key: AccountKey, targetDevice: string, command: O
   }
 }
 
-export async function sendTab(
-  api: CommandApi,
+/** Validates a tab and seals it as an open-tab command for `targetDevice`. */
+export function buildTabCommand(
   key: AccountKey,
   sender: { deviceId: string; deviceName: string },
   targetDevice: string,
   tab: { url: string; title: string },
   now = Date.now(),
-): Promise<void> {
+): Uint8Array {
   if (!isSyncableUrl(tab.url)) throw new Error('Only web pages (http/https) can be sent');
   const command: OpenTabCommand = {
     kind: 'openTab',
@@ -62,7 +62,18 @@ export async function sendTab(
     senderName: sender.deviceName,
     sent: now,
   };
-  await api.sendCommand(targetDevice, encryptCommand(key, targetDevice, command));
+  return encryptCommand(key, targetDevice, command);
+}
+
+export async function sendTab(
+  api: CommandApi,
+  key: AccountKey,
+  sender: { deviceId: string; deviceName: string },
+  targetDevice: string,
+  tab: { url: string; title: string },
+  now = Date.now(),
+): Promise<void> {
+  await api.sendCommand(targetDevice, buildTabCommand(key, sender, targetDevice, tab, now));
 }
 
 /** Validates a decrypted command, keeping only the fields we use. */

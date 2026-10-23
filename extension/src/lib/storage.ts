@@ -62,6 +62,17 @@ export const devicesItem = storage.defineItem<DeviceInfo[]>('local:devices', { f
 /** IDs of commands already handled, to ignore replays. */
 export const seenCommandsItem = storage.defineItem<string[]>('local:seenCommands', { fallback: [] });
 
+/** A sealed send-tab command waiting for the network. See `sync/send-queue.ts`. */
+export interface QueuedCommand {
+  id: string;
+  targetDevice: string;
+  /** base64 of the encrypted command; the same bytes are retried, so a duplicate carries the same command ID. */
+  payload: string;
+  queuedAt: number;
+}
+
+export const sendQueueItem = storage.defineItem<QueuedCommand[]>('local:sendQueue', { fallback: [] });
+
 export interface CollectionSettings {
   tabs: boolean;
   history: boolean;
@@ -87,6 +98,7 @@ export async function clearAccountData(): Promise<void> {
     lastTabsUploadItem,
     devicesItem,
     seenCommandsItem,
+    sendQueueItem,
     historyImportedItem,
     persistedKeyItem,
     staySignedInItem,

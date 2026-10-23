@@ -53,7 +53,8 @@ interface Protocol {
   renameDevice: { req: { deviceId: string; name: string }; res: object };
   /** Signs another device out of the account. */
   removeDevice: { req: { deviceId: string }; res: object };
-  sendTab: { req: { deviceId: string; url: string; title: string }; res: object };
+  /** `queued`: the server could not be reached; the tab goes out when it can. */
+  sendTab: { req: { deviceId: string; url: string; title: string }; res: { queued?: true } };
   getSettings: { req: object; res: CollectionSettings };
   recover: { req: Credentials & { recoveryKey: string }; res: object };
   getUsage: { req: object; res: { usedBytes: number; quotaBytes: number } };

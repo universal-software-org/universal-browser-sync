@@ -163,8 +163,9 @@ async function renderSendTab(section: HTMLElement): Promise<void> {
       button.disabled = true;
       error.textContent = '';
       try {
-        await send('sendTab', { deviceId: d.id, url, title });
-        button.textContent = `Sent to ${d.name}`;
+        const { queued } = await send('sendTab', { deviceId: d.id, url, title });
+        button.textContent = queued ? `Queued for ${d.name}` : `Sent to ${d.name}`;
+        if (queued) error.textContent = 'Offline. It will be sent when the connection returns.';
       } catch (err) {
         error.textContent = err instanceof Error ? err.message : String(err);
         button.disabled = false;

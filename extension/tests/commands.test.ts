@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import { CommandProcessor, type OpenTabCommand, encryptCommand, parseOpenTab, sendTab } from '@/sync/commands';
 
+import { ApiError } from '@/api/client';
+import type { QueuedCommand } from '@/lib/storage';
+import { QUEUE_MAX_AGE_MS, QUEUE_MAX_ITEMS, SendQueue, sendOrQueue } from '@/sync/send-queue';
+
 import { type TestDevice, addDevice, memoryItem, signupDevice } from './helpers';
 
 function receiver(device: TestDevice) {
@@ -117,5 +121,63 @@ describe('parseOpenTab', () => {
     ['not an object', 'openTab'],
   ])('rejects %s', (_, data) => {
     expect(parseOpenTab(data, now)).toBeNull();
+  });
+});
+
+describe('send tab queue', () => {
+  const online = { sendCommand: async () => 'x' };
+  const offline = {
+    sendCommand: async () => {
+      throw new TypeError('Failed to fetch');
+    },
+  };
+
+  it('queues while offline and delivers once, in order, when back', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    const queue = new SendQueue(memoryItem<QueuedCommand[]>([]));
+    const tab = (n: number) => ({ url: `https://example.com/${n}`, title: `T${n}` });
+
+    expect(await sendOrQueue(offline, queue, a.key, sender(a), b.deviceId, tab(1))).toBe('queued');
+    expect(await sendOrQueue(offline, queue, a.key, sender(a), b.deviceId, tab(2))).toBe('queued');
+    expect(await queue.flush(offline)).toMatchObject({ sent: 0, remaining: 2 });
+
+    expect(await queue.flush(a.client)).toEqual({ sent: 2, dropped: 0, remaining: 0 });
+    const { opened, processor } = receiver(b);
+    await processor.process();
+    expect(opened.map((o) => o.url)).toEqual(['https://example.com/1', 'https://example.com/2']);
+  });
+
+  it('sends straight away when online, and does not queue server refusals', async () => {
+    const a = await signupDevice();
+    const queue = new SendQueue(memoryItem<QueuedCommand[]>([]));
+    const tab = { url: 'https://example.com/', title: 'T' };
+    expect(await sendOrQueue(online, queue, a.key, sender(a), 'dev', tab)).toBe('sent');
+    const refused = { sendCommand: async () => Promise.reject(new ApiError(404, 'not_found', 'gone')) };
+    await expect(sendOrQueue(refused, queue, a.key, sender(a), 'dev', tab)).rejects.toThrow();
+    expect(await queue.size()).toBe(0);
+  });
+
+  it('drops expired and refused items and caps the queue', async () => {
+    const a = await signupDevice();
+    let now = 1_000_000;
+    const queue = new SendQueue(memoryItem<QueuedCommand[]>([]), () => now);
+    const payload = new Uint8Array([1, 2, 3]);
+    await queue.add('d1', payload);
+    now += QUEUE_MAX_AGE_MS + 1;
+    await queue.add('d2', payload);
+    const refused = { sendCommand: async () => Promise.reject(new ApiError(404, 'not_found', 'gone')) };
+    expect(await queue.flush(refused)).toEqual({ sent: 0, dropped: 2, remaining: 0 });
+
+    for (let i = 0; i < QUEUE_MAX_ITEMS; i++) await queue.add('d', payload);
+    await expect(queue.add('d', payload)).rejects.toThrow('Too many');
+    expect(a).toBeDefined();
+  });
+
+  it('keeps items when signed out (401) so they are not lost', async () => {
+    const queue = new SendQueue(memoryItem<QueuedCommand[]>([]));
+    await queue.add('d', new Uint8Array([1]));
+    const unauth = { sendCommand: async () => Promise.reject(new ApiError(401, 'unauthorized', 'no')) };
+    expect(await queue.flush(unauth)).toMatchObject({ sent: 0, remaining: 1 });
   });
 });
