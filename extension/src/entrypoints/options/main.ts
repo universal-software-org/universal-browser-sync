@@ -26,6 +26,11 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 
 async function renderSignedIn(status: SignedInStatus): Promise<void> {
   const unlocked = status.state === 'unlocked';
+  const devices = unlocked ? await renderDevices() : null;
+  // The new device sets its own name once it has synced, so look again shortly after it appears.
+  const redrawDevicesSoon = () => {
+    for (const ms of [0, 3000, 8000]) setTimeout(() => void devices?.redraw().catch(() => undefined), ms);
+  };
   render(
     root,
     h('h1', { textContent: 'Universal Browser Sync' }),
@@ -38,8 +43,8 @@ async function renderSignedIn(status: SignedInStatus): Promise<void> {
       unlocked ? null : h('div', { className: 'muted', textContent: 'Locked — unlock from the toolbar button.' }),
       renderStaySignedIn(status, unlocked),
       await renderCollectionToggles(),
-      unlocked ? renderAddDevice() : null,
-      unlocked ? await renderDevices() : null,
+      unlocked ? renderAddDevice(redrawDevicesSoon) : null,
+      devices?.element ?? null,
       unlocked ? renderChangePassphrase() : null,
       unlocked ? await renderUsage() : null,
       unlocked ? renderDeleteAccount(status.login) : null,
@@ -94,7 +99,7 @@ function renderStaySignedIn(status: SignedInStatus, unlocked: boolean): HTMLElem
 }
 
 /** Other devices on the account, each removable. */
-async function renderDevices(): Promise<HTMLElement> {
+async function renderDevices(): Promise<{ element: HTMLElement; redraw: () => Promise<void> }> {
   const section = h('fieldset', { className: 'stack' }, h('legend', { textContent: 'Devices' }));
   const error = h('div', { className: 'error' });
   const draw = async () => {
@@ -152,7 +157,7 @@ async function renderDevices(): Promise<HTMLElement> {
     error.textContent = message(err);
     section.append(error);
   }
-  return section;
+  return { element: section, redraw: draw };
 }
 
 async function renderCollectionToggles(): Promise<HTMLElement> {
@@ -185,7 +190,7 @@ async function renderCollectionToggles(): Promise<HTMLElement> {
 }
 
 /** Existing device: approve a new one by its pairing code. */
-function renderAddDevice(): HTMLElement {
+function renderAddDevice(onAdded: () => void): HTMLElement {
   const section = h('fieldset', { className: 'stack' });
   const showForm = () => {
     const code = h('input', {
@@ -225,6 +230,7 @@ function renderAddDevice(): HTMLElement {
       void busy(buttons, error, async () => {
         await send('pairApprove', {});
         render(section, h('legend', { textContent: 'Add a device' }), h('p', { textContent: `Added ${deviceName}.` }));
+        onAdded();
       });
     cancel.onclick = () => void send('pairCancel', {}).then(showForm);
     render(
@@ -584,25 +590,31 @@ function renderSignIn(): void {
   render(root, h('h1', { textContent: 'Set up sync' }), form, otherWays('password'));
 }
 
-function renderRecoveryKey(recoveryKey: string): void {
+/** A Copy button that reacts: "Copied ✓" for a moment, or says so when the browser refuses. */
+function copyButton(text: string): HTMLButtonElement {
   const copy = h('button', { type: 'button', textContent: 'Copy' });
   copy.setAttribute('aria-live', 'polite');
   let reset: ReturnType<typeof setTimeout> | undefined;
-  copy.onclick = () => {
-    void navigator.clipboard.writeText(recoveryKey).then(
-      () => flash('Copied ✓', 'copied'),
-      () => flash('Copy failed: select the key and copy it', 'copy-failed'),
-    );
-  };
-  const flash = (text: string, className: string) => {
+  const flash = (label: string, className: string) => {
     clearTimeout(reset);
-    copy.textContent = text;
+    copy.textContent = label;
     copy.className = className;
     reset = setTimeout(() => {
       copy.textContent = 'Copy';
       copy.className = '';
     }, 2000);
   };
+  copy.onclick = () => {
+    void navigator.clipboard.writeText(text).then(
+      () => flash('Copied ✓', 'copied'),
+      () => flash('Copy failed: select the text and copy it', 'copy-failed'),
+    );
+  };
+  return copy;
+}
+
+function renderRecoveryKey(recoveryKey: string): void {
+  const copy = copyButton(recoveryKey);
   render(
     root,
     h('h1', { textContent: 'Save your recovery key' }),
@@ -674,6 +686,7 @@ function renderPairNew(): void {
       h('h1', { textContent: 'Pair with a device' }),
       h('p', { textContent: 'On a signed-in device, open these settings, choose "Add a device" and enter:' }),
       h('div', { className: 'pairing-code', textContent: code }),
+      h('div', { className: 'row' }, copyButton(code)),
       qrFor(code),
       status,
       sasBox,
