@@ -33,6 +33,9 @@ fn full_flow_in_wasm() {
     let coll = ak.collection("tabs");
     let ct = coll.encrypt("dev1", 1, b"hello");
     assert_eq!(coll.decrypt("dev1", 1, &ct).unwrap(), b"hello");
+    // Version 2 envelope, padded to a 256-byte bucket (as native).
+    assert_eq!(ct[0], 2);
+    assert_eq!(ct.len(), 1 + 24 + 256 + 16);
 
     let code = PairingCode::new("chan").unwrap();
     let (a, b) = (PairingKeypair::generate(), PairingKeypair::generate());
@@ -41,4 +44,13 @@ fn full_flow_in_wasm() {
     let b = b.finish(false, &PairingCode::parse(&code.to_string_js()).unwrap(), &a_pub).unwrap();
     assert_eq!(a.sas(), b.sas());
     assert_eq!(a.open(&b.seal(&ak.to_bytes())).unwrap(), ak.to_bytes());
+}
+
+#[wasm_bindgen_test]
+fn envelopes_written_before_padding_still_open() {
+    // Same version-1 vector as `records_written_by_older_clients_still_decrypt` in ubs-crypto.
+    let hex_str = "0183c83504a1a3e90eebd8040d0b08758fbdcc1c7c60ac7e43bb5d6fd2fe105cd690b62145f3d7938e46e53bc54898997e50c4bf7765375b3a7bb5dbcd9f4c10e0fa";
+    let v1: Vec<u8> = (0..hex_str.len()).step_by(2).map(|i| u8::from_str_radix(&hex_str[i..i + 2], 16).unwrap()).collect();
+    let ak = AccountKey::from_bytes(&[0x42; 32]).unwrap();
+    assert_eq!(ak.collection("history").decrypt("rec-1", 1, &v1).unwrap(), b"v1 envelope compatibility");
 }

@@ -49,8 +49,10 @@ impl CollectionKeys {
         id
     }
 
+    /// Writes a padded (version 2) envelope; [`decrypt`](Self::decrypt) also reads
+    /// the unpadded version 1 that older clients wrote.
     pub fn encrypt(&self, record_id: &str, schema_version: u16, plaintext: &[u8]) -> Vec<u8> {
-        aead::seal(&self.enc, &self.aad(record_id, schema_version), plaintext)
+        aead::seal_padded(&self.enc, &self.aad(record_id, schema_version), plaintext)
     }
 
     pub fn decrypt(&self, record_id: &str, schema_version: u16, envelope: &[u8]) -> Result<Vec<u8>> {

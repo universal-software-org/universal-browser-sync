@@ -42,6 +42,21 @@ describe('SyncEngine against the real server', () => {
     expect((await ea.engine.sync(ca)).downloaded).toBe(0);
   });
 
+  it('stores payloads at bucket sizes, so lengths say little about the content', async () => {
+    const a = await signupDevice();
+    const { engine } = engineFor(a, 'a');
+    const c = new MemoryCollection('history');
+    c.pending = [
+      { id: 'short', data: { url: 'https://a.example/' } },
+      { id: 'longer', data: { url: 'https://a.example/' + 'x'.repeat(150) } },
+    ];
+    await engine.sync(c);
+    const page = await a.client.getRecords('history', { since: 0, limit: 10 });
+    const sizes = page.records.map((r) => r.payload.length);
+    // version byte + nonce + tag around a plaintext padded to a multiple of 256
+    expect(sizes).toEqual([1 + 24 + 256 + 16, 1 + 24 + 256 + 16]);
+  });
+
   it('pulls and retries when another device writes between pull and push', async () => {
     const a = await signupDevice();
     const b = await addDevice(a);

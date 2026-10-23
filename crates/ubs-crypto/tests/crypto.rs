@@ -98,6 +98,8 @@ fn tampered_envelopes_are_rejected() {
     let mut bad_version = ct.clone();
     bad_version[0] = 9;
     assert_eq!(keys.decrypt("id", 1, &bad_version).unwrap_err(), Error::UnsupportedVersion(9));
+    bad_version[0] = 1; // a padded envelope relabelled as unpadded
+    assert_eq!(keys.decrypt("id", 1, &bad_version).unwrap_err(), Error::Decrypt);
     assert_eq!(keys.decrypt("id", 1, &ct[..20]).unwrap_err(), Error::MalformedEnvelope);
     assert_eq!(keys.decrypt("id", 1, &[]).unwrap_err(), Error::MalformedEnvelope);
 }
@@ -189,4 +191,26 @@ fn known_answer_vectors() {
     let id = ak.collection_keys("history").record_id("https://example.com/");
     assert_eq!(hex::encode(*keys.auth_key), vectors::AUTH_KEY_HEX);
     assert_eq!(id, vectors::HISTORY_RECORD_ID);
+}
+
+#[test]
+fn records_written_by_older_clients_still_decrypt() {
+    // A version-1 (unpadded) envelope produced before padding existed.
+    let ak = AccountKey::from_bytes([0x42; 32]);
+    let keys = ak.collection_keys("history");
+    let v1 = hex::decode(
+        "0183c83504a1a3e90eebd8040d0b08758fbdcc1c7c60ac7e43bb5d6fd2fe105cd690b62145f3d7938e46e53bc54898997e50c4bf7765375b3a7bb5dbcd9f4c10e0fa",
+    )
+    .unwrap();
+    assert_eq!(keys.decrypt("rec-1", 1, &v1).unwrap(), b"v1 envelope compatibility");
+}
+
+#[test]
+fn new_records_are_padded_to_a_bucket() {
+    let keys = AccountKey::generate().collection_keys("history");
+    let short = keys.encrypt("a", 1, b"https://a.example/");
+    let longer = keys.encrypt("a", 1, &[b'x'; 200]);
+    assert_eq!(short[0], 2);
+    assert_eq!(short.len(), longer.len(), "different lengths, same bucket, same size");
+    assert_eq!(short.len(), 1 + 24 + 256 + 16);
 }
