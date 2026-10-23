@@ -7,7 +7,7 @@ export default defineConfig({
     description: 'End-to-end encrypted sync of tabs, history and bookmarks across Firefox and Chrome.',
     // WebSocket activity keeps an MV3 service worker alive from Chrome 116.
     minimum_chrome_version: '116',
-    permissions: ['bookmarks', 'history', 'tabs', 'storage', 'alarms', 'contextMenus', 'notifications'],
+    permissions: ['bookmarks', 'history', 'tabs', 'storage', 'alarms', 'idle', 'contextMenus', 'notifications'],
     // Development and e2e builds talk to a local server without a permission
     // prompt (headless browsers cannot click it). Release builds request the
     // chosen server's origin at runtime from the options page.

@@ -62,6 +62,22 @@ export class PushChannel {
     ws?.close(1000);
   }
 
+  /**
+   * Replaces the connection with a fresh one. After the machine sleeps, a socket can look open
+   * while its network path is gone, and waiting for a ping to fail would delay catch-up.
+   * The new connection's `ready` makes the caller sync.
+   */
+  reconnectNow(): void {
+    if (this.stopped) return;
+    clearTimeout(this.retryTimer);
+    clearInterval(this.pingTimer);
+    const old = this.ws;
+    this.ws = undefined; // so the old socket's close event is ignored
+    old?.close(1000);
+    this.failures = 0;
+    this.connect();
+  }
+
   private connect(): void {
     const ws = new this.WS(this.url);
     this.ws = ws;

@@ -38,6 +38,21 @@ function channel(device: TestDevice, handlers: PushHandlers, options = {}) {
 }
 
 describe('PushChannel against the real server', () => {
+  it('replaces its connection on demand and reports ready again', async () => {
+    const a = await signupDevice();
+    const r = recorder();
+    const push = channel(a, r.handlers);
+    push.start();
+    try {
+      await r.until((e) => e.filter((x) => x === 'ready').length === 1);
+      push.reconnectNow();
+      await r.until((e) => e.filter((x) => x === 'ready').length === 2);
+      expect(push.connected).toBe(true);
+    } finally {
+      push.stop();
+    }
+  });
+
   it('reports changes from other devices and commands addressed to it', async () => {
     const a = await signupDevice();
     const b = await addDevice(a);

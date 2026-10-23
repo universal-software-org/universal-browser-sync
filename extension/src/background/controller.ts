@@ -28,6 +28,7 @@ type MenuContexts = NonNullable<Parameters<typeof browser.contextMenus.create>[0
 const MENU_ROOT = 'ubs-send';
 const NOTIFICATION_PREFIX = 'ubs-tab:';
 const CHANGE_DEBOUNCE_MS = 1_000;
+const BADGE_TITLE = 'Universal Browser Sync';
 
 export class Controller {
   readonly account: AccountManager;
@@ -46,8 +47,48 @@ export class Controller {
     this.syncer.start(() => this.afterSync());
     browser.contextMenus.onClicked.addListener((info, tab) => void this.onMenuClick(info, tab));
     browser.notifications.onClicked.addListener((id) => void this.onNotificationClick(id));
+    this.watchPowerAndWindows();
     void this.refreshPush();
+    void this.updateBadge();
     void devicesItem.getValue().then((d) => this.rebuildMenus(d));
+  }
+
+  /**
+   * Sleep, lock and close are when a debounced change could be stranded, and wake is when the
+   * push connection is probably dead. Browsers give no reliable "about to quit" event, so these are
+   * best effort: a change made in the last few seconds can still wait for the next start.
+   */
+  private watchPowerAndWindows(): void {
+    const flush = () => this.syncer.flush();
+    browser.idle.setDetectionInterval(60);
+    browser.idle.onStateChanged.addListener((state) => {
+      if (state === 'active') {
+        // The reconnect's `ready` syncs; without a push channel (locked) there is nothing to do.
+        this.push?.reconnectNow();
+      } else {
+        flush();
+      }
+    });
+    browser.windows.onRemoved.addListener(flush);
+    browser.runtime.onSuspend?.addListener(flush);
+  }
+
+  /** The toolbar icon says when sync is paused (locked) or the last sync failed. */
+  private async updateBadge(): Promise<void> {
+    try {
+      const status = await this.account.status();
+      let badge: { text: string; color: string; title: string } = { text: '', color: '#000000', title: BADGE_TITLE };
+      if (status.state === 'locked') {
+        badge = { text: '!', color: '#e08a00', title: `${BADGE_TITLE}: sync is locked. Click to unlock.` };
+      } else if (status.state === 'unlocked' && status.lastSync?.error) {
+        badge = { text: '!', color: '#c62828', title: `${BADGE_TITLE}: sync failed (${status.lastSync.error})` };
+      }
+      await browser.action.setBadgeText({ text: badge.text });
+      await browser.action.setBadgeBackgroundColor({ color: badge.color });
+      await browser.action.setTitle({ title: badge.title });
+    } catch (err) {
+      console.warn('[ubs] could not update the toolbar badge', err);
+    }
   }
 
   handlers(): Handlers {
@@ -72,6 +113,7 @@ export class Controller {
       lock: async () => {
         await this.account.lock();
         await this.refreshPush();
+        await this.updateBadge();
         return {};
       },
       setStaySignedIn: async ({ enabled }) => {
@@ -197,11 +239,13 @@ export class Controller {
 
   private async onUnlocked(): Promise<void> {
     await this.refreshPush();
+    await this.updateBadge();
     void this.syncer.syncAll();
   }
 
   /** Runs after every sync: picks up device-list changes and sign-outs. */
   private async afterSync(): Promise<void> {
+    await this.updateBadge();
     if (!(await accountItem.getValue())) return this.afterSignOut();
     await this.refreshDevices();
     // Without a working push channel, the periodic sync is also how send-tab commands arrive.
@@ -210,6 +254,7 @@ export class Controller {
 
   private async afterSignOut(): Promise<void> {
     await this.refreshPush();
+    await this.updateBadge();
     await this.rebuildMenus([]);
   }
 

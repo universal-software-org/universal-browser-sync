@@ -79,6 +79,15 @@ export class Syncer {
     if (await record()) this.schedule(HISTORY_CHANGE_DEBOUNCE_MS);
   }
 
+  /** Runs a debounced sync now, if one is waiting. For moments the browser may be about to stop. */
+  flush(): void {
+    if (this.timer === undefined) return;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.timerDue = Infinity;
+    void this.syncAll();
+  }
+
   /** Runs a sync after `ms`, unless one is already due sooner. */
   private schedule(ms: number): void {
     const due = Date.now() + ms;
