@@ -71,6 +71,10 @@ export class Controller {
         await this.refreshPush();
         return {};
       },
+      setStaySignedIn: async ({ enabled }) => {
+        await this.account.setStaySignedIn(enabled);
+        return {};
+      },
       logout: async () => {
         await this.account.logout();
         await this.afterSignOut();

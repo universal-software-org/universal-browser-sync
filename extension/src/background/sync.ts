@@ -173,7 +173,19 @@ export class Syncer {
           }),
         );
       }
-      for (const c of collections) await engine.sync(c);
+      // One failing collection must not stop the others (e.g. history blocking bookmarks).
+      let failure: unknown;
+      for (const c of collections) {
+        try {
+          await engine.sync(c);
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 401) throw err;
+          if (err instanceof Error && !(err instanceof ApiError)) err.message = `${c.name}: ${err.message}`;
+          console.error('[ubs] collection sync failed', c.name, err);
+          failure ??= err;
+        }
+      }
+      if (failure) throw failure;
       outcome = { at: Date.now() };
       // Large first uploads are split across syncs.
       if (settings.history && (await this.historyStore.countDirty()) > 0) this.schedule(2_000);

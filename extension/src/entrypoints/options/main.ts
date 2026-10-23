@@ -35,6 +35,7 @@ async function renderSignedIn(status: SignedInStatus): Promise<void> {
       h('div', { className: 'muted', textContent: `Server: ${status.serverUrl}` }),
       h('div', { className: 'muted', textContent: `This device: ${status.deviceName}` }),
       unlocked ? null : h('div', { className: 'muted', textContent: 'Locked — unlock from the toolbar button.' }),
+      renderStaySignedIn(status, unlocked),
       await renderCollectionToggles(),
       unlocked ? renderAddDevice() : null,
       unlocked ? renderChangePassphrase() : null,
@@ -57,6 +58,32 @@ const COLLECTION_LABELS = {
   history: 'History (last 90 days)',
   bookmarks: 'Bookmarks',
 } as const;
+
+function renderStaySignedIn(status: SignedInStatus, unlocked: boolean): HTMLElement {
+  const box = h('input', { type: 'checkbox', checked: status.staySignedIn, disabled: !unlocked });
+  const error = h('div', { className: 'error' });
+  box.onchange = async () => {
+    error.textContent = '';
+    try {
+      await send('setStaySignedIn', { enabled: box.checked });
+    } catch (err) {
+      box.checked = !box.checked;
+      error.textContent = message(err);
+    }
+  };
+  return h(
+    'fieldset',
+    { className: 'stack' },
+    h('legend', { textContent: 'Unlocking' }),
+    h('label', { className: 'check' }, box, 'Stay signed in on this device'),
+    h('div', {
+      className: 'muted',
+      textContent:
+        'Keeps sync unlocked after the browser restarts or the extension reloads, so you are not asked for your passphrase. Anyone who can use this browser profile can then read your synced data. Use "Lock" to turn it off for now.',
+    }),
+    error,
+  );
+}
 
 async function renderCollectionToggles(): Promise<HTMLElement> {
   let settings = await send('getSettings', {});
@@ -198,7 +225,8 @@ async function requestServerAccess(serverUrl: string): Promise<void> {
   const url = new URL(serverUrl);
   // Match patterns ignore the port.
   const origins = [`${url.protocol}//${url.hostname}/*`];
-  if (await browser.permissions.contains({ origins })) return;
+  // No `contains` check first: awaiting anything before `request` makes Firefox
+  // drop the user gesture. `request` resolves true at once if already granted.
   if (!(await browser.permissions.request({ origins }))) {
     throw new Error(`Permission to contact ${url.host} was denied`);
   }

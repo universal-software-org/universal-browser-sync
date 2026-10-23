@@ -75,6 +75,16 @@ open and the short codes differ. The new device collects its result with a
 separate polling secret, so knowing the channel ID is not enough to take the
 device token.
 
+## Keeping the extension unlocked
+
+By default the unlocked account key lives only in `storage.session`, so closing
+the browser or reloading the extension locks it. The optional "Stay signed in
+on this device" setting also seals the key with AES-GCM under a non-extractable
+WebCrypto key kept in IndexedDB, and stores the sealed bytes in `storage.local`.
+A copied profile folder alone does not reveal the key, but code running in that
+browser profile can use it. Locking, signing out and turning the setting off
+all delete the sealed key and the WebCrypto key.
+
 ## What a malicious server can still do
 
 Each ciphertext is bound to its place, but not to a version. A server that

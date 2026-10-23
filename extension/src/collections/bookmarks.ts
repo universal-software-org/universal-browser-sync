@@ -319,7 +319,13 @@ export class BookmarksCollection implements Collection {
     for (const [guid, record] of staged) {
       if (record?.type !== 'folder' || changedLocally.has(guid)) continue;
       const folder = tree.node(guid);
-      if (folder) await this.reorder(folder.id, record.children.map((g) => tree.node(g)?.id));
+      if (!folder) continue;
+      try {
+        await this.reorder(folder.id, record.children.map((g) => tree.node(g)?.id));
+      } catch (err) {
+        // Order is cosmetic; one folder the browser won't reorder must not fail the sync.
+        console.warn('[ubs] could not reorder bookmark folder', guid, err);
+      }
     }
     await store.clearStaged();
   }

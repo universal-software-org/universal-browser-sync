@@ -96,25 +96,31 @@ export class HistoryCollection implements Collection {
       // The ID must match the URL, or another client is confused (or hostile).
       if (!rec || this.deps.recordId(rec.url) !== r.id) continue;
 
-      if (rec.deleted) {
-        await this.deps.store.deleteMirror(r.id);
-        this.deps.guard.expect(rec.url);
-        await this.deps.history.deleteUrl({ url: rec.url });
-        continue;
-      }
-      await this.deps.store.putMirror(r.id, rec.visits);
-      const local = await localVisits(this.deps.history, rec.url);
-      if (this.deps.canSetVisitTime) {
-        const missing = rec.visits.filter((t) => t >= cutoff && !local.includes(t));
-        for (const visitTime of missing) {
+      try {
+        if (rec.deleted) {
+          await this.deps.store.deleteMirror(r.id);
           this.deps.guard.expect(rec.url);
-          await this.deps.history.addUrl({ url: rec.url, title: rec.title, visitTime });
+          await this.deps.history.deleteUrl({ url: rec.url });
+          continue;
         }
-      } else if (local.length === 0) {
-        this.deps.guard.expect(rec.url);
-        await this.deps.history.addUrl({ url: rec.url, title: rec.title });
-        // That visit is stamped "now"; remember it so it is never uploaded as real.
-        await this.deps.store.addSynthetic(rec.url, await localVisits(this.deps.history, rec.url));
+        await this.deps.store.putMirror(r.id, rec.visits);
+        const local = await localVisits(this.deps.history, rec.url);
+        if (this.deps.canSetVisitTime) {
+          const missing = rec.visits.filter((t) => t >= cutoff && !local.includes(t));
+          for (const visitTime of missing) {
+            this.deps.guard.expect(rec.url);
+            await this.deps.history.addUrl({ url: rec.url, title: rec.title, visitTime });
+          }
+        } else if (local.length === 0) {
+          this.deps.guard.expect(rec.url);
+          await this.deps.history.addUrl({ url: rec.url, title: rec.title });
+          // That visit is stamped "now"; remember it so it is never uploaded as real.
+          await this.deps.store.addSynthetic(rec.url, await localVisits(this.deps.history, rec.url));
+        }
+      } catch (err) {
+        // The browser refuses some URLs (internal schemes, odd times). One page
+        // it won't record must not stop the rest of the history, or bookmarks.
+        console.warn('[ubs] could not apply history record', rec.url, err);
       }
     }
   }

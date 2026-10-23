@@ -7,6 +7,7 @@
 import { type AccountKeys, ApiError, type NewPassphrase, type SessionResponse, SyncClient } from '@/api/client';
 import { AccountKey, LoginKeys, RecoveryKey, defaultKdfParams, generateSalt, initCrypto } from '@/crypto';
 import { fromBase64, toBase64 } from '@/lib/bytes';
+import { clearPersistedKey, loadPersistedKey, persistKey, staySignedInItem } from '@/lib/keystore';
 import type { Credentials, Status } from '@/lib/messages';
 import {
   type AccountState,
@@ -65,6 +66,7 @@ export { normalizeServerUrl };
 
 export class AccountManager {
   private key: AccountKey | undefined;
+  private loading: Promise<AccountKey | undefined> | undefined;
 
   constructor(private readonly browserName: BrowserName) {}
 
@@ -77,6 +79,7 @@ export class AccountManager {
       serverUrl: account.serverUrl,
       deviceName: account.deviceName,
       lastSync: await lastSyncItem.getValue(),
+      staySignedIn: await staySignedInItem.getValue(),
     };
   }
 
@@ -225,12 +228,34 @@ export class AccountManager {
     } finally {
       keys.free();
     }
-    await accountKeyItem.setValue(toBase64(this.key!.toBytes()));
+    await this.saveKey();
   }
 
   async lock(): Promise<void> {
     this.setKey(undefined);
     await accountKeyItem.setValue(null);
+    // Locking is explicit, so it also ends any "stay signed in" key; the next
+    // unlock stores it again if the setting is still on.
+    await clearPersistedKey();
+  }
+
+  /** Turns "stay signed in" on or off. Needs the device to be unlocked to turn on. */
+  async setStaySignedIn(enabled: boolean): Promise<void> {
+    if (enabled) {
+      const key = await this.accountKey();
+      if (!key) throw new NotUnlockedError();
+      await persistKey(key.toBytes());
+    } else {
+      await clearPersistedKey();
+    }
+    await staySignedInItem.setValue(enabled);
+  }
+
+  /** Remembers the unlocked key: in session memory, and across restarts if chosen. */
+  private async saveKey(): Promise<void> {
+    const bytes = this.key!.toBytes();
+    await accountKeyItem.setValue(toBase64(bytes));
+    if (await staySignedInItem.getValue()) await persistKey(bytes);
   }
 
   /** Revokes this device on the server (best effort) and forgets the account. */
@@ -269,10 +294,23 @@ export class AccountManager {
   /** The unlocked account key, restored from session storage after a background restart. */
   async accountKey(): Promise<AccountKey | undefined> {
     if (this.key) return this.key;
-    const stored = await accountKeyItem.getValue();
-    if (!stored) return undefined;
+    // Concurrent callers must share one load: a second `setKey` would free the
+    // key the first caller is already using.
+    this.loading ??= this.loadKey().finally(() => (this.loading = undefined));
+    return this.loading;
+  }
+
+  private async loadKey(): Promise<AccountKey | undefined> {
+    // Session storage survives service-worker restarts; the persisted key also
+    // survives closing the browser, if the user chose "stay signed in".
+    const session = await accountKeyItem.getValue();
+    const bytes = session ? fromBase64(session) : (await staySignedInItem.getValue()) ? await loadPersistedKey() : undefined;
+    if (!bytes) return this.key;
     await initCrypto();
-    this.setKey(AccountKey.fromBytes(fromBase64(stored)));
+    if (!this.key) {
+      this.setKey(AccountKey.fromBytes(bytes));
+      if (!session) await accountKeyItem.setValue(toBase64(bytes));
+    }
     return this.key;
   }
 
@@ -317,6 +355,6 @@ export class AccountManager {
       wrappedAk: s.session.wrapped_ak,
     });
     this.setKey(accountKey);
-    await accountKeyItem.setValue(toBase64(accountKey.toBytes()));
+    await this.saveKey();
   }
 }

@@ -12,6 +12,8 @@ export interface SignedInStatus {
   serverUrl: string;
   deviceName: string;
   lastSync: LastSync | null;
+  /** The account key is kept across browser restarts. */
+  staySignedIn: boolean;
 }
 
 export type Status = { state: 'signedOut' } | SignedInStatus;
@@ -31,6 +33,7 @@ interface Protocol {
   login: { req: Credentials; res: object };
   unlock: { req: { passphrase: string }; res: object };
   lock: { req: object; res: object };
+  setStaySignedIn: { req: { enabled: boolean }; res: object };
   logout: { req: object; res: object };
   syncNow: { req: object; res: LastSync };
   getRemoteTabs: { req: object; res: TabsRecord[] };

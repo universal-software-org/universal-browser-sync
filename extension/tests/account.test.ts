@@ -5,6 +5,7 @@ import { SyncClient } from '@/api/client';
 import { AccountManager } from '@/background/account';
 import { Syncer } from '@/background/sync';
 import { LoginKeys } from '@/crypto';
+import { persistedKeyItem } from '@/lib/keystore';
 import { accountItem, accountKeyItem } from '@/lib/storage';
 
 import { FakeBookmarks } from './fake-bookmarks';
@@ -37,6 +38,36 @@ describe('AccountManager', () => {
     // A fresh manager models a restarted service worker: memory is gone, session storage is not.
     const restarted = new AccountManager('chrome');
     expect((await restarted.status()).state).toBe('unlocked');
+  });
+
+  it('stays unlocked across a browser restart only when asked to', async () => {
+    const account = new AccountManager('firefox');
+    await account.signup(creds(uniqueLogin()));
+    const key = (await account.accountKey())!.toBytes();
+
+    // Browser closed: session storage is wiped, local storage and IndexedDB are not.
+    await accountKeyItem.setValue(null);
+    expect((await new AccountManager('firefox').status()).state).toBe('locked');
+
+    await account.setStaySignedIn(true);
+    expect((await account.status())).toMatchObject({ staySignedIn: true });
+    expect(await persistedKeyItem.getValue()).not.toContain(Buffer.from(key).toString('base64'));
+    await accountKeyItem.setValue(null);
+    const restarted = new AccountManager('firefox');
+    expect((await restarted.status()).state).toBe('unlocked');
+    expect((await restarted.accountKey())!.toBytes()).toEqual(key);
+
+    // An explicit lock ends it; unlocking stores the key again.
+    await restarted.lock();
+    await accountKeyItem.setValue(null);
+    expect((await new AccountManager('firefox').status()).state).toBe('locked');
+    await restarted.unlock(PASSPHRASE);
+    await accountKeyItem.setValue(null);
+    expect((await new AccountManager('firefox').status()).state).toBe('unlocked');
+
+    await restarted.setStaySignedIn(false);
+    await accountKeyItem.setValue(null);
+    expect((await new AccountManager('firefox').status()).state).toBe('locked');
   });
 
   it('gives a second device the same account key', async () => {

@@ -5,6 +5,7 @@
 import { storage } from 'wxt/utils/storage';
 
 import { clearUbsDb } from './db';
+import { clearPersistedKey, persistedKeyItem, staySignedInItem } from './keystore';
 
 import type { Device } from '@/api/client';
 import type { TabsRecord } from '@/collections/tabs';
@@ -83,6 +84,9 @@ export async function clearAccountData(): Promise<void> {
     devicesItem,
     seenCommandsItem,
     historyImportedItem,
+    persistedKeyItem,
+    staySignedInItem,
   ]);
+  await clearPersistedKey();
   await clearUbsDb();
 }

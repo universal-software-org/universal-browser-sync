@@ -23,6 +23,7 @@ async fn main() -> anyhow::Result<()> {
     let mut settings = PgSettings::default();
     if !ephemeral {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/dev-pg");
+        std::fs::create_dir_all(&dir)?;
         settings.data_dir = dir.join("data");
         settings.password_file = dir.join(".pgpass");
         settings.password = "ubs-dev".into();
