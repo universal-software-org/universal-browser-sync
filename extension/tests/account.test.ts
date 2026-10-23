@@ -152,6 +152,17 @@ describe('Syncer', () => {
     expect(outcome.error).toBeUndefined();
   });
 
+  it('renames a device on the server and locally', async () => {
+    const account = new AccountManager('firefox');
+    await account.signup(creds(uniqueLogin()));
+    const { deviceId, deviceToken } = (await accountItem.getValue())!;
+    await account.renameDevice(deviceId, '  Work laptop ');
+    expect((await accountItem.getValue())!.deviceName).toBe('Work laptop');
+    const listed = await new SyncClient(serverUrl(), deviceToken).devices();
+    expect(listed.find((d) => d.id === deviceId)?.name).toBe('Work laptop');
+    await expect(account.renameDevice(deviceId, '   ')).rejects.toThrow('1 to 64');
+  });
+
   it('starts a new device with nothing syncing', async () => {
     await new AccountManager('firefox').signup(creds(uniqueLogin()));
     expect(await collectionSettingsItem.getValue()).toEqual({ tabs: false, history: false, bookmarks: false });

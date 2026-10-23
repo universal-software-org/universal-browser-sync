@@ -91,6 +91,13 @@ export class Controller {
         await this.refreshDevices();
         return devicesItem.getValue();
       },
+      renameDevice: async ({ deviceId, name }) => {
+        await this.account.renameDevice(deviceId, name);
+        await this.refreshDevices();
+        // Other devices list this one by the name in its tabs snapshot.
+        void this.syncer.syncAll();
+        return {};
+      },
       removeDevice: async ({ deviceId }) => {
         const { client } = await this.account.requireUnlocked();
         if ((await devicesItem.getValue()).some((d) => d.id === deviceId && d.current)) {

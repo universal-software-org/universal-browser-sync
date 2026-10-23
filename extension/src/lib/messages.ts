@@ -41,6 +41,8 @@ interface Protocol {
   getDevices: { req: object; res: Device[] };
   /** Every device on the account, this one included (refreshed from the server). */
   listDevices: { req: object; res: Device[] };
+  /** Renames any device on the account (this one included). */
+  renameDevice: { req: { deviceId: string; name: string }; res: object };
   /** Signs another device out of the account. */
   removeDevice: { req: { deviceId: string }; res: object };
   sendTab: { req: { deviceId: string; url: string; title: string }; res: object };

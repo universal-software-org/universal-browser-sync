@@ -151,6 +151,10 @@ export class SyncClient {
     return this.unwrap(this.json.GET('/v1/devices'));
   }
 
+  async renameDevice(id: string, name: string): Promise<void> {
+    await this.unwrap(this.json.PATCH('/v1/devices/{id}', { params: { path: { id } }, body: { name } }));
+  }
+
   async revokeDevice(id: string): Promise<void> {
     await this.unwrap(this.json.DELETE('/v1/devices/{id}', { params: { path: { id } } }));
   }

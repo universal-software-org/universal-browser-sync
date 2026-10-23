@@ -259,6 +259,15 @@ export class AccountManager {
     if (await staySignedInItem.getValue()) await persistKey(bytes);
   }
 
+  /** Renames a device on the server; renaming this one also updates the name it publishes. */
+  async renameDevice(deviceId: string, name: string): Promise<void> {
+    const trimmed = name.trim();
+    if (trimmed.length < 1 || [...trimmed].length > 64) throw new Error('Use 1 to 64 characters');
+    const { account, client } = await this.requireUnlocked();
+    await client.renameDevice(deviceId, trimmed);
+    if (deviceId === account.deviceId) await accountItem.setValue({ ...account, deviceName: trimmed });
+  }
+
   /** Revokes this device on the server (best effort) and forgets the account. */
   async logout(): Promise<void> {
     const account = await accountItem.getValue();

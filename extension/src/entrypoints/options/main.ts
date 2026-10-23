@@ -106,6 +106,22 @@ async function renderDevices(): Promise<HTMLElement> {
           remove.disabled = false;
         }
       };
+      const rename = h('button', { textContent: 'Rename' });
+      rename.onclick = async () => {
+        const name = prompt('New name for this device', d.name)?.trim();
+        if (!name || name === d.name) return;
+        rename.disabled = true;
+        error.textContent = '';
+        try {
+          await send('renameDevice', { deviceId: d.id, name });
+          // The page header shows this device's name too.
+          if (d.current) await refresh();
+          else await draw();
+        } catch (err) {
+          error.textContent = message(err);
+          rename.disabled = false;
+        }
+      };
       return h(
         'div',
         { className: 'row' },
@@ -115,7 +131,7 @@ async function renderDevices(): Promise<HTMLElement> {
           h('div', { textContent: d.current ? `${d.name} (this device)` : d.name }),
           h('div', { className: 'muted', textContent: `${d.browser} · last seen ${timeAgo(d.last_seen)}` }),
         ),
-        d.current ? null : remove,
+        h('div', { className: 'row' }, rename, d.current ? null : remove),
       );
     });
     section.replaceChildren(h('legend', { textContent: 'Devices' }), ...rows, error);
