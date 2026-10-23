@@ -86,6 +86,24 @@ npm run build             # .output/chrome-mv3 and .output/firefox-mv3
 The `ubs` CLI (`cargo run -p ubs-cli -- --help`) is a second client used by the
 end-to-end tests; it is handy for poking at a server too.
 
+Coverage and performance:
+
+```sh
+# Line coverage (CI requires 91% outside the CLI entry points)
+cargo llvm-cov --workspace --html --ignore-filename-regex '(^|/)main\.rs$'
+
+# Quick throughput benchmark: start `cargo run --release -p ubs-server --example dev_server`, then
+cargo run --release -p ubs-server --example bench
+
+# End-to-end load test with simulated browsers; reports go to target/loadtest
+scripts/loadtest.sh ramp                  # add users until a latency or error limit breaks
+scripts/loadtest.sh storm --users 5000    # every device reconnects and resyncs at once
+scripts/loadtest.sh logins                # passphrase logins at rising concurrency
+```
+
+Results and what limits a single server are in
+[docs/performance.md](docs/performance.md).
+
 ## License
 
 [AGPL-3.0-or-later](LICENSE). You may use, modify and self-host everything

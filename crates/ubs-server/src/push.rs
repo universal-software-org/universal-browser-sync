@@ -26,8 +26,7 @@ use crate::auth::{self, DeviceAuth};
 use crate::store::DeviceStore;
 
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
-const PING_INTERVAL: Duration = Duration::from_secs(30);
-/// How often an open connection re-checks that its device still exists, in
+/// Pings between checks that an open connection's device still exists, in
 /// case the revocation notification was missed.
 const RECHECK_EVERY_PINGS: u32 = 10;
 /// Close codes in the private range (4000-4999).
@@ -223,7 +222,7 @@ async fn session(state: AppState, mut socket: WebSocket) {
         return;
     }
 
-    let mut ping = tokio::time::interval(PING_INTERVAL);
+    let mut ping = tokio::time::interval(state.settings.limits.push_ping_interval);
     ping.tick().await;
     let mut pings = 0u32;
     loop {

@@ -1,0 +1,483 @@
+//! One simulated browser, behaving like the extension
+//! (`extension/src/background/sync.ts`, `extension/src/sync/engine.ts`):
+//! a push channel kept open, a full sync every five minutes, debounced uploads
+//! after local changes, and pulls when the push channel says something changed.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use tokio::net::{TcpSocket, TcpStream};
+use tokio::sync::watch;
+use tokio::time::{Instant, sleep_until};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use ubs_client::{Client, ClientError};
+use ubs_proto::{ClientMessage, PushMessage, RecordQuery, RecordUpload};
+use uuid::Uuid;
+
+use crate::report::Stats;
+use crate::seed::SeededUser;
+
+const COLLECTIONS: [&str; 3] = ["history", "bookmarks", "tabs"];
+const HISTORY: usize = 0;
+const BOOKMARKS: usize = 1;
+const TABS: usize = 2;
+const WRITE_SHARDS: usize = 64;
+
+/// How often things happen to one device at `speed` 1, as means in seconds.
+/// An actively browsing user; idle browsers only do the periodic sync.
+#[derive(Clone)]
+pub struct Behaviour {
+    pub speed: f64,
+    pub full_sync: f64,
+    pub tab_change: f64,
+    pub history_visit: f64,
+    pub bookmark_change: f64,
+    pub send_tab: f64,
+}
+
+impl Behaviour {
+    fn scaled(&self, secs: f64) -> Duration {
+        Duration::from_secs_f64(secs / self.speed)
+    }
+}
+
+/// State every device shares.
+pub struct Shared {
+    pub stats: Stats,
+    pub behaviour: Behaviour,
+    /// When each user's devices last started an upload, per collection, so
+    /// the other device can time how long the push took to reach it.
+    writes: Vec<Mutex<HashMap<(usize, usize), Instant>>>,
+    pub connected: AtomicUsize,
+    pub storm_recovered: AtomicUsize,
+    pub stop: watch::Receiver<bool>,
+    /// Bumped to make every device drop and reopen its push channel at once.
+    pub storm: watch::Receiver<u64>,
+}
+
+impl Shared {
+    pub fn new(
+        behaviour: Behaviour,
+        stop: watch::Receiver<bool>,
+        storm: watch::Receiver<u64>,
+    ) -> Self {
+        Shared {
+            stats: Stats::default(),
+            behaviour,
+            writes: (0..WRITE_SHARDS).map(|_| Mutex::default()).collect(),
+            connected: AtomicUsize::new(0),
+            storm_recovered: AtomicUsize::new(0),
+            stop,
+            storm,
+        }
+    }
+
+    fn wrote(&self, user: usize, collection: usize, at: Instant) {
+        self.writes[user % WRITE_SHARDS]
+            .lock()
+            .unwrap()
+            .insert((user, collection), at);
+    }
+
+    fn take_write(&self, user: usize, collection: usize) -> Option<Instant> {
+        self.writes[user % WRITE_SHARDS]
+            .lock()
+            .unwrap()
+            .remove(&(user, collection))
+    }
+}
+
+/// One server address, with an HTTP client for it. Devices are spread over
+/// shards: each server port, and each local address, has its own range of
+/// client ports, so one machine can hold more connections than one range allows.
+pub struct Shard {
+    pub http: reqwest::Client,
+    pub base_url: String,
+    pub ws_url: String,
+    pub server: SocketAddr,
+    /// Binds client sockets to this address. Inside a sandbox that mediates
+    /// `bind()`, this is slow enough to stall the generator; prefer more
+    /// server ports there.
+    pub local: Option<IpAddr>,
+}
+
+impl Shard {
+    pub fn new(base_url: &str, server: SocketAddr, local: Option<IpAddr>) -> anyhow::Result<Self> {
+        let http = reqwest::Client::builder()
+            .local_address(local)
+            .tcp_nodelay(true)
+            .pool_idle_timeout(Duration::from_secs(600))
+            .build()?;
+        Ok(Shard {
+            http,
+            base_url: base_url.to_owned(),
+            ws_url: format!("{}/v1/ws", base_url.replacen("http", "ws", 1)),
+            server,
+            local,
+        })
+    }
+}
+
+/// A small fast PRNG; the randomness only shapes the workload.
+struct Rng(u64);
+
+impl Rng {
+    fn new() -> Self {
+        Rng(rand_core::RngCore::next_u64(&mut rand_core::OsRng) | 1)
+    }
+
+    fn next_f64(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Time to the next event of a Poisson process with this mean.
+    fn exp(&mut self, mean: Duration) -> Duration {
+        mean.mul_f64(-(1.0 - self.next_f64()).ln())
+    }
+}
+
+type Ws = WebSocketStream<TcpStream>;
+
+pub struct Device {
+    user: usize,
+    id: Uuid,
+    peer: Option<Uuid>,
+    token: String,
+    client: Client,
+    shard: Arc<Shard>,
+    cursors: [i64; 3],
+    rng: Rng,
+    history_counter: u64,
+    shared: Arc<Shared>,
+}
+
+fn outcome(e: &ClientError) -> String {
+    e.status()
+        .map_or_else(|| "transport".to_owned(), |s| s.as_u16().to_string())
+}
+
+impl Device {
+    pub fn new(user: &SeededUser, device: usize, shard: &Arc<Shard>, shared: Arc<Shared>) -> Self {
+        let me = &user.devices[device];
+        let peer = user.devices.iter().find(|d| d.id != me.id).map(|d| d.id);
+        Device {
+            user: user.index,
+            id: me.id,
+            peer,
+            token: me.token.clone(),
+            client: Client::with_http(&shard.base_url, shard.http.clone()).with_token(&me.token),
+            shard: shard.clone(),
+            cursors: [user.history, user.bookmarks, user.tabs],
+            rng: Rng::new(),
+            history_counter: 0,
+            shared,
+        }
+    }
+
+    /// Runs one request, recording its latency and outcome. A 503 means the
+    /// server asked to retry in two seconds, which the extension honours.
+    async fn timed<T>(
+        &self,
+        op: &'static str,
+        request: impl Future<Output = Result<T, ClientError>>,
+    ) -> Result<T, ClientError> {
+        let start = Instant::now();
+        let result = request.await;
+        match &result {
+            Ok(_) => self.shared.stats.record(op, start.elapsed(), "ok"),
+            Err(e) => {
+                let outcome = outcome(e);
+                self.shared.stats.record(op, start.elapsed(), &outcome);
+                if outcome == "transport" {
+                    self.shared.stats.error(op, format!("{e:#}"));
+                }
+                if outcome == "503" {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            }
+        }
+        result
+    }
+
+    async fn connect(&self) -> anyhow::Result<Ws> {
+        let stream = match self.shard.local {
+            Some(IpAddr::V4(ip)) => {
+                let socket = TcpSocket::new_v4()?;
+                socket.bind(SocketAddr::new(ip.into(), 0))?;
+                socket.connect(self.shard.server).await?
+            }
+            _ => TcpStream::connect(self.shard.server).await?,
+        };
+        stream.set_nodelay(true)?;
+        // Small buffers: the default 128 KiB each would exhaust the generator first.
+        let config = WebSocketConfig::default()
+            .read_buffer_size(4096)
+            .write_buffer_size(0);
+        let (mut ws, _) = tokio_tungstenite::client_async_with_config(
+            self.shard.ws_url.as_str(),
+            stream,
+            Some(config),
+        )
+        .await?;
+        let auth = ClientMessage::Auth {
+            token: self.token.clone(),
+        };
+        ws.send(Message::text(serde_json::to_string(&auth)?))
+            .await?;
+        let ready = tokio::time::timeout(Duration::from_secs(30), async {
+            while let Some(msg) = ws.next().await {
+                if let Message::Text(t) = msg? {
+                    return Ok(serde_json::from_str::<PushMessage>(&t)? == PushMessage::Ready);
+                }
+            }
+            anyhow::Ok(false)
+        })
+        .await??;
+        anyhow::ensure!(ready, "push channel refused");
+        Ok(ws)
+    }
+
+    /// Connects, retrying once a second like the extension. `None` once stopped.
+    async fn connect_until_up(&self, stop: &mut watch::Receiver<bool>) -> Option<Ws> {
+        loop {
+            let start = Instant::now();
+            match self.connect().await {
+                Ok(ws) => {
+                    self.shared
+                        .stats
+                        .record("ws-connect", start.elapsed(), "ok");
+                    self.shared.connected.fetch_add(1, Ordering::Relaxed);
+                    return Some(ws);
+                }
+                Err(e) => {
+                    self.shared
+                        .stats
+                        .record("ws-connect", start.elapsed(), "transport");
+                    self.shared.stats.error("ws-connect", format!("{e:#}"));
+                }
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                _ = stop.changed() => return None,
+            }
+        }
+    }
+
+    /// Pulls a collection from its cursor, following pages.
+    async fn pull(&mut self, collection: usize) {
+        let mut query = RecordQuery {
+            since: self.cursors[collection],
+            after_id: None,
+            limit: None,
+        };
+        loop {
+            let Ok(page) = self
+                .timed(
+                    "pull",
+                    self.client.get_records(COLLECTIONS[collection], &query),
+                )
+                .await
+            else {
+                return;
+            };
+            match page.next {
+                Some(next) => {
+                    query.since = next.since;
+                    query.after_id = Some(next.after_id);
+                }
+                None => {
+                    self.cursors[collection] = self.cursors[collection].max(page.last_modified);
+                    return;
+                }
+            }
+        }
+    }
+
+    async fn full_sync(&mut self) {
+        let start = Instant::now();
+        for c in 0..COLLECTIONS.len() {
+            self.pull(c).await;
+        }
+        self.receive_commands().await;
+        self.shared.stats.latency("sync", start.elapsed());
+    }
+
+    /// Uploads with `If-Unmodified-Since`; on a conflict, pulls and retries once.
+    async fn upload(&mut self, collection: usize, records: Vec<RecordUpload>) {
+        for _ in 0..2 {
+            let start = Instant::now();
+            self.shared.wrote(self.user, collection, start);
+            let result = self
+                .timed(
+                    "upload",
+                    self.client.upload_records(
+                        COLLECTIONS[collection],
+                        &records,
+                        Some(self.cursors[collection]),
+                    ),
+                )
+                .await;
+            match result {
+                Ok(r) => {
+                    self.cursors[collection] = r.modified;
+                    return;
+                }
+                Err(e) if e.status().is_some_and(|s| s.as_u16() == 412) => {
+                    self.pull(collection).await
+                }
+                Err(_) => return,
+            }
+        }
+    }
+
+    fn record(&mut self, id: String, len: usize) -> RecordUpload {
+        let mut payload = vec![0u8; len];
+        for chunk in payload.chunks_mut(8) {
+            let bytes = (self.rng.next_f64().to_bits()).to_le_bytes();
+            chunk.copy_from_slice(&bytes[..chunk.len()]);
+        }
+        RecordUpload {
+            id,
+            schema: 1,
+            deleted: false,
+            payload,
+            ttl_secs: None,
+        }
+    }
+
+    async fn receive_commands(&self) {
+        let Ok(commands) = self.timed("command-list", self.client.commands()).await else {
+            return;
+        };
+        for c in commands {
+            let _ = self
+                .timed("command-ack", self.client.ack_command(&c.id))
+                .await;
+        }
+    }
+
+    pub async fn run(mut self) {
+        let mut stop = self.shared.stop.clone();
+        let mut storm = self.shared.storm.clone();
+        storm.mark_unchanged();
+        let Some(mut ws) = self.connect_until_up(&mut stop).await else {
+            return;
+        };
+        let b = self.shared.behaviour.clone();
+        let now = Instant::now();
+        // Spread the periodic syncs over the interval, as real browsers start at random times.
+        let mut next_sync = now + b.scaled(b.full_sync).mul_f64(self.rng.next_f64());
+        let mut next_tab = now + self.rng.exp(b.scaled(b.tab_change));
+        let mut next_visit = now + self.rng.exp(b.scaled(b.history_visit));
+        let mut next_bookmark = now + self.rng.exp(b.scaled(b.bookmark_change));
+        let mut next_send = now + self.rng.exp(b.scaled(b.send_tab));
+        let far = || Instant::now() + Duration::from_secs(1_000_000);
+        let mut tabs_due = far();
+        let mut history_due = far();
+        let mut bookmarks_due = far();
+        let mut pending_visits = 0usize;
+
+        loop {
+            tokio::select! {
+                _ = stop.changed() => break,
+                _ = storm.changed() => {
+                    let start = Instant::now();
+                    let _ = ws.close(None).await;
+                    self.shared.connected.fetch_sub(1, Ordering::Relaxed);
+                    let Some(again) = self.connect_until_up(&mut stop).await else { return };
+                    ws = again;
+                    self.full_sync().await;
+                    self.shared.stats.latency("storm-recovery", start.elapsed());
+                    self.shared.storm_recovered.fetch_add(1, Ordering::Relaxed);
+                }
+                msg = ws.next() => match msg {
+                    Some(Ok(Message::Text(t))) => match serde_json::from_str::<PushMessage>(&t) {
+                        Ok(PushMessage::Changed { collections }) => {
+                            let wanted: Vec<usize> = if collections.is_empty() {
+                                (0..COLLECTIONS.len()).collect()
+                            } else {
+                                collections.iter().filter_map(|c| COLLECTIONS.iter().position(|k| k == c)).collect()
+                            };
+                            for c in wanted {
+                                if let Some(at) = self.shared.take_write(self.user, c) {
+                                    self.shared.stats.latency("push-delivery", at.elapsed());
+                                }
+                                self.pull(c).await;
+                            }
+                        }
+                        Ok(PushMessage::Command) => self.receive_commands().await,
+                        Ok(PushMessage::DeviceRevoked) => break,
+                        _ => {}
+                    },
+                    Some(Ok(_)) => {}
+                    _ => {
+                        self.shared.stats.ws_drops.fetch_add(1, Ordering::Relaxed);
+                        self.shared.connected.fetch_sub(1, Ordering::Relaxed);
+                        let Some(again) = self.connect_until_up(&mut stop).await else { return };
+                        ws = again;
+                        // Whatever was pushed while disconnected is gone.
+                        self.full_sync().await;
+                    }
+                },
+                _ = sleep_until(next_sync) => {
+                    self.full_sync().await;
+                    next_sync = Instant::now() + b.scaled(b.full_sync);
+                }
+                _ = sleep_until(next_tab) => {
+                    tabs_due = tabs_due.min(Instant::now() + b.scaled(5.0));
+                    next_tab = Instant::now() + self.rng.exp(b.scaled(b.tab_change));
+                }
+                _ = sleep_until(next_visit) => {
+                    pending_visits += 1;
+                    history_due = history_due.min(Instant::now() + b.scaled(15.0));
+                    next_visit = Instant::now() + self.rng.exp(b.scaled(b.history_visit));
+                }
+                _ = sleep_until(next_bookmark) => {
+                    bookmarks_due = bookmarks_due.min(Instant::now() + b.scaled(5.0));
+                    next_bookmark = Instant::now() + self.rng.exp(b.scaled(b.bookmark_change));
+                }
+                _ = sleep_until(next_send) => {
+                    if let Some(peer) = self.peer {
+                        let payload = self.record(String::new(), 200).payload;
+                        let _ = self.timed("command-send", self.client.send_command(&peer.to_string(), payload)).await;
+                    }
+                    next_send = Instant::now() + self.rng.exp(b.scaled(b.send_tab));
+                }
+                _ = sleep_until(tabs_due) => {
+                    tabs_due = far();
+                    let record = self.record(self.id.to_string(), 1024);
+                    self.upload(TABS, vec![record]).await;
+                }
+                _ = sleep_until(history_due) => {
+                    history_due = far();
+                    let visits = std::mem::take(&mut pending_visits).clamp(1, 50);
+                    let records = (0..visits)
+                        .map(|_| {
+                            self.history_counter += 1;
+                            let id = format!("v{}-{}", self.id.simple(), self.history_counter);
+                            self.record(id, 256)
+                        })
+                        .collect();
+                    self.upload(HISTORY, records).await;
+                }
+                _ = sleep_until(bookmarks_due) => {
+                    bookmarks_due = far();
+                    let id = format!("b{}", (self.rng.next_f64() * 50.0) as u32);
+                    let record = self.record(id, 256);
+                    self.upload(BOOKMARKS, vec![record]).await;
+                }
+            }
+        }
+        let _ = ws.close(None).await;
+        self.shared.connected.fetch_sub(1, Ordering::Relaxed);
+    }
+}

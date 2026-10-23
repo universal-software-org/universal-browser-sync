@@ -228,4 +228,24 @@ mod tests {
         t.succeeded("a");
         assert!(t.check("a").is_ok());
     }
+
+    #[test]
+    fn login_throttle_bounds_tracked_keys() {
+        let t = LoginThrottle::new(3);
+        for i in 0..THROTTLE_MAX_KEYS {
+            t.check(&i.to_string()).unwrap();
+        }
+        // A flood of made-up logins can't grow the map; known keys still work.
+        assert!(matches!(t.check("new"), Err(ApiError::RateLimited)));
+        assert!(t.check("0").is_ok());
+        // Once the window has passed, pruning frees the space again.
+        for (_, since) in t.failures.lock().unwrap().values_mut() {
+            *since = since
+                .checked_sub(THROTTLE_WINDOW)
+                .expect("uptime over a minute");
+        }
+        t.prune();
+        assert!(t.failures.lock().unwrap().is_empty());
+        assert!(t.check("new").is_ok());
+    }
 }

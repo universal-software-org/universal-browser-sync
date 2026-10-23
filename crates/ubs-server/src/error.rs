@@ -115,3 +115,31 @@ impl IntoResponse for ApiError {
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pool_exhaustion_asks_clients_to_retry() {
+        let err = ApiError::from(sqlx::Error::PoolTimedOut);
+        assert!(matches!(err, ApiError::Busy));
+        let resp = err.into_response();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(resp.headers()[axum::http::header::RETRY_AFTER], "2");
+    }
+
+    #[test]
+    fn other_database_errors_are_internal_and_hide_details() {
+        let err = ApiError::from(sqlx::Error::Protocol("secret detail".into()));
+        assert!(matches!(err, ApiError::Internal(_)));
+        assert_eq!(err.to_string(), "internal server error");
+        let resp = err.into_response();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(
+            resp.headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .is_none()
+        );
+    }
+}

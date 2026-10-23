@@ -25,6 +25,26 @@ jobs:
       - run: cargo test --workspace --release
       - run: wasm-pack test --node --release crates/ubs-wasm
 
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      # The CLI entry points (main.rs) have no tests; everything else must stay covered.
+      - run: >-
+          cargo llvm-cov --workspace --lcov --output-path lcov.info
+          --ignore-filename-regex '(^|/)main\.rs$' --fail-under-lines 91
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lcov
+          path: lcov.info
+
   extension:
     runs-on: ubuntu-latest
     defaults:

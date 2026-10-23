@@ -77,6 +77,10 @@ Users can also delete their own account from the extension's settings.
 
 ## Running a hosted service
 
+How many users one server holds, what runs out first and what to tune is in
+[performance.md](performance.md); in short, about 20,000 active two-browser
+users fit comfortably, and memory per push connection is the first limit.
+
 - **Several replicas** can share one Postgres. Push notifications go through
   Postgres `LISTEN/NOTIFY`, so a client connected to any replica hears about
   writes made through any other. No sticky sessions are needed.

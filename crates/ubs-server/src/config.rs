@@ -26,6 +26,10 @@ pub struct Limits {
     /// Storage per account unless overridden per account.
     pub default_quota_bytes: i64,
     pub max_push_connections_per_account: usize,
+    /// How often the server pings an open push connection. Every tenth ping
+    /// also re-checks that the device still exists, in case its revocation
+    /// notification was missed.
+    pub push_ping_interval: std::time::Duration,
     /// Requests per minute per client IP to sign-up, login, recovery and pairing creation.
     pub auth_requests_per_minute: u32,
     /// Requests per minute per client IP to everything else.
@@ -50,6 +54,7 @@ impl Default for Limits {
             command_ttl_secs: 14 * 24 * 3600,
             default_quota_bytes: 100 * 1024 * 1024,
             max_push_connections_per_account: 20,
+            push_ping_interval: std::time::Duration::from_secs(30),
             auth_requests_per_minute: 30,
             requests_per_minute: 1200,
             login_failures_per_minute: 10,

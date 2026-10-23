@@ -13,16 +13,16 @@ use std::future::Future;
 use futures_util::{SinkExt, StreamExt};
 use postgresql_embedded::PostgreSQL;
 use sqlx::PgPool;
-use sqlx::postgres::PgPoolOptions;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use ubs_client::{Client, NewDevicePairing, PairingProgress, PlainRecord, Session};
 use ubs_proto::{
-    Browser, ClientMessage, DeviceMeta, KdfParams, LoginRequest, PushMessage, RecordQuery,
-    RecordUpload, SignupRequest,
+    Browser, ChangePassphraseRequest, ClientMessage, DeleteAccountRequest, DeviceMeta, KdfParams,
+    LoginRequest, NewPassphrase, PairingCreate, PushMessage, RecordQuery, RecordUpload,
+    RecoverStartRequest, SignupRequest,
 };
 use ubs_server::config::{Limits, Registration};
-use ubs_server::{AppState, MIGRATOR, Settings, Store};
+use ubs_server::{AppState, Settings, Store};
 
 const PASS: &str = "correct horse battery staple";
 
@@ -67,13 +67,11 @@ impl Postgres {
             .admin_url
             .rsplit_once('/')
             .expect("URL has a database path");
-        let pool = PgPoolOptions::new()
-            .max_connections(10)
-            .connect(&format!("{base}/{name}"))
+        Store::connect(&format!("{base}/{name}"), 10)
             .await
-            .expect("connect");
-        MIGRATOR.run(&pool).await.expect("migrate");
-        pool
+            .expect("connect and migrate")
+            .pool()
+            .clone()
     }
 }
 
@@ -94,11 +92,13 @@ impl TestServer {
 
     async fn serve(db: PgPool, registration: Registration, limits: Limits) -> TestServer {
         let settings = Settings {
-            server_secret: b"test-secret-test-secret-test-secret".to_vec(),
             registration,
-            limits,
-            trust_proxy: false,
+            ..test_settings(limits)
         };
+        Self::serve_with(db, settings).await
+    }
+
+    async fn serve_with(db: PgPool, settings: Settings) -> TestServer {
         let (router, _) = ubs_server::app(AppState::new(Store::new(db.clone()), settings));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -136,6 +136,15 @@ impl TestServer {
         Session::login(self.client(), login, PASS, device("second"))
             .await
             .expect("login")
+    }
+}
+
+fn test_settings(limits: Limits) -> Settings {
+    Settings {
+        server_secret: b"test-secret-test-secret-test-secret".to_vec(),
+        registration: Registration::Open,
+        limits,
+        trust_proxy: false,
     }
 }
 
@@ -256,6 +265,18 @@ async fn api() {
     scenario("push connection cap", push_connection_cap(&pg)).await;
     scenario("purge of expired data", purge(&pg)).await;
     scenario("health, metrics and admin", health_metrics_admin(&pg)).await;
+    scenario("push listener recovers", push_listener_recovers(&pg)).await;
+    scenario(
+        "push re-checks revoked devices",
+        push_rechecks_revocation(&pg),
+    )
+    .await;
+    scenario("last seen refreshes when stale", last_seen_refreshes(&pg)).await;
+    scenario("pairing token reuse", pairing_token_reuse(&pg)).await;
+    scenario("key and record length checks", length_checks(&pg)).await;
+    scenario("trusted proxy addresses", trusted_proxy(&pg)).await;
+    scenario("background maintenance", background_maintenance(&pg)).await;
+    scenario("health check without a database", health_without_db(&pg)).await;
 }
 
 async fn used_bytes(db: &PgPool, login: &str) -> i64 {
@@ -1969,4 +1990,307 @@ async fn account_deletion(pg: &Postgres) {
     assert_eq!(counts, (0, 0, 0));
     // The login is free again.
     srv.signup("gone@example.com").await;
+}
+
+/// `(status, error code)` of a failed request.
+fn rejection<T: std::fmt::Debug>(
+    result: Result<T, ubs_client::ClientError>,
+) -> (Option<u16>, String) {
+    let err = result.expect_err("request should fail");
+    (
+        err.status().map(|s| s.as_u16()),
+        err.code().unwrap_or_default().to_owned(),
+    )
+}
+
+fn bad_request() -> (Option<u16>, String) {
+    (Some(400), "bad_request".into())
+}
+
+async fn push_listener_recovers(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("ws-listener@example.com").await;
+    let b = srv.login("ws-listener@example.com").await;
+    let mut wb = push_channel(&b).await;
+
+    // A malformed notification is skipped, not fatal.
+    sqlx::query("SELECT pg_notify('ubs_events', 'not json')")
+        .execute(&srv.db)
+        .await
+        .unwrap();
+    // Drop the listener's connection, as a database restart would.
+    let killed: Vec<bool> = sqlx::query_scalar(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+         WHERE datname = current_database() AND query ILIKE 'LISTEN%'",
+    )
+    .fetch_all(&srv.db)
+    .await
+    .unwrap();
+    assert_eq!(killed, [true], "one listener per server");
+    // Anything sent while it was away is lost, so every client is told to resync.
+    assert_eq!(
+        next_push(&mut wb).await,
+        Some(PushMessage::Changed {
+            collections: vec![]
+        })
+    );
+    // And it delivers again.
+    a.push("bookmarks", &[rec("r", "x")], None).await.unwrap();
+    assert_eq!(
+        next_push(&mut wb).await,
+        Some(PushMessage::Changed {
+            collections: vec!["bookmarks".into()]
+        })
+    );
+}
+
+async fn push_rechecks_revocation(pg: &Postgres) {
+    let limits = Limits {
+        push_ping_interval: std::time::Duration::from_millis(20),
+        ..test_limits()
+    };
+    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let a = srv.signup("ws-recheck@example.com").await;
+    let mut wa = push_channel(&a).await;
+    // Revoked without a notification, as if it had been lost.
+    sqlx::query("DELETE FROM devices WHERE id = $1")
+        .bind(uuid::Uuid::parse_str(&a.device_id).unwrap())
+        .execute(&srv.db)
+        .await
+        .unwrap();
+    assert_eq!(next_push(&mut wa).await, Some(PushMessage::DeviceRevoked));
+    assert_eq!(next_push(&mut wa).await, None, "then the server closes");
+}
+
+async fn last_seen_refreshes(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("last-seen@example.com").await;
+    let id = uuid::Uuid::parse_str(&a.device_id).unwrap();
+    sqlx::query("UPDATE devices SET last_seen = now() - interval '10 minutes' WHERE id = $1")
+        .bind(id)
+        .execute(&srv.db)
+        .await
+        .unwrap();
+    a.client.devices().await.unwrap();
+    let fresh: bool = sqlx::query_scalar(
+        "SELECT last_seen > now() - interval '1 minute' FROM devices WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&srv.db)
+    .await
+    .unwrap();
+    assert!(fresh, "a request after five minutes updates last_seen");
+}
+
+/// The new device picks its own token, so two pairings can name the same one.
+async fn pairing_token_reuse(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("pair-reuse@example.com").await;
+    let fresh = srv.client();
+    let create = |public_key: Vec<u8>, token_hash: Vec<u8>| {
+        let fresh = fresh.clone();
+        async move {
+            fresh
+                .pairing_create(&PairingCreate {
+                    public_key,
+                    token_hash,
+                })
+                .await
+        }
+    };
+    let token_hash = vec![7u8; 32];
+    let one = create(vec![1; 32], token_hash.clone()).await.unwrap();
+    let two = create(vec![1; 32], token_hash.clone()).await.unwrap();
+    for channel in [&one, &two] {
+        a.client
+            .pairing_join(&channel.channel_id, vec![2; 32])
+            .await
+            .unwrap();
+    }
+    a.client
+        .pairing_complete(&one.channel_id, vec![0; 73])
+        .await
+        .unwrap();
+    let in_use = (Some(409), "token_in_use".to_owned());
+    assert_eq!(
+        rejection(
+            a.client
+                .pairing_complete(&two.channel_id, vec![0; 73])
+                .await
+        ),
+        in_use
+    );
+    assert_eq!(
+        rejection(create(vec![1; 32], token_hash).await),
+        in_use,
+        "a registered token can't open a new pairing"
+    );
+
+    // Malformed keys are refused up front.
+    assert_eq!(
+        rejection(create(vec![1; 31], vec![1; 32]).await),
+        bad_request()
+    );
+    assert_eq!(
+        rejection(a.client.pairing_join(&two.channel_id, vec![2; 31]).await),
+        bad_request()
+    );
+    assert_eq!(
+        rejection(
+            a.client
+                .pairing_complete(&two.channel_id, vec![0; 10])
+                .await
+        ),
+        bad_request()
+    );
+}
+
+async fn length_checks(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let login = "lengths@example.com";
+    let a = srv.signup(login).await;
+    let c = srv.client();
+    assert_eq!(
+        rejection(
+            c.login(&LoginRequest {
+                login: login.into(),
+                auth_key: vec![0; 31],
+            })
+            .await
+        ),
+        bad_request()
+    );
+    assert_eq!(
+        rejection(
+            c.recover_start(&RecoverStartRequest {
+                login: login.into(),
+                recovery_auth_key: vec![0; 5],
+            })
+            .await
+        ),
+        bad_request()
+    );
+    assert_eq!(
+        rejection(
+            a.client
+                .delete_account(&DeleteAccountRequest {
+                    auth_key: vec![0; 5]
+                })
+                .await
+        ),
+        bad_request()
+    );
+    let kdf = a.client.me().await.unwrap().kdf;
+    assert_eq!(
+        rejection(
+            a.client
+                .change_passphrase(&ChangePassphraseRequest {
+                    current_auth_key: vec![0; 32],
+                    new: NewPassphrase {
+                        salt: vec![0; 15],
+                        kdf,
+                        auth_key: vec![0; 32],
+                        wrapped_ak: vec![0; 73],
+                    },
+                    revoke_other_devices: false,
+                })
+                .await
+        ),
+        bad_request()
+    );
+    let record = |payload: Vec<u8>, ttl_secs| RecordUpload {
+        id: "r".into(),
+        schema: 1,
+        deleted: false,
+        payload,
+        ttl_secs,
+    };
+    for bad in [
+        record(vec![1], Some(3_000_000_000)),
+        record(vec![], None), // only tombstones may be empty
+    ] {
+        assert_eq!(
+            rejection(a.client.upload_records("tabs", &[bad], None).await),
+            bad_request()
+        );
+    }
+}
+
+async fn trusted_proxy(pg: &Postgres) {
+    let settings = Settings {
+        trust_proxy: true,
+        ..test_settings(Limits {
+            auth_requests_per_minute: 2,
+            ..test_limits()
+        })
+    };
+    let srv = TestServer::serve_with(pg.fresh_db().await, settings).await;
+    let http = reqwest::Client::new();
+    let prelogin = |forwarded: &'static str| {
+        let req = http
+            .post(format!("{}/v1/auth/prelogin", srv.url))
+            .header("x-forwarded-for", forwarded)
+            .json(&serde_json::json!({ "login": "someone@example.com" }));
+        async move { req.send().await.unwrap().status().as_u16() }
+    };
+    assert_eq!(prelogin("198.51.100.1").await, 200);
+    assert_eq!(prelogin("198.51.100.1").await, 200);
+    assert_eq!(prelogin("198.51.100.1").await, 429);
+    assert_eq!(
+        prelogin("198.51.100.2").await,
+        200,
+        "each client has its own budget"
+    );
+    // Only the address the proxy appended counts; a client can't prepend its own.
+    assert_eq!(prelogin("192.0.2.77, 198.51.100.1").await, 429);
+}
+
+async fn background_maintenance(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("bg-purge@example.com").await;
+    a.client
+        .upload_records(
+            "tabs",
+            &[RecordUpload {
+                id: "t".into(),
+                schema: 1,
+                deleted: false,
+                payload: vec![1; 10],
+                ttl_secs: Some(60),
+            }],
+            None,
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE records SET ttl_expires = now() - interval '1 second'")
+        .execute(&srv.db)
+        .await
+        .unwrap();
+    let state = AppState::new(srv.store(), test_settings(test_limits()));
+    ubs_server::maintenance::spawn(state, std::time::Duration::from_millis(50));
+    for _ in 0..100 {
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM records")
+            .fetch_one(&srv.db)
+            .await
+            .unwrap();
+        if left == 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the background job did not purge the expired record");
+}
+
+async fn health_without_db(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let health = || async {
+        reqwest::get(format!("{}/healthz", srv.url))
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    assert_eq!(health().await, 200);
+    srv.db.close().await;
+    assert_eq!(health().await, 503);
 }

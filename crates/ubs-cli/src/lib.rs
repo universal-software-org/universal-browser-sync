@@ -74,6 +74,15 @@ impl Client {
         }
     }
 
+    /// Like [`Client::new`], but sending through `http`, e.g. one bound to a
+    /// particular local address.
+    pub fn with_http(base: impl Into<String>, http: reqwest::Client) -> Self {
+        Client {
+            http,
+            ..Client::new(base)
+        }
+    }
+
     pub fn with_token(mut self, token: impl Into<String>) -> Self {
         self.token = Some(token.into());
         self

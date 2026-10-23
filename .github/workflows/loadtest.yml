@@ -1,0 +1,32 @@
+name: Load test
+
+# Too slow and noisy for every push: run it on demand and weekly, and compare
+# the reports over time.
+on:
+  workflow_dispatch:
+    inputs:
+      stages:
+        description: Users per stage
+        default: "200,1000"
+      hold:
+        description: Seconds per stage
+        default: "20"
+  schedule:
+    - cron: "0 4 * * 1"
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/loadtest.sh ramp --stages "${{ inputs.stages || '200,1000' }}" --hold "${{ inputs.hold || '20' }}"
+      - run: scripts/loadtest.sh storm --users 1000 --timeout 60
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: loadtest-report
+          path: |
+            target/loadtest/report-*
+            target/loadtest/server.log
