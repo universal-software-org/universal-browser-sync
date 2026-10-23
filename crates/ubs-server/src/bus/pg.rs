@@ -13,14 +13,19 @@ use sqlx::postgres::PgListener;
 use crate::error::ApiResult;
 use crate::push::{Event, Hub};
 
-const CHANNEL: &str = "ubs_events";
+pub(crate) const CHANNEL: &str = "ubs_events";
+
+/// The `pg_notify` payload for `event`, for writes that send it as part of a
+/// larger statement.
+pub(crate) fn payload(event: &Event) -> ApiResult<String> {
+    Ok(serde_json::to_string(event).map_err(anyhow::Error::from)?)
+}
 
 /// Queues `event` for delivery when `conn`'s transaction commits.
 pub(crate) async fn notify(conn: &mut sqlx::PgConnection, event: &Event) -> ApiResult<()> {
-    let payload = serde_json::to_string(event).map_err(anyhow::Error::from)?;
     sqlx::query("SELECT pg_notify($1, $2)")
         .bind(CHANNEL)
-        .bind(payload)
+        .bind(payload(event)?)
         .execute(conn)
         .await?;
     Ok(())

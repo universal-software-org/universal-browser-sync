@@ -1,12 +1,12 @@
 use ubs_proto::{CollectionInfo, PushMessage, Record, RecordUpload};
 use uuid::Uuid;
 
-use super::{PgStore, emit, lock_account};
-use crate::RECORD_OVERHEAD_BYTES;
+use super::{PgStore, lock_account};
 use crate::error::{ApiError, ApiResult};
 use crate::push::Event;
 use crate::routes::now_ms;
 use crate::store::{Committed, RecordStore, Upload, rules};
+use crate::{RECORD_OVERHEAD_BYTES, bus};
 
 impl RecordStore for PgStore {
     async fn list_collections(&self, account_id: Uuid) -> ApiResult<Vec<CollectionInfo>> {
@@ -33,43 +33,49 @@ impl RecordStore for PgStore {
         after_id: Option<&str>,
         fetch: i64,
     ) -> ApiResult<(i64, Vec<Record>)> {
-        let mut tx = self.pool.begin().await?;
-        // Read the collection timestamp and records in one snapshot so they agree.
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            .execute(&mut *tx)
-            .await?;
-        let last_modified: i64 = sqlx::query_scalar(
-            "SELECT last_modified FROM collections WHERE account_id = $1 AND name = $2",
-        )
-        .bind(account_id)
-        .bind(collection)
-        .fetch_optional(&mut *tx)
-        .await?
-        .unwrap_or(0);
-        let rows: Vec<(String, i64, i16, bool, Vec<u8>)> = sqlx::query_as(
-            "SELECT id, modified, schema, deleted, payload FROM records
-             WHERE account_id = $1 AND collection = $2
-               AND (ttl_expires IS NULL OR ttl_expires > now())
-               AND (modified > $3 OR (modified = $3 AND $4::text IS NOT NULL AND id > $4))
-             ORDER BY modified, id
-             LIMIT $5",
+        // One statement is one snapshot, so the collection's timestamp and its
+        // records agree without a transaction. The outer row exists even when
+        // no records match, to carry the timestamp.
+        type Row = (
+            i64,
+            Option<String>,
+            Option<i64>,
+            Option<i16>,
+            Option<bool>,
+            Option<Vec<u8>>,
+        );
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT c.last_modified, r.id, r.modified, r.schema, r.deleted, r.payload
+             FROM (SELECT coalesce((SELECT last_modified FROM collections
+                                    WHERE account_id = $1 AND name = $2), 0) AS last_modified) c
+             LEFT JOIN LATERAL (
+                 SELECT id, modified, schema, deleted, payload FROM records
+                 WHERE account_id = $1 AND collection = $2
+                   AND (ttl_expires IS NULL OR ttl_expires > now())
+                   AND (modified > $3 OR (modified = $3 AND $4::text IS NOT NULL AND id > $4))
+                 ORDER BY modified, id
+                 LIMIT $5
+             ) r ON true
+             ORDER BY r.modified, r.id",
         )
         .bind(account_id)
         .bind(collection)
         .bind(since)
         .bind(after_id)
         .bind(fetch)
-        .fetch_all(&mut *tx)
+        .fetch_all(&self.pool)
         .await?;
-        tx.commit().await?;
+        let last_modified = rows.first().map_or(0, |r| r.0);
         let records = rows
             .into_iter()
-            .map(|(id, modified, schema, deleted, payload)| Record {
-                id,
-                modified,
-                schema: schema as u16,
-                deleted,
-                payload,
+            .filter_map(|(_, id, modified, schema, deleted, payload)| {
+                Some(Record {
+                    id: id?,
+                    modified: modified?,
+                    schema: schema? as u16,
+                    deleted: deleted?,
+                    payload: payload?,
+                })
             })
             .collect();
         Ok((last_modified, records))
@@ -96,24 +102,13 @@ impl RecordStore for PgStore {
         .bind(account_id)
         .fetch_one(&mut *tx)
         .await?;
-        if let Some(since) = if_unmodified_since {
-            let collection_last: Option<i64> = sqlx::query_scalar(
-                "SELECT last_modified FROM collections WHERE account_id = $1 AND name = $2",
-            )
-            .bind(account_id)
-            .bind(collection)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if collection_last.is_some_and(|last| last > since) {
-                return Err(ApiError::PreconditionFailed);
-            }
-        }
-
-        // Storage accounting: what this batch adds minus what it replaces.
+        // The precondition and the bytes this batch replaces, read after the
+        // lock so no other writer can change them before the write.
         let ids: Vec<&str> = batch.iter().map(|r| r.id.as_str()).collect();
-        let replaced: i64 = sqlx::query_scalar(
-            "SELECT coalesce(sum(octet_length(payload) + $4), 0)::bigint FROM records
-             WHERE account_id = $1 AND collection = $2 AND id = ANY($3)",
+        let (collection_last, replaced): (Option<i64>, i64) = sqlx::query_as(
+            "SELECT (SELECT last_modified FROM collections WHERE account_id = $1 AND name = $2),
+                    (SELECT coalesce(sum(octet_length(payload) + $4), 0)::bigint FROM records
+                     WHERE account_id = $1 AND collection = $2 AND id = ANY($3))",
         )
         .bind(account_id)
         .bind(collection)
@@ -121,6 +116,10 @@ impl RecordStore for PgStore {
         .bind(RECORD_OVERHEAD_BYTES)
         .fetch_one(&mut *tx)
         .await?;
+        if if_unmodified_since.is_some_and(|since| collection_last.is_some_and(|last| last > since))
+        {
+            return Err(ApiError::PreconditionFailed);
+        }
         let used_after = rules::usage_after(
             used,
             replaced,
@@ -129,35 +128,15 @@ impl RecordStore for PgStore {
         )?;
 
         let modified = rules::next_modified(now_ms(), account_last);
-        sqlx::query(
-            "UPDATE accounts SET last_modified = $2, used_bytes = greatest($3, 0) WHERE id = $1",
-        )
-        .bind(account_id)
-        .bind(modified)
-        .bind(used_after)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "INSERT INTO collections (account_id, name, last_modified) VALUES ($1, $2, $3)
-             ON CONFLICT (account_id, name) DO UPDATE SET last_modified = EXCLUDED.last_modified",
-        )
-        .bind(account_id)
-        .bind(collection)
-        .bind(modified)
-        .execute(&mut *tx)
-        .await?;
-        upsert_records(&mut tx, account_id, collection, modified, batch).await?;
-        let mut events = Vec::with_capacity(1);
-        emit(
-            &mut tx,
-            &mut events,
-            changed(account_id, device_id, collection),
+        let event = changed(account_id, device_id, collection);
+        write_batch(
+            &mut tx, account_id, collection, modified, used_after, batch, &event,
         )
         .await?;
         tx.commit().await?;
         Ok(Committed {
             value: modified,
-            events,
+            events: vec![event],
         })
     }
 
@@ -169,30 +148,31 @@ impl RecordStore for PgStore {
     ) -> ApiResult<Committed<()>> {
         let mut tx = self.pool.begin().await?;
         lock_account(&mut tx, account_id).await?;
+        // Freeing the storage, deleting (records cascade) and notifying, in one
+        // statement; the sum reads the records before the delete removes them.
+        let event = changed(account_id, device_id, collection);
         sqlx::query(
-            "UPDATE accounts SET used_bytes = greatest(used_bytes - (
-                 SELECT coalesce(sum(octet_length(payload) + $3), 0)::bigint FROM records WHERE account_id = $1 AND collection = $2
-             ), 0) WHERE id = $1",
+            "WITH freed AS (
+                 UPDATE accounts SET used_bytes = greatest(used_bytes - (
+                     SELECT coalesce(sum(octet_length(payload) + $3), 0)::bigint FROM records
+                     WHERE account_id = $1 AND collection = $2
+                 ), 0) WHERE id = $1
+             ),
+             gone AS (DELETE FROM collections WHERE account_id = $1 AND name = $2)
+             SELECT pg_notify($4, $5)",
         )
         .bind(account_id)
         .bind(collection)
         .bind(RECORD_OVERHEAD_BYTES)
+        .bind(bus::pg::CHANNEL)
+        .bind(bus::pg::payload(&event)?)
         .execute(&mut *tx)
         .await?;
-        sqlx::query("DELETE FROM collections WHERE account_id = $1 AND name = $2")
-            .bind(account_id)
-            .bind(collection)
-            .execute(&mut *tx)
-            .await?;
-        let mut events = Vec::with_capacity(1);
-        emit(
-            &mut tx,
-            &mut events,
-            changed(account_id, device_id, collection),
-        )
-        .await?;
         tx.commit().await?;
-        Ok(Committed { value: (), events })
+        Ok(Committed {
+            value: (),
+            events: vec![event],
+        })
     }
 }
 
@@ -208,12 +188,18 @@ fn changed(account_id: Uuid, writer: Uuid, collection: &str) -> Event {
     }
 }
 
-async fn upsert_records(
+/// Every write of an upload in one statement: the account's timestamp and
+/// usage, the collection's timestamp, the records, and the push notification
+/// (delivered on commit). Foreign keys are checked at the end of the
+/// statement, by which time the collection row exists.
+async fn write_batch(
     tx: &mut sqlx::PgConnection,
     account_id: Uuid,
     collection: &str,
     modified: i64,
+    used_after: i64,
     batch: Vec<RecordUpload>,
+    event: &Event,
 ) -> ApiResult<()> {
     let mut ids = Vec::with_capacity(batch.len());
     let mut schemas = Vec::with_capacity(batch.len());
@@ -228,22 +214,35 @@ async fn upsert_records(
         ttls.push(r.ttl_secs.map(|s| s as i32));
     }
     sqlx::query(
-        "INSERT INTO records (account_id, collection, id, modified, schema, deleted, payload, ttl_expires)
-         SELECT $1, $2, b.id, $3, b.schema, b.deleted, b.payload,
-                CASE WHEN b.ttl IS NULL THEN NULL ELSE now() + make_interval(secs => b.ttl) END
-         FROM unnest($4::text[], $5::smallint[], $6::bool[], $7::bytea[], $8::int[]) AS b(id, schema, deleted, payload, ttl)
-         ON CONFLICT (account_id, collection, id) DO UPDATE SET
-             modified = EXCLUDED.modified, schema = EXCLUDED.schema, deleted = EXCLUDED.deleted,
-             payload = EXCLUDED.payload, ttl_expires = EXCLUDED.ttl_expires",
+        "WITH account AS (
+             UPDATE accounts SET last_modified = $3, used_bytes = greatest($4, 0) WHERE id = $1
+         ),
+         collection AS (
+             INSERT INTO collections (account_id, name, last_modified) VALUES ($1, $2, $3)
+             ON CONFLICT (account_id, name) DO UPDATE SET last_modified = EXCLUDED.last_modified
+         ),
+         upserted AS (
+             INSERT INTO records (account_id, collection, id, modified, schema, deleted, payload, ttl_expires)
+             SELECT $1, $2, b.id, $3, b.schema, b.deleted, b.payload,
+                    CASE WHEN b.ttl IS NULL THEN NULL ELSE now() + make_interval(secs => b.ttl) END
+             FROM unnest($5::text[], $6::smallint[], $7::bool[], $8::bytea[], $9::int[]) AS b(id, schema, deleted, payload, ttl)
+             ON CONFLICT (account_id, collection, id) DO UPDATE SET
+                 modified = EXCLUDED.modified, schema = EXCLUDED.schema, deleted = EXCLUDED.deleted,
+                 payload = EXCLUDED.payload, ttl_expires = EXCLUDED.ttl_expires
+         )
+         SELECT pg_notify($10, $11)",
     )
     .bind(account_id)
     .bind(collection)
     .bind(modified)
+    .bind(used_after)
     .bind(ids)
     .bind(schemas)
     .bind(deleted)
     .bind(payloads)
     .bind(ttls)
+    .bind(bus::pg::CHANNEL)
+    .bind(bus::pg::payload(event)?)
     .execute(&mut *tx)
     .await?;
     Ok(())

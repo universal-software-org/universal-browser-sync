@@ -56,12 +56,17 @@ channels used 10.7 GB.
 
 ### Request throughput (`--speed 10 ramp`)
 
-| simulated browsers | equivalent users | req/s | p99 | result |
+Before and after cutting database round trips (see point 2 below), with the
+default pool of 20 connections and with 60:
+
+| simulated browsers | equivalent users | before, pool 20 | after, pool 20 | after, pool 60 |
 |---|---|---|---|---|
-| 2,000 | 10,000 | 1,192 | 6 ms | pass |
-| 5,000 | 25,000 | 3,020 | 11 ms | pass |
-| 10,000 | 50,000 | 3,900 | 2.4 s | queueing |
-| 10,000, pool of 60 | 50,000 | 5,228 | 1.5 s | queueing |
+| 5,000 | 25,000 | 3,007 req/s, p99 11 ms | 3,034 req/s, p99 6 ms | – |
+| 10,000 | 50,000 | 3,821 req/s, p99 2.5 s | 5,014 req/s, p99 1.6 s | 6,028 req/s, p99 25 ms |
+| 15,000 | 75,000 | – | – | 6,637 req/s, p99 2.1 s |
+
+A "p99" in seconds means requests were queueing for a database connection:
+the offered load was past what the pool could serve.
 
 ### Everyone reconnects at once (`storm`)
 
@@ -102,25 +107,37 @@ affected.
 
    Latency was unchanged. At this rate 100,000 open channels need under 1 GB,
    so memory no longer limits a server before the database does.
-2. **Database round trips, at about 4,000 req/s.** With a pool of 20, past
-   about 3,000–4,000 req/s, requests wait 2–3 s for a database connection
-   while the server uses only 2 CPU cores. A pool of 60 gave 34% more
-   throughput (`UBS_DB_MAX_CONNECTIONS`). Even then neither the server (3
-   cores) nor Postgres (about 5) was CPU-bound. The next suspects, not
-   confirmed, are serialization inside Postgres: `NOTIFY` takes a global lock
-   at commit, and every commit waits for a WAL flush.
+2. **Database round trips: was about 3,800 req/s, now about 5,000 with the
+   default pool and 6,600 with a pool of 60.** Past this point requests wait
+   for one of the pool's connections while the server uses only 2–3 CPU
+   cores. Two changes raised it:
+   - **Fewer round trips.** A pull is one statement, which is its own
+     consistent snapshot, so it needs no transaction (6 round trips → 2,
+     counting authentication). An upload's writes and its push notification go
+     in one statement (9–10 → 6), and a collection delete's too (6 → 4).
+     Below saturation this also halved latency.
+   - **A bigger pool.** `UBS_DB_MAX_CONNECTIONS` defaults to 20 per replica.
+     Raise it if Postgres can take the connections: the sum over all replicas,
+     plus one listener each, must stay under Postgres's `max_connections`
+     (100 by default). 60 gave about 20% more on top of the fewer round trips.
+
+   Even at the ceiling neither the server nor Postgres was CPU-bound. The next
+   suspects, not confirmed, are serialization inside Postgres: `NOTIFY` takes
+   a global lock at commit, and every commit waits for a WAL flush.
 3. **Logins, at about 415/s.** This is Argon2 by design, and the server sheds
    the excess cleanly.
 
 At the modelled activity, a user makes about 0.12 requests per second, so
-4,000 req/s corresponds to roughly 30,000 active users per server. Idle
+5,000 req/s corresponds to roughly 40,000 active users per server with the
+default pool, and 6,600 to about 55,000 with a pool of 60. Idle
 browsers sync every 5 minutes, about a tenth of that load. Since the buffer
 fix, database throughput, not memory, is the binding limit.
 
 ## Scaling past one server
 
-- **Tune first.** Raise `UBS_DB_MAX_CONNECTIONS` to what Postgres can take. Tune Postgres itself:
-  `shared_buffers`, `synchronous_commit`, faster storage.
+- **Tune first.** Raise `UBS_DB_MAX_CONNECTIONS` to what Postgres can take
+  (point 2). Tune Postgres itself: `shared_buffers`, `synchronous_commit`,
+  faster storage.
 - **Then add replicas.** Replicas share Postgres and spread connections and
   CPU. They don't add database throughput, because every write still goes
   through one primary and one `NOTIFY` queue.

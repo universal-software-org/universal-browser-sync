@@ -57,7 +57,7 @@ Manager otherwise tries to pull it first.
 | `UBS_RATE_PER_MIN` | `1200` | Per-IP limit on everything else. IPv6 clients are limited per /64. |
 | `UBS_LOGIN_FAILURES_PER_MIN` | `10` | Failed passphrase or recovery checks per login per minute; further attempts are refused until the minute is up, from any address. |
 | `UBS_METRICS_BIND` | off | Address for Prometheus `/metrics`. Keep it private. |
-| `UBS_DB_MAX_CONNECTIONS` | `20` | Postgres pool size per replica. |
+| `UBS_DB_MAX_CONNECTIONS` | `20` | Postgres pool size per replica. The pool is the first throughput limit, so raise it on a busy server, keeping the total over all replicas (plus one push listener each) under Postgres's `max_connections`; see [performance.md](performance.md). |
 | `UBS_LOG_JSON` | off | JSON log lines. Logs never contain payloads. |
 
 ## Administration
@@ -79,7 +79,7 @@ Users can also delete their own account from the extension's settings.
 
 How many users one server holds, what runs out first and what to tune is in
 [performance.md](performance.md); in short, 20,000 active two-browser users
-fit comfortably, and database throughput (about 4,000 requests per second
+fit comfortably, and database throughput (about 5,000 requests per second
 with the default pool) is the first limit.
 
 - **Several replicas** can share one Postgres. Push notifications go through
