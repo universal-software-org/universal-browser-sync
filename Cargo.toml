@@ -2,6 +2,9 @@
 resolver = "3"
 members = ["crates/ubs-cli", "crates/ubs-crypto", "crates/ubs-proto", "crates/ubs-server", "crates/ubs-wasm"]
 
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
 [workspace.package]
 edition = "2024"
 license = "AGPL-3.0-or-later"

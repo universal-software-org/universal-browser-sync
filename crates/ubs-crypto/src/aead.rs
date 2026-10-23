@@ -8,6 +8,7 @@
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use rand_core::{OsRng, RngCore};
+use zeroize::Zeroizing;
 
 use crate::{Error, KEY_LEN, Result};
 
@@ -63,7 +64,11 @@ pub(crate) fn padded_len(data_len: usize) -> usize {
 /// Like [`seal`], but writes a version-2 envelope with a padded plaintext.
 pub(crate) fn seal_padded(key: &[u8; KEY_LEN], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
     let mut framed = vec![0u8; padded_len(plaintext.len())];
-    framed[..LEN_PREFIX].copy_from_slice(&(plaintext.len() as u32).to_be_bytes());
+    framed[..LEN_PREFIX].copy_from_slice(
+        &u32::try_from(plaintext.len())
+            .expect("records are far below 4 GiB")
+            .to_be_bytes(),
+    );
     framed[LEN_PREFIX..LEN_PREFIX + plaintext.len()].copy_from_slice(plaintext);
 
     let mut nonce = [0u8; NONCE_LEN];
@@ -108,15 +113,17 @@ pub(crate) fn open(key: &[u8; KEY_LEN], aad: &[u8], envelope: &[u8]) -> Result<V
             .decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad })
             .map_err(|_| Error::Decrypt);
     }
-    let framed = cipher
-        .decrypt(
-            XNonce::from_slice(nonce),
-            Payload {
-                msg: ct,
-                aad: &v2_aad(aad),
-            },
-        )
-        .map_err(|_| Error::Decrypt)?;
+    let framed = Zeroizing::new(
+        cipher
+            .decrypt(
+                XNonce::from_slice(nonce),
+                Payload {
+                    msg: ct,
+                    aad: &v2_aad(aad),
+                },
+            )
+            .map_err(|_| Error::Decrypt)?,
+    );
     let len = framed
         .get(..LEN_PREFIX)
         .and_then(|p| p.try_into().ok())

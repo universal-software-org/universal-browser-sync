@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 ubs-crypto.workspace = true
 ubs-proto = { workspace = true, features = ["openapi"] }

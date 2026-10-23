@@ -1,0 +1,6 @@
+[advisories]
+ignore = [
+    # `rsa` is only in Cargo.lock through sqlx-mysql, which sqlx-macros lists but this
+    # workspace never compiles (`cargo tree -i rsa` is empty). No fixed release exists.
+    "RUSTSEC-2023-0071",
+]

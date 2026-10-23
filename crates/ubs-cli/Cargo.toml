@@ -13,6 +13,9 @@ path = "src/lib.rs"
 name = "ubs"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 ubs-crypto.workspace = true
 ubs-proto.workspace = true
