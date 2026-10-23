@@ -25,9 +25,9 @@ Check it is up: `curl http://127.0.0.1:8080/healthz` prints `ok`.
 | `UBS_DATABASE_URL` | (required) | Postgres URL. Migrations run on start. |
 | `UBS_SERVER_SECRET` | (required) | At least 32 random characters. Keep it stable: it keys the fake salts that stop login enumeration. |
 | `UBS_BIND` | `0.0.0.0:8080` | API listen address. |
-| `UBS_REGISTRATION` | `open` | `open`, `invite` (needs a code) or `closed` (existing accounts only). |
+| `UBS_REGISTRATION` | `open` | `open`, `invite` (needs a code) or `closed` (existing accounts only). With `open`, a taken login is reported at sign-up, so account existence can't be hidden. |
 | `UBS_QUOTA_MIB` | `100` | Default storage per account. |
-| `UBS_TRUST_PROXY` | off | Take client IPs from `X-Forwarded-For`. Turn on only behind a proxy that sets it (compose does). |
+| `UBS_TRUST_PROXY` | off | Take client IPs from `X-Forwarded-For`. Turn on only behind a proxy that sets it (compose does), and never with the app port reachable directly: clients could then pick their own rate-limit key. |
 | `UBS_AUTH_RATE_PER_MIN` | `30` | Per-IP limit on sign-up, login, recovery and opening a pairing. |
 | `UBS_RATE_PER_MIN` | `1200` | Per-IP limit on everything else. IPv6 clients are limited per /64. |
 | `UBS_LOGIN_FAILURES_PER_MIN` | `10` | Failed passphrase or recovery checks per login per minute; further attempts are refused until the minute is up, from any address. |

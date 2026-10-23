@@ -27,6 +27,8 @@ pub enum ApiError {
     QuotaExceeded,
     #[error("too many requests; slow down")]
     RateLimited,
+    #[error("server is busy; retry shortly")]
+    Busy,
     #[error("not found")]
     NotFound,
     #[error("{1}")]
@@ -55,6 +57,7 @@ impl ApiError {
             ApiError::InvalidInvite => (StatusCode::FORBIDDEN, "invalid_invite"),
             ApiError::QuotaExceeded => (StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"),
             ApiError::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+            ApiError::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             ApiError::Conflict(code, _) => (StatusCode::CONFLICT, code),
             ApiError::PreconditionFailed => (StatusCode::PRECONDITION_FAILED, "modified_since"),
@@ -77,7 +80,11 @@ impl IntoResponse for ApiError {
         if let ApiError::Internal(e) = &self {
             tracing::error!(error = %e, "request failed");
         }
-        (status, Json(ErrorBody { error, message: self.to_string() })).into_response()
+        let mut resp = (status, Json(ErrorBody { error, message: self.to_string() })).into_response();
+        if matches!(self, ApiError::Busy) {
+            resp.headers_mut().insert(axum::http::header::RETRY_AFTER, axum::http::HeaderValue::from_static("2"));
+        }
+        resp
     }
 }
 

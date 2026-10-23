@@ -35,7 +35,10 @@ impl Postgres {
         if let Ok(admin_url) = std::env::var("UBS_TEST_DATABASE_URL") {
             return Postgres { admin_url, _embedded: None };
         }
-        let mut pg = PostgreSQL::default();
+        // Every scenario leaves its pool open, so the default of 100 connections runs out.
+        let mut settings = postgresql_embedded::Settings::default();
+        settings.configuration.insert("max_connections".into(), "500".into());
+        let mut pg = PostgreSQL::new(settings);
         pg.setup().await.expect("set up embedded Postgres");
         pg.start().await.expect("start embedded Postgres");
         Postgres { admin_url: pg.settings().url("postgres"), _embedded: Some(pg) }
@@ -151,6 +154,10 @@ async fn api() {
     scenario("tombstones count against the quota", tombstones_are_charged(&pg)).await;
     scenario("failed logins are throttled per login", login_throttle(&pg)).await;
     scenario("invite-only registration", invites(&pg)).await;
+    scenario("invites don't reveal existing logins", invites_dont_reveal_logins(&pg)).await;
+    scenario("device cap", device_cap(&pg)).await;
+    scenario("pending command bytes cap", command_bytes_cap(&pg)).await;
+    scenario("revoking a device drops what it sent", revoked_sender_commands_dropped(&pg)).await;
     scenario("rate limiting", rate_limits(&pg)).await;
     scenario("push connection cap", push_connection_cap(&pg)).await;
     scenario("purge of expired data", purge(&pg)).await;
@@ -233,6 +240,63 @@ async fn invites(pg: &Postgres) {
         .await
         .unwrap();
     assert_eq!(signup(Some(codes[1].clone())).await, Err(Some("invalid_invite".into())), "expired");
+}
+
+async fn invites_dont_reveal_logins(pg: &Postgres) {
+    let srv = TestServer::start(pg, Registration::Invite, test_limits()).await;
+    let codes = ubs_server::admin::create_invites(&srv.db, 1, 7).await.unwrap();
+    let signup = |login: &str, invite: &str| {
+        let client = srv.client();
+        let req = ubs_proto::SignupRequest {
+            login: login.to_owned(),
+            salt: vec![0; 16],
+            kdf: KdfParams { m_cost: 64 * 1024, t_cost: 3, p_cost: 1 },
+            auth_key: vec![1; 32],
+            wrapped_ak: vec![2; 73],
+            wrapped_ak_recovery: vec![3; 73],
+            recovery_auth_key: vec![4; 32],
+            invite: Some(invite.to_owned()),
+        };
+        async move { client.signup(&req).await.map(drop).map_err(|e| e.code().map(str::to_owned)) }
+    };
+    signup("taken@example.com", &codes[0]).await.unwrap();
+    // A bad invite gets the same answer whether or not the login exists.
+    assert_eq!(signup("taken@example.com", "made-up").await, Err(Some("invalid_invite".into())));
+    assert_eq!(signup("free@example.com", "made-up").await, Err(Some("invalid_invite".into())));
+}
+
+async fn device_cap(pg: &Postgres) {
+    let limits = Limits { max_devices_per_account: 2, ..test_limits() };
+    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let a = srv.signup("cap@example.com").await;
+    let b = srv.login("cap@example.com").await;
+    let err = Session::login(srv.client(), "cap@example.com", PASS, device("third")).await.err().unwrap();
+    assert_eq!(err.code(), Some("too_many_devices"));
+    a.client.revoke_device(&b.device_id).await.unwrap();
+    srv.login("cap@example.com").await;
+}
+
+async fn command_bytes_cap(pg: &Postgres) {
+    let limits = Limits { max_pending_command_bytes: 100, ..test_limits() };
+    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let a = srv.signup("cmdbytes@example.com").await;
+    let b = srv.login("cmdbytes@example.com").await;
+    a.client.send_command(&b.device_id, vec![0; 60]).await.unwrap();
+    let err = a.client.send_command(&a.device_id, vec![0; 60]).await.err().unwrap();
+    assert_eq!(err.code(), Some("too_many_commands"));
+}
+
+async fn revoked_sender_commands_dropped(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("sender@example.com").await;
+    let b = srv.login("sender@example.com").await;
+    let thief = srv.login("sender@example.com").await;
+    thief.client.send_command(&b.device_id, b"open evil".to_vec()).await.unwrap();
+    a.client.send_command(&b.device_id, b"open fine".to_vec()).await.unwrap();
+    a.client.revoke_device(&thief.device_id).await.unwrap();
+    let inbox = b.client.commands().await.unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].payload, b"open fine");
 }
 
 async fn rate_limits(pg: &Postgres) {

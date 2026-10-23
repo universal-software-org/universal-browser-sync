@@ -204,6 +204,15 @@ fn validate_batch(state: &AppState, batch: &[RecordUpload]) -> ApiResult<()> {
         if record.payload.len() > limits.max_record_bytes {
             return Err(ApiError::PayloadTooLarge(format!("record {} exceeds {} bytes", record.id, limits.max_record_bytes)));
         }
+        if record
+            .ttl_secs
+            .is_some_and(|ttl| i32::try_from(ttl).is_err())
+        {
+            return Err(ApiError::bad_request(format!(
+                "record {} has a ttl_secs that is too large",
+                record.id
+            )));
+        }
         if !record.deleted && record.payload.is_empty() {
             return Err(ApiError::bad_request(format!("record {} has an empty payload", record.id)));
         }

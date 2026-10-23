@@ -82,8 +82,8 @@ pub async fn signup(
 ) -> ApiResult<(StatusCode, Json<SessionResponse>)> {
     match state.settings.registration {
         Registration::Closed => return Err(ApiError::RegistrationClosed),
-        // Checked (and claimed) below; rejecting early keeps sign-up without an
-        // invite from revealing which logins exist.
+        // Verified against the invites table below, before the account is touched,
+        // so a bad invite can't be used to probe which logins exist.
         Registration::Invite if req.invite.as_deref().is_none_or(str::is_empty) => return Err(ApiError::InvalidInvite),
         _ => {}
     }
@@ -98,10 +98,26 @@ pub async fn signup(
         return Err(ApiError::bad_request("salt, auth keys or wrapped keys have the wrong length"));
     }
 
-    let auth_hash = auth::hash_auth_key(req.auth_key).await?;
-    let recovery_auth_hash = auth::hash_auth_key(req.recovery_auth_key).await?;
     let account_id = Uuid::new_v4();
     let mut tx = state.db.begin().await?;
+    // Lock the invite before any hashing or insert: an invalid one must cost nothing
+    // and answer the same whether or not the login exists.
+    let invite_hash = if state.settings.registration == Registration::Invite {
+        let code = req.invite.as_deref().ok_or(ApiError::InvalidInvite)?;
+        let hash = crate::admin::invite_hash(code);
+        let valid: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT code_hash FROM invites WHERE code_hash = $1 AND used_by IS NULL AND expires_at > now() FOR UPDATE",
+        )
+        .bind(&hash)
+        .fetch_optional(&mut *tx)
+        .await?;
+        valid.ok_or(ApiError::InvalidInvite)?;
+        Some(hash)
+    } else {
+        None
+    };
+    let auth_hash = auth::hash_auth_key(req.auth_key).await?;
+    let recovery_auth_hash = auth::hash_auth_key(req.recovery_auth_key).await?;
     let inserted = sqlx::query(
         "INSERT INTO accounts (id, login, auth_hash, kdf_salt, kdf_m_cost, kdf_t_cost, kdf_p_cost, wrapped_ak,
                                wrapped_ak_recovery, recovery_auth_hash)
@@ -122,21 +138,20 @@ pub async fn signup(
     if inserted.rows_affected() == 0 {
         return Err(ApiError::Conflict("login_taken", "an account with this login already exists".into()));
     }
-    if state.settings.registration == Registration::Invite {
-        let code = req.invite.as_deref().ok_or(ApiError::InvalidInvite)?;
-        let claimed = sqlx::query(
-            "UPDATE invites SET used_by = $2, used_at = now()
-             WHERE code_hash = $1 AND used_by IS NULL AND expires_at > now()",
-        )
-        .bind(crate::admin::invite_hash(code))
-        .bind(account_id)
-        .execute(&mut *tx)
-        .await?;
-        if claimed.rows_affected() == 0 {
-            return Err(ApiError::InvalidInvite);
-        }
+    if let Some(hash) = invite_hash {
+        sqlx::query("UPDATE invites SET used_by = $2, used_at = now() WHERE code_hash = $1")
+            .bind(hash)
+            .bind(account_id)
+            .execute(&mut *tx)
+            .await?;
     }
-    let session = create_device(&mut tx, account_id, req.wrapped_ak).await?;
+    let session = create_device(
+        &mut tx,
+        state.settings.limits.max_devices_per_account,
+        account_id,
+        req.wrapped_ak,
+    )
+    .await?;
     tx.commit().await?;
     crate::metrics::Metrics::inc(&state.metrics.signups, 1);
     Ok((StatusCode::CREATED, Json(session)))
@@ -149,6 +164,9 @@ pub async fn signup(
 ))]
 pub async fn login(State(state): State<AppState>, Json(req): Json<LoginRequest>) -> ApiResult<Json<SessionResponse>> {
     let login = normalize_login(&req.login)?;
+    if req.auth_key.len() != AUTH_KEY_LEN {
+        return Err(ApiError::bad_request("auth_key has the wrong length"));
+    }
     let throttle_key = format!("login:{login}");
     state.limits.logins.check(&throttle_key)?;
     let row: Option<(Uuid, String, Vec<u8>)> =
@@ -161,13 +179,18 @@ pub async fn login(State(state): State<AppState>, Json(req): Json<LoginRequest>)
         None => (None, None),
     };
     if !auth::verify_auth_key(req.auth_key, stored_hash).await? {
-        state.limits.logins.failed(&throttle_key);
         return Err(ApiError::InvalidCredentials);
     }
     state.limits.logins.succeeded(&throttle_key);
     let (account_id, wrapped_ak) = account.ok_or(ApiError::InvalidCredentials)?;
     let mut tx = state.db.begin().await?;
-    let session = create_device(&mut tx, account_id, wrapped_ak).await?;
+    let session = create_device(
+        &mut tx,
+        state.settings.limits.max_devices_per_account,
+        account_id,
+        wrapped_ak,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(session))
 }
@@ -227,6 +250,9 @@ pub(crate) async fn account_keys(db: &sqlx::PgPool, account_id: Uuid) -> ApiResu
 /// Checks the account's current auth key, counting failures against the
 /// account so a stolen device token can't be used to guess the passphrase.
 async fn verify_current(state: &AppState, account_id: Uuid, auth_key: Vec<u8>) -> ApiResult<()> {
+    if auth_key.len() != AUTH_KEY_LEN {
+        return Err(ApiError::bad_request("auth_key has the wrong length"));
+    }
     let throttle_key = format!("account:{account_id}");
     state.limits.logins.check(&throttle_key)?;
     let stored: String = sqlx::query_scalar("SELECT auth_hash FROM accounts WHERE id = $1")
@@ -234,7 +260,6 @@ async fn verify_current(state: &AppState, account_id: Uuid, auth_key: Vec<u8>) -
         .fetch_one(&state.db)
         .await?;
     if !auth::verify_auth_key(auth_key, Some(stored)).await? {
-        state.limits.logins.failed(&throttle_key);
         return Err(ApiError::InvalidCredentials);
     }
     state.limits.logins.succeeded(&throttle_key);
@@ -287,6 +312,15 @@ async fn set_passphrase(
     Ok(())
 }
 
+/// Takes the account row lock that serialises device changes, uploads and purges.
+pub(crate) async fn lock_account(conn: &mut sqlx::PgConnection, account_id: Uuid) -> ApiResult<()> {
+    sqlx::query("SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE")
+        .bind(account_id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// Revokes every device of the account except `keep`, disconnecting their push channels.
 async fn revoke_devices(conn: &mut sqlx::PgConnection, account_id: Uuid, keep: Option<Uuid>) -> ApiResult<()> {
     let revoked: Vec<Uuid> =
@@ -295,6 +329,13 @@ async fn revoke_devices(conn: &mut sqlx::PgConnection, account_id: Uuid, keep: O
             .bind(keep)
             .fetch_all(&mut *conn)
             .await?;
+    // Commands outlive their sender's revocation by design, but not a revoked
+    // device's: whoever held a stolen token could otherwise leave links behind.
+    sqlx::query("DELETE FROM commands WHERE account_id = $1 AND sender_device = ANY($2)")
+        .bind(account_id)
+        .bind(&revoked)
+        .execute(&mut *conn)
+        .await?;
     for device in revoked {
         let event = Event { account: account_id, target: Some(device), exclude: None, message: PushMessage::DeviceRevoked };
         push::notify(conn, &event).await?;
@@ -304,6 +345,9 @@ async fn revoke_devices(conn: &mut sqlx::PgConnection, account_id: Uuid, keep: O
 
 /// Checks a recovery auth key; unknown logins take as long and fail the same way.
 async fn verify_recovery(state: &AppState, login: &str, key: Vec<u8>) -> ApiResult<(Uuid, Vec<u8>)> {
+    if key.len() != AUTH_KEY_LEN {
+        return Err(ApiError::bad_request("recovery auth key has the wrong length"));
+    }
     let throttle_key = format!("recover:{login}");
     state.limits.logins.check(&throttle_key)?;
     let row: Option<(Uuid, Option<String>, Vec<u8>)> =
@@ -313,7 +357,6 @@ async fn verify_recovery(state: &AppState, login: &str, key: Vec<u8>) -> ApiResu
             .await?;
     let stored = row.as_ref().and_then(|(_, hash, _)| hash.clone());
     if !auth::verify_auth_key(key, stored).await? {
-        state.limits.logins.failed(&throttle_key);
         return Err(ApiError::InvalidCredentials);
     }
     state.limits.logins.succeeded(&throttle_key);
@@ -354,7 +397,13 @@ pub async fn recover_finish(
     let mut tx = state.db.begin().await?;
     set_passphrase(&mut tx, account_id, &auth_hash, &req.new).await?;
     revoke_devices(&mut tx, account_id, None).await?;
-    let session = create_device(&mut tx, account_id, wrapped_ak).await?;
+    let session = create_device(
+        &mut tx,
+        state.settings.limits.max_devices_per_account,
+        account_id,
+        wrapped_ak,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(session))
 }
@@ -362,11 +411,12 @@ pub async fn recover_finish(
 /// Registers a device with a token the server makes (sign-up, login, recovery).
 pub(crate) async fn create_device(
     tx: &mut sqlx::PgConnection,
+    max_devices: i64,
     account_id: Uuid,
     wrapped_ak: Vec<u8>,
 ) -> ApiResult<SessionResponse> {
     let (token, token_hash) = auth::new_device_token();
-    let device_id = insert_device(tx, account_id, &token_hash).await?;
+    let device_id = insert_device(tx, max_devices, account_id, &token_hash).await?;
     Ok(SessionResponse {
         account_id: account_id.to_string(),
         device_id: device_id.to_string(),
@@ -377,7 +427,20 @@ pub(crate) async fn create_device(
 
 /// Registers a device whose token hash is already known (pairing: the new device
 /// made its own token). The device starts unnamed; it sets its own name later.
-pub(crate) async fn insert_device(tx: &mut sqlx::PgConnection, account_id: Uuid, token_hash: &[u8]) -> ApiResult<Uuid> {
+pub(crate) async fn insert_device(
+    tx: &mut sqlx::PgConnection,
+    max_devices: i64,
+    account_id: Uuid,
+    token_hash: &[u8],
+) -> ApiResult<Uuid> {
+    // The account lock orders this against revocation and recovery, so a device
+    // can't be added after they have swept the account's devices.
+    lock_account(tx, account_id).await?;
+    let devices: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM devices WHERE account_id = $1").bind(account_id).fetch_one(&mut *tx).await?;
+    if devices >= max_devices {
+        return Err(ApiError::Conflict("too_many_devices", "this account has too many devices; remove some first".into()));
+    }
     // Random, not time-ordered: a UUIDv7 would put the creation time in the ID.
     let device_id = Uuid::new_v4();
     sqlx::query("INSERT INTO devices (id, account_id, token_hash) VALUES ($1, $2, $3)")
@@ -385,6 +448,12 @@ pub(crate) async fn insert_device(tx: &mut sqlx::PgConnection, account_id: Uuid,
         .bind(account_id)
         .bind(token_hash)
         .execute(&mut *tx)
-        .await?;
+        .await
+        .map_err(|e| match e {
+            sqlx::Error::Database(db) if db.is_unique_violation() => {
+                ApiError::Conflict("token_in_use", "this device token is already in use".into())
+            }
+            e => e.into(),
+        })?;
     Ok(device_id)
 }

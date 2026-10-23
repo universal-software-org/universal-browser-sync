@@ -85,6 +85,23 @@ impl Hub {
         self.accounts.lock().expect("hub lock").get(&account).map_or(0, |tx| tx.receiver_count())
     }
 
+    /// Subscribes unless `account` already has `max` connections; checking and
+    /// subscribing under one lock keeps simultaneous connects from overshooting.
+    pub fn try_subscribe(self: &Arc<Self>, account: Uuid, max: usize) -> Option<Subscription> {
+        let mut accounts = self.accounts.lock().expect("hub lock");
+        let tx = accounts
+            .entry(account)
+            .or_insert_with(|| broadcast::channel(64).0);
+        if tx.receiver_count() >= max {
+            return None;
+        }
+        Some(Subscription {
+            rx: tx.subscribe(),
+            hub: self.clone(),
+            account,
+        })
+    }
+
     pub fn subscribe(self: &Arc<Self>, account: Uuid) -> Subscription {
         let mut accounts = self.accounts.lock().expect("hub lock");
         let rx = accounts.entry(account).or_insert_with(|| broadcast::channel(64).0).subscribe();
@@ -214,11 +231,11 @@ async fn session(state: AppState, mut socket: WebSocket) {
     let Some(auth) = authenticate(&state, &mut socket).await else {
         return close(socket, CLOSE_UNAUTHORIZED, "unauthorized").await;
     };
-    if state.hub.connections(auth.account_id) >= state.settings.limits.max_push_connections_per_account {
-        return close(socket, CLOSE_TOO_MANY, "too many connections").await;
-    }
     // Subscribe before acknowledging, so no event between "ready" and now is lost.
-    let mut sub = state.hub.subscribe(auth.account_id);
+    let Some(mut sub) = state.hub.try_subscribe(auth.account_id, state.settings.limits.max_push_connections_per_account)
+    else {
+        return close(socket, CLOSE_TOO_MANY, "too many connections").await;
+    };
     let _gauge = ConnectionGauge::new(&state);
     if socket.send(json(&PushMessage::Ready)).await.is_err() {
         return;

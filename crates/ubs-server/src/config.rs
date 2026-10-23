@@ -19,6 +19,9 @@ pub struct Limits {
     pub max_page_size: u32,
     pub max_command_bytes: usize,
     pub max_pending_commands: i64,
+    /// Total size of an account's unexpired commands.
+    pub max_pending_command_bytes: i64,
+    pub max_devices_per_account: i64,
     pub command_ttl_secs: u32,
     /// Storage per account unless overridden per account.
     pub default_quota_bytes: i64,
@@ -42,6 +45,8 @@ impl Default for Limits {
             max_page_size: 5000,
             max_command_bytes: 16 * 1024,
             max_pending_commands: 200,
+            max_pending_command_bytes: 8 * 1024 * 1024,
+            max_devices_per_account: 50,
             command_ttl_secs: 14 * 24 * 3600,
             default_quota_bytes: 100 * 1024 * 1024,
             max_push_connections_per_account: 20,

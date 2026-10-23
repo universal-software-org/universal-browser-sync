@@ -66,6 +66,7 @@ pub async fn set_meta(
     params(("id" = String, Path)), responses((status = 204), (status = 404, body = ErrorBody)))]
 pub async fn revoke(State(state): State<AppState>, auth: DeviceAuth, Path(id): Path<Uuid>) -> ApiResult<StatusCode> {
     let mut tx = state.db.begin().await?;
+    super::accounts::lock_account(&mut tx, auth.account_id).await?;
     let result = sqlx::query("DELETE FROM devices WHERE id = $1 AND account_id = $2")
         .bind(id)
         .bind(auth.account_id)
@@ -74,6 +75,12 @@ pub async fn revoke(State(state): State<AppState>, auth: DeviceAuth, Path(id): P
     if result.rows_affected() == 0 {
         return Err(ApiError::NotFound);
     }
+    // Anything it queued for other devices goes with it.
+    sqlx::query("DELETE FROM commands WHERE account_id = $1 AND sender_device = $2")
+        .bind(auth.account_id)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     // Disconnects the revoked device's push channel right away.
     let event = Event { account: auth.account_id, target: Some(id), exclude: None, message: PushMessage::DeviceRevoked };
     push::notify(&mut tx, &event).await?;

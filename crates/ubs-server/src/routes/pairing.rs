@@ -57,6 +57,17 @@ pub async fn create(
     if req.token_hash.len() != TOKEN_HASH_LEN {
         return Err(ApiError::bad_request("token_hash must be 32 bytes"));
     }
+    let taken: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM devices WHERE token_hash = $1)")
+            .bind(&req.token_hash)
+            .fetch_one(&state.db)
+            .await?;
+    if taken {
+        return Err(ApiError::Conflict(
+            "token_in_use",
+            "this device token is already in use".into(),
+        ));
+    }
     let id = new_channel_id();
     let mut raw = [0u8; 32];
     OsRng.fill_bytes(&mut raw);
@@ -195,6 +206,16 @@ pub async fn complete(
         return Err(ApiError::bad_request("sealed must be an encrypted 32-byte key"));
     }
     let mut tx = state.db.begin().await?;
+    // Same lock order as revocation and recovery (account first). Once held, a
+    // device they removed no longer exists, so it can't approve a new one.
+    super::accounts::lock_account(&mut tx, auth.account_id).await?;
+    let approver: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM devices WHERE id = $1 AND account_id = $2")
+            .bind(auth.device_id)
+            .bind(auth.account_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    approver.ok_or(ApiError::Unauthorized)?;
     let row: Option<(Vec<u8>,)> = sqlx::query_as(
         "SELECT token_hash FROM pairing_channels
          WHERE id = $1 AND joined_by = $2 AND sealed IS NULL AND expires_at > now() FOR UPDATE",
@@ -205,7 +226,13 @@ pub async fn complete(
     .await?;
     let (token_hash,) = row.ok_or(ApiError::NotFound)?;
     // The device is registered under the hash the new device sent; the server never holds its token.
-    let device_id = insert_device(&mut tx, auth.account_id, &token_hash).await?;
+    let device_id = insert_device(
+        &mut tx,
+        state.settings.limits.max_devices_per_account,
+        auth.account_id,
+        &token_hash,
+    )
+    .await?;
     sqlx::query("UPDATE pairing_channels SET sealed = $2, device_id = $3 WHERE id = $1")
         .bind(&id)
         .bind(&req.sealed)

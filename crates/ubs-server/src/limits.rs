@@ -48,10 +48,10 @@ const THROTTLE_WINDOW: Duration = Duration::from_secs(60);
 /// Bound on tracked keys, so a flood of made-up logins can't grow the map without limit.
 const THROTTLE_MAX_KEYS: usize = 100_000;
 
-/// Limits failed password checks per login, whatever addresses they come from.
+/// Limits password attempts per login, whatever addresses they come from.
 /// The per-IP limits above can't stop guessing spread over many addresses.
 ///
-/// Only failures count, and a key is tracked whether or not the login exists,
+/// Attempts that succeed are not held against the login, and a key is tracked whether or not the login exists,
 /// so the throttle reveals nothing about which accounts do. The cost is that
 /// someone can keep a victim's login throttled by failing on purpose; a minute
 /// per ten attempts is the price of capping guessing.
@@ -65,27 +65,27 @@ impl LoginThrottle {
         LoginThrottle { max_failures: max_failures_per_minute.max(1), failures: Mutex::default() }
     }
 
-    /// Refuses further attempts for `key` once it has used up its failures.
+    /// Reserves an attempt for `key`, refusing once the window's attempts are used
+    /// up. Counting here, before the slow hash check, is what stops parallel
+    /// guesses from all passing a check that only looks at earlier failures.
+    /// A success gives the reservation back through `succeeded`.
     pub fn check(&self, key: &str) -> Result<(), ApiError> {
-        let map = self.failures.lock().expect("throttle lock");
-        match map.get(key) {
-            Some(&(count, since)) if count >= self.max_failures && since.elapsed() < THROTTLE_WINDOW => {
-                Err(ApiError::RateLimited)
-            }
-            _ => Ok(()),
-        }
-    }
-
-    pub fn failed(&self, key: &str) {
         let mut map = self.failures.lock().expect("throttle lock");
-        if map.len() >= THROTTLE_MAX_KEYS {
+        if map.len() >= THROTTLE_MAX_KEYS && !map.contains_key(key) {
             map.retain(|_, (_, since)| since.elapsed() < THROTTLE_WINDOW);
+            if map.len() >= THROTTLE_MAX_KEYS {
+                return Err(ApiError::RateLimited);
+            }
         }
         let entry = map.entry(key.to_owned()).or_insert((0, Instant::now()));
         if entry.1.elapsed() >= THROTTLE_WINDOW {
             *entry = (0, Instant::now());
         }
+        if entry.0 >= self.max_failures {
+            return Err(ApiError::RateLimited);
+        }
         entry.0 += 1;
+        Ok(())
     }
 
     pub fn succeeded(&self, key: &str) {
@@ -100,11 +100,13 @@ impl LoginThrottle {
 /// Endpoints that hash a secret or create unauthenticated state.
 fn is_sensitive(method: &Method, path: &str) -> bool {
     method == Method::POST
-        && matches!(
+        && (matches!(
             path,
             "/v1/accounts" | "/v1/auth/prelogin" | "/v1/auth/login" | "/v1/auth/recover/start" | "/v1/auth/recover/finish"
                 | "/v1/pairing"
-        )
+        ) || path
+            .strip_prefix("/v1/pairing/")
+            .is_some_and(|rest| rest.ends_with("/join") || rest.ends_with("/complete")))
 }
 
 /// The address a client is limited as. An IPv6 user typically controls a whole
@@ -114,6 +116,19 @@ fn bucket(ip: IpAddr) -> IpAddr {
         IpAddr::V6(v6) => {
             let mut octets = v6.octets();
             octets[8..].fill(0);
+            IpAddr::V6(octets.into())
+        }
+        v4 => v4,
+    }
+}
+
+/// Strict-tier clients are limited per /48, the smallest block a site is normally
+/// given: one /48 holds 65,536 /64s, which would otherwise be 65,536 allowances.
+fn coarse_bucket(ip: IpAddr) -> IpAddr {
+    match bucket(ip) {
+        IpAddr::V6(v6) => {
+            let mut octets = v6.octets();
+            octets[6..].fill(0);
             IpAddr::V6(octets.into())
         }
         v4 => v4,
@@ -140,8 +155,12 @@ fn client_ip(req: &Request, trust_proxy: bool) -> IpAddr {
 }
 
 pub async fn rate_limit(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    let ip = bucket(client_ip(&req, state.settings.trust_proxy));
-    let limiter = if is_sensitive(req.method(), req.uri().path()) { &state.limits.auth } else { &state.limits.general };
+    let ip = client_ip(&req, state.settings.trust_proxy);
+    let (limiter, ip) = if is_sensitive(req.method(), req.uri().path()) {
+        (&state.limits.auth, coarse_bucket(ip))
+    } else {
+        (&state.limits.general, bucket(ip))
+    };
     if let Err(wait) = limiter.check_key(&ip) {
         let secs = wait.wait_time_from(governor::clock::DefaultClock::default().now()).as_secs().max(1);
         let mut resp = ApiError::RateLimited.into_response();
@@ -162,6 +181,14 @@ mod tests {
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();
         assert_eq!(bucket(ip("2001:db8:1:2:aaaa::1")), bucket(ip("2001:db8:1:2:bbbb::ffff")));
         assert_ne!(bucket(ip("2001:db8:1:2::1")), bucket(ip("2001:db8:1:3::1")));
+        assert_eq!(
+            coarse_bucket(ip("2001:db8:1:2::1")),
+            coarse_bucket(ip("2001:db8:1:ffff::1"))
+        );
+        assert_ne!(
+            coarse_bucket(ip("2001:db8:1::1")),
+            coarse_bucket(ip("2001:db8:2::1"))
+        );
         assert_eq!(bucket(ip("203.0.113.7")), ip("203.0.113.7"));
         assert_eq!(bucket(ip("::ffff:203.0.113.7")), ip("203.0.113.7"), "mapped IPv4 is limited as IPv4");
     }
@@ -171,7 +198,6 @@ mod tests {
         let t = LoginThrottle::new(3);
         for _ in 0..3 {
             assert!(t.check("a").is_ok());
-            t.failed("a");
         }
         assert!(t.check("a").is_err());
         assert!(t.check("b").is_ok(), "other logins are unaffected");

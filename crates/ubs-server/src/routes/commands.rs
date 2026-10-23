@@ -52,6 +52,21 @@ pub async fn send(
         return Err(ApiError::Conflict("too_many_commands", "the target device has too many pending commands".into()));
     }
 
+    // The target lock doesn't order senders aiming at different devices, so this
+    // total can be overshot by a few commands; it only needs to stay bounded.
+    let pending_bytes: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(sum(octet_length(payload)), 0)::bigint FROM commands WHERE account_id = $1 AND expires_at > now()",
+    )
+    .bind(auth.account_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if pending_bytes + upload.payload.len() as i64 > limits.max_pending_command_bytes {
+        return Err(ApiError::Conflict(
+            "too_many_commands",
+            "the account has too many pending commands".into(),
+        ));
+    }
+
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO commands (id, account_id, target_device, sender_device, payload, expires_at)

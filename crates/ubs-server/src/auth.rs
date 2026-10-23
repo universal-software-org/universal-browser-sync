@@ -1,6 +1,6 @@
 //! Device tokens, server-side auth-key hashing and prelogin salts.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -13,6 +13,7 @@ use hmac::{Hmac, Mac};
 use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -75,18 +76,35 @@ fn argon2() -> Argon2<'static> {
     Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::new(19 * 1024, 2, 1, None).expect("valid params"))
 }
 
-pub async fn hash_auth_key(auth_key: Vec<u8>) -> anyhow::Result<String> {
+/// Each hash holds ~19 MiB, so the number running at once is capped; past the
+/// cap, requests are refused rather than queued, which keeps memory bounded
+/// however many addresses a flood comes from.
+fn hash_permit() -> Result<OwnedSemaphorePermit, ApiError> {
+    static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    let slots = SLOTS.get_or_init(|| {
+        let cpus = std::thread::available_parallelism().map_or(2, usize::from);
+        Arc::new(Semaphore::new(cpus * 2))
+    });
+    Arc::clone(slots).try_acquire_owned().map_err(|_| ApiError::Busy)
+}
+
+pub async fn hash_auth_key(auth_key: Vec<u8>) -> Result<String, ApiError> {
+    let permit = hash_permit()?;
     tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         let salt = SaltString::generate(&mut OsRng);
         Ok(argon2().hash_password(&auth_key, &salt).map_err(|e| anyhow::anyhow!(e))?.to_string())
     })
-    .await?
+    .await
+    .map_err(anyhow::Error::from)?
 }
 
 /// Verifies `auth_key` against a stored hash. With `None` (unknown login) it
 /// verifies against a dummy hash, so both cases take the same time.
-pub async fn verify_auth_key(auth_key: Vec<u8>, stored: Option<String>) -> anyhow::Result<bool> {
+pub async fn verify_auth_key(auth_key: Vec<u8>, stored: Option<String>) -> Result<bool, ApiError> {
+    let permit = hash_permit()?;
     tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         static DUMMY: OnceLock<String> = OnceLock::new();
         let known = stored.is_some();
         let stored = stored.unwrap_or_else(|| {
@@ -100,7 +118,8 @@ pub async fn verify_auth_key(auth_key: Vec<u8>, stored: Option<String>) -> anyho
         let parsed = PasswordHash::new(&stored).map_err(|e| anyhow::anyhow!(e))?;
         Ok(known && argon2().verify_password(&auth_key, &parsed).is_ok())
     })
-    .await?
+    .await
+    .map_err(anyhow::Error::from)?
 }
 
 /// Deterministic salt for a login that doesn't exist, so prelogin responses
