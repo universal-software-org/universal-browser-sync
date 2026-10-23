@@ -169,8 +169,16 @@ async function renderCollectionToggles(): Promise<HTMLElement> {
     const box = h('input', { type: 'checkbox', checked: settings[name] });
     box.onchange = async () => {
       error.textContent = '';
+      const optional = name === 'history' || name === 'bookmarks';
       try {
+        // permissions.request must be the first await, inside the click's user gesture.
+        if (optional && box.checked && !(await browser.permissions.request({ permissions: [name] }))) {
+          throw new Error(`Permission to read and change your ${name} was denied`);
+        }
         settings = await send('setSettings', { settings: { ...settings, [name]: box.checked } });
+        // Give the permission back when the collection is turned off. Development builds
+        // list it as required, so the browser refuses and that is fine.
+        if (optional && !box.checked) await browser.permissions.remove({ permissions: [name] }).catch(() => false);
       } catch (err) {
         box.checked = !box.checked;
         error.textContent = message(err);
@@ -375,13 +383,13 @@ function renderDeleteAccount(login: string): HTMLElement {
 // ---------------------------------------------------------------- signed out
 
 /** Asks for access to the server's origin; needs the click that submitted the form. */
-async function requestServerAccess(serverUrl: string): Promise<true> {
+async function requestServerAccess(serverUrl: string, permissions: Array<'history' | 'bookmarks'> = []): Promise<true> {
   const url = new URL(serverUrl);
   // Match patterns ignore the port.
   const origins = [`${url.protocol}//${url.hostname}/*`];
   // No `contains` check first: awaiting anything before `request` makes Firefox
   // drop the user gesture. `request` resolves true at once if already granted.
-  if (!(await browser.permissions.request({ origins }))) {
+  if (!(await browser.permissions.request({ origins, permissions }))) {
     throw new Error(`Permission to contact ${url.host} was denied`);
   }
   return true;
@@ -620,7 +628,9 @@ function renderSignIn(): void {
     newHere.hidden = true;
     if (mode === 'login' && !replace.confirmed()) return;
     // permissions.request must run synchronously inside the click's user gesture.
-    const access = requestServerAccess(serverUrl.value);
+    // Replacing local data clears bookmarks and history, which needs those permissions too.
+    const wipes = mode === 'login' && replace.checkbox.checked;
+    const access = requestServerAccess(serverUrl.value, wipes ? ['history', 'bookmarks'] : []);
     void busy(form, error, async () => {
       if (mode === 'signup') checkNewPassphrase(passphrase.value, confirmField.value);
       await access;
@@ -712,7 +722,7 @@ function renderPairNew(): void {
   form.onsubmit = (e) => {
     e.preventDefault();
     if (!replace.confirmed()) return;
-    const access = requestServerAccess(serverUrl.value);
+    const access = requestServerAccess(serverUrl.value, replace.checkbox.checked ? ['history', 'bookmarks'] : []);
     void busy(form, error, async () => {
       await access;
       const request = {

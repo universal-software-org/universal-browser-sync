@@ -27,6 +27,9 @@ describe('isPrivateHost', () => {
     '11.0.0.1',
     '[2001:db8::1]',
     'a.b.com',
+    'box.lan',
+    'x.home.arpa',
+    'x.internal',
   ])('refuses %s', (host) => expect(isPrivateHost(host)).toBe(false));
 });
 

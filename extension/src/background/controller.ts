@@ -51,9 +51,23 @@ export class Controller {
     browser.contextMenus.onClicked.addListener((info, tab) => void this.onMenuClick(info, tab));
     browser.notifications.onClicked.addListener((id) => void this.onNotificationClick(id));
     this.watchPowerAndWindows();
+    browser.permissions.onRemoved.addListener((removed) => void this.onPermissionsRemoved(removed.permissions ?? []));
     void this.refreshPush();
     void this.updateBadge();
     void devicesItem.getValue().then((d) => this.rebuildMenus(d));
+  }
+
+  /** Revoking history or bookmarks in the browser's own settings turns that collection off. */
+  private async onPermissionsRemoved(names: string[]): Promise<void> {
+    const current = await collectionSettingsItem.getValue();
+    const next = {
+      ...current,
+      history: current.history && !names.includes('history'),
+      bookmarks: current.bookmarks && !names.includes('bookmarks'),
+    };
+    if (next.history !== current.history || next.bookmarks !== current.bookmarks) {
+      await collectionSettingsItem.setValue(next);
+    }
   }
 
   /**

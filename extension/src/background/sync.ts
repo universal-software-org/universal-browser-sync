@@ -1,4 +1,5 @@
 // Decides when to sync and runs the engine over every enabled collection.
+import { hasPermission } from '@/lib/optional-permissions';
 import { browser } from 'wxt/browser';
 
 import { ApiError, isNetworkError } from '@/api/client';
@@ -61,19 +62,38 @@ export class Syncer {
       if (change.url !== undefined || change.title !== undefined || change.pinned !== undefined) tabsChanged();
     });
 
-    // Bookmark changes are found by diffing the tree, so events only schedule a sync.
-    const bookmarksChanged = () => this.schedule(BOOKMARK_CHANGE_DEBOUNCE_MS);
-    browser.bookmarks.onCreated.addListener(bookmarksChanged);
-    browser.bookmarks.onRemoved.addListener(bookmarksChanged);
-    browser.bookmarks.onChanged.addListener(bookmarksChanged);
-    browser.bookmarks.onMoved.addListener(bookmarksChanged);
-    browser.bookmarks.onChildrenReordered?.addListener(bookmarksChanged);
+    // History and bookmarks are optional permissions, so their APIs may not exist
+    // yet; listen once they do (now, or when the user grants them later).
+    this.watchBookmarks();
+    this.watchHistory();
+    browser.permissions.onAdded.addListener(() => {
+      this.watchBookmarks();
+      this.watchHistory();
+    });
+    void this.syncAll();
+  }
 
+  private watching = { bookmarks: false, history: false };
+
+  /** Bookmark changes are found by diffing the tree, so events only schedule a sync. */
+  private watchBookmarks(): void {
+    if (this.watching.bookmarks || !browser.bookmarks) return;
+    this.watching.bookmarks = true;
+    const changed = () => this.schedule(BOOKMARK_CHANGE_DEBOUNCE_MS);
+    browser.bookmarks.onCreated.addListener(changed);
+    browser.bookmarks.onRemoved.addListener(changed);
+    browser.bookmarks.onChanged.addListener(changed);
+    browser.bookmarks.onMoved.addListener(changed);
+    browser.bookmarks.onChildrenReordered?.addListener(changed);
+  }
+
+  private watchHistory(): void {
+    if (this.watching.history || !browser.history) return;
+    this.watching.history = true;
     browser.history.onVisited.addListener((item) => void this.onHistoryChange(() => this.historyTracker.visited(item)));
     browser.history.onVisitRemoved.addListener(
       (removal) => void this.onHistoryChange(() => this.historyTracker.removed(removal)),
     );
-    void this.syncAll();
   }
 
   private async onHistoryChange(record: () => Promise<boolean>): Promise<void> {
@@ -167,7 +187,7 @@ export class Syncer {
           }),
         );
       }
-      if (settings.history) {
+      if (settings.history && (await hasPermission('history'))) {
         if (!(await historyImportedItem.getValue())) {
           await this.historyTracker.importExisting((q) => browser.history.search(q));
           await historyImportedItem.setValue(true);
@@ -184,7 +204,7 @@ export class Syncer {
           }),
         );
       }
-      if (settings.bookmarks) {
+      if (settings.bookmarks && (await hasPermission('bookmarks'))) {
         collections.push(
           new BookmarksCollection({
             api: this.bookmarksApi(),
