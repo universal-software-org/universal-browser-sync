@@ -4,7 +4,7 @@ import { browser } from 'wxt/browser';
 
 import { busy, h, render, timeAgo } from '@/lib/dom';
 import { knownServers } from '@/lib/known-servers';
-import { type Credentials, type SignedInStatus, send } from '@/lib/messages';
+import { type Credentials, type SignedInStatus, WRONG_LOGIN, send } from '@/lib/messages';
 
 const root = document.querySelector<HTMLElement>('#app')!;
 const DEFAULT_SERVER = import.meta.env.DEV ? 'http://localhost:8080' : '';
@@ -480,9 +480,16 @@ function renderSignIn(): void {
   const invite = h('input', { type: 'text', autocomplete: 'off' });
   const inviteLabel = h('label', {}, 'Invite code (if required)', invite);
   const submit = h('button', { className: 'primary', type: 'submit' });
-  const toggle = h('button', { type: 'button' });
   const hint = h('p', { className: 'muted' });
   const error = h('div', { className: 'error' });
+  const signInTab = h('button', { type: 'button', className: 'mode-tab', textContent: 'Sign in' });
+  const signUpTab = h('button', { type: 'button', className: 'mode-tab', textContent: 'Create account' });
+  const tabs = h('div', { className: 'mode-tabs' }, signInTab, signUpTab);
+  tabs.setAttribute('role', 'tablist');
+  // Shown after a failed sign-in. It says nothing about whether the login exists.
+  const createLink = h('button', { type: 'button', className: 'link', textContent: 'Create an account' });
+  const newHere = h('p', { className: 'muted' }, 'New here? ', createLink);
+  newHere.hidden = true;
 
   const setMode = (m: typeof mode) => {
     mode = m;
@@ -492,16 +499,27 @@ function renderSignIn(): void {
     confirmField.required = signup;
     passphrase.autocomplete = signup ? 'new-password' : 'current-password';
     submit.textContent = signup ? 'Create account' : 'Sign in';
-    toggle.textContent = signup ? 'I already have an account' : 'Create a new account';
+    for (const [tab, selected] of [
+      [signInTab, !signup],
+      [signUpTab, signup],
+    ] as const) {
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-selected', String(selected));
+      tab.classList.toggle('active', selected);
+    }
+    newHere.hidden = true;
     hint.textContent = signup
       ? `Your passphrase encrypts everything before it leaves this browser. The server never sees it and cannot reset it. Use at least ${MIN_PASSPHRASE} characters.`
       : '';
   };
-  toggle.onclick = () => setMode(mode === 'login' ? 'signup' : 'login');
+  signInTab.onclick = () => setMode('login');
+  signUpTab.onclick = () => setMode('signup');
+  createLink.onclick = () => setMode('signup');
 
   const form = h(
     'form',
     {},
+    tabs,
     server.element,
     h('label', {}, 'Login (email or username)', login),
     h('label', {}, 'Passphrase', passphrase),
@@ -509,11 +527,13 @@ function renderSignIn(): void {
     inviteLabel,
     h('label', {}, 'Name for this device', deviceName),
     hint,
-    h('div', { className: 'row' }, submit, toggle),
+    h('div', { className: 'row' }, submit),
     error,
+    newHere,
   );
   form.onsubmit = (e) => {
     e.preventDefault();
+    newHere.hidden = true;
     // permissions.request must run synchronously inside the click's user gesture.
     const access = requestServerAccess(serverUrl.value);
     void busy(form, error, async () => {
@@ -530,7 +550,12 @@ function renderSignIn(): void {
         const { recoveryKey } = await send('signup', creds);
         renderRecoveryKey(recoveryKey);
       } else {
-        await send('login', creds);
+        try {
+          await send('login', creds);
+        } catch (err) {
+          newHere.hidden = !(err instanceof Error && err.message === WRONG_LOGIN);
+          throw err;
+        }
         await refresh();
       }
     });

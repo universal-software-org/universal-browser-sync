@@ -18,7 +18,7 @@ import { fromBase64, toBase64 } from '@/lib/bytes';
 import { rememberServer } from '@/lib/known-servers';
 import { MAX_DEVICE_NAME, sealDeviceMeta } from '@/lib/device-meta';
 import { clearPersistedKey, loadPersistedKey, persistKey, staySignedInItem } from '@/lib/keystore';
-import type { Credentials, Status } from '@/lib/messages';
+import { type Credentials, type Status, WRONG_LOGIN } from '@/lib/messages';
 import {
   type AccountState,
   type KdfParams,
@@ -154,7 +154,7 @@ export class AccountManager {
         accountKey,
       );
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'invalid_credentials') throw new Error('Wrong login or passphrase');
+      if (err instanceof ApiError && err.code === 'invalid_credentials') throw new Error(WRONG_LOGIN);
       throw err;
     } finally {
       keys.free();

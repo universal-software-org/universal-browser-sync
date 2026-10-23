@@ -7,6 +7,9 @@ import type { ServerCheck } from '@/background/server';
 import type { TabsRecord } from '@/collections/tabs';
 import type { CollectionSettings, LastSync } from '@/lib/storage';
 
+/** Reported for a failed sign-in; the same for an unknown login and a wrong passphrase. */
+export const WRONG_LOGIN = 'Wrong login or passphrase';
+
 export interface SignedInStatus {
   state: 'locked' | 'unlocked';
   login: string;
