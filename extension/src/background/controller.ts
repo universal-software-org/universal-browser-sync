@@ -21,6 +21,7 @@ import { ApprovalFlow, NewDeviceFlow } from './pairing';
 import { PushChannel } from './push';
 import { checkServer } from './server';
 import { Syncer } from './sync';
+import { wipeLocalData } from './wipe';
 
 type MenuContexts = NonNullable<Parameters<typeof browser.contextMenus.create>[0]['contexts']>;
 
@@ -33,7 +34,7 @@ export class Controller {
   private readonly syncer: Syncer;
   private push: PushChannel | undefined;
   private changeTimer: ReturnType<typeof setTimeout> | undefined;
-  private newDevice: { flow: NewDeviceFlow; serverUrl: string; deviceName: string } | undefined;
+  private newDevice: { flow: NewDeviceFlow; serverUrl: string; deviceName: string; replaceLocal: boolean } | undefined;
   private approval: ApprovalFlow | undefined;
 
   constructor(private readonly browserName: BrowserName) {
@@ -59,6 +60,7 @@ export class Controller {
       },
       login: async (req) => {
         await this.account.login(req);
+        if (req.replaceLocal) await wipeLocalData();
         await this.onUnlocked();
         return {};
       },
@@ -129,10 +131,10 @@ export class Controller {
         await this.account.changePassphrase(current, next, signOutOthers);
         return {};
       },
-      pairStart: async ({ serverUrl, deviceName }) => {
+      pairStart: async ({ serverUrl, deviceName, replaceLocal }) => {
         this.newDevice?.flow.dispose();
         const flow = await NewDeviceFlow.start(serverUrl, { name: deviceName, browser: this.browserName });
-        this.newDevice = { flow, serverUrl, deviceName };
+        this.newDevice = { flow, serverUrl, deviceName, replaceLocal: replaceLocal === true };
         return { code: flow.code };
       },
       pairPoll: async () => {
@@ -149,6 +151,7 @@ export class Controller {
           progress.keys,
           progress.accountKey,
         );
+        if (pending.replaceLocal) await wipeLocalData();
         await this.onUnlocked();
         return { state: 'done' };
       },

@@ -375,6 +375,20 @@ function knownServersList(): HTMLDataListElement {
   return list;
 }
 
+const REPLACE_WARNING =
+  'Deletes all bookmarks and history in this browser. Once you turn on bookmark and history sync, only what is in your account will be here. If this browser also syncs with Google, Microsoft or Firefox, those deletions can sync there too.';
+
+/** "Replace all data on this device": a checkbox with its warning, for existing accounts only. */
+function replaceLocalField() {
+  const checkbox = h('input', { type: 'checkbox' });
+  const label = h('label', { className: 'check' }, checkbox, ' Replace all data on this device');
+  const note = h('p', { className: 'muted', textContent: REPLACE_WARNING });
+  const element = h('div', {}, label, note);
+  // Asked at submit time, so it can still be unticked after reading the warning.
+  const confirmed = () => !checkbox.checked || confirm(`${REPLACE_WARNING}\n\nContinue?`);
+  return { element, checkbox, confirmed };
+}
+
 function serverField() {
   const input = h('input', {
     type: 'url',
@@ -476,6 +490,7 @@ function renderSignIn(): void {
   const passphrase = h('input', { type: 'password', autocomplete: 'current-password', required: true });
   const confirmField = h('input', { type: 'password', autocomplete: 'new-password' });
   const deviceName = deviceNameField();
+  const replace = replaceLocalField();
   const confirmLabel = h('label', {}, 'Confirm passphrase', confirmField);
   const invite = h('input', { type: 'text', autocomplete: 'off' });
   const inviteLabel = h('label', {}, 'Invite code (if required)', invite);
@@ -508,6 +523,7 @@ function renderSignIn(): void {
       tab.classList.toggle('active', selected);
     }
     newHere.hidden = true;
+    replace.element.hidden = signup;
     hint.textContent = signup
       ? `Your passphrase encrypts everything before it leaves this browser. The server never sees it and cannot reset it. Use at least ${MIN_PASSPHRASE} characters.`
       : '';
@@ -526,6 +542,7 @@ function renderSignIn(): void {
     confirmLabel,
     inviteLabel,
     h('label', {}, 'Name for this device', deviceName),
+    replace.element,
     hint,
     h('div', { className: 'row' }, submit),
     error,
@@ -534,6 +551,7 @@ function renderSignIn(): void {
   form.onsubmit = (e) => {
     e.preventDefault();
     newHere.hidden = true;
+    if (mode === 'login' && !replace.confirmed()) return;
     // permissions.request must run synchronously inside the click's user gesture.
     const access = requestServerAccess(serverUrl.value);
     void busy(form, error, async () => {
@@ -545,6 +563,7 @@ function renderSignIn(): void {
         passphrase: passphrase.value,
         deviceName: deviceName.value.trim(),
         invite: invite.value,
+        replaceLocal: mode === 'login' && replace.checkbox.checked,
       };
       if (mode === 'signup') {
         const { recoveryKey } = await send('signup', creds);
@@ -588,21 +607,28 @@ function renderPairNew(): void {
   const serverUrl = serverField();
   const server = serverBlock(serverUrl);
   const deviceName = deviceNameField();
+  const replace = replaceLocalField();
   const error = h('div', { className: 'error' });
   const form = h(
     'form',
     {},
     server.element,
     h('label', {}, 'Name for this device', deviceName),
+    replace.element,
     h('button', { className: 'primary', type: 'submit', textContent: 'Get pairing code' }),
     error,
   );
   form.onsubmit = (e) => {
     e.preventDefault();
+    if (!replace.confirmed()) return;
     const access = requestServerAccess(serverUrl.value);
     void busy(form, error, async () => {
       await access;
-      const { code } = await send('pairStart', { serverUrl: serverUrl.value, deviceName: deviceName.value.trim() });
+      const { code } = await send('pairStart', {
+        serverUrl: serverUrl.value,
+        deviceName: deviceName.value.trim(),
+        replaceLocal: replace.checkbox.checked,
+      });
       showCode(code);
     });
   };

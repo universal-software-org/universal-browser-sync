@@ -29,6 +29,8 @@ export interface Credentials {
   deviceName: string;
   /** Required by servers that only accept invited sign-ups. */
   invite?: string;
+  /** Sign-in only: clear this browser's bookmarks and history once signed in. */
+  replaceLocal?: boolean;
 }
 
 interface Protocol {
@@ -59,7 +61,7 @@ interface Protocol {
   deleteAccount: { req: { confirmLogin: string; passphrase: string }; res: object };
   changePassphrase: { req: { current: string; next: string; signOutOthers: boolean }; res: object };
   /** New device: open a pairing and get the code to show. */
-  pairStart: { req: { serverUrl: string; deviceName: string }; res: { code: string } };
+  pairStart: { req: { serverUrl: string; deviceName: string; replaceLocal?: boolean }; res: { code: string } };
   pairPoll: { req: object; res: { state: 'waiting' | 'joined' | 'done' | 'none'; sas?: string } };
   pairCancel: { req: object; res: object };
   /** Existing device: join with a code; returns the short code to compare. */
