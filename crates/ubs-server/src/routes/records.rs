@@ -177,7 +177,7 @@ pub async fn upload_records(
     // Locking the account row serializes writers per account, which keeps
     // timestamps monotonic and makes the precondition check race-free.
     let (account_last, used, quota): (i64, i64, Option<i64>) = sqlx::query_as(
-        "SELECT last_modified, used_bytes, quota_bytes FROM accounts WHERE id = $1 FOR UPDATE",
+        "SELECT last_modified, used_bytes, quota_bytes FROM accounts WHERE id = $1 FOR NO KEY UPDATE",
     )
     .bind(auth.account_id)
     .fetch_one(&mut *tx)
@@ -338,7 +338,7 @@ pub async fn delete_collection(
 ) -> ApiResult<StatusCode> {
     validate_collection(&name)?;
     let mut tx = state.db.begin().await?;
-    sqlx::query("SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM accounts WHERE id = $1 FOR NO KEY UPDATE")
         .bind(auth.account_id)
         .execute(&mut *tx)
         .await?;

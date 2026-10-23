@@ -54,7 +54,7 @@ pub async fn purge(db: &PgPool) -> anyhow::Result<PurgeReport> {
         }
         for account in accounts {
             let mut tx = db.begin().await?;
-            sqlx::query("SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE")
+            sqlx::query("SELECT 1 FROM accounts WHERE id = $1 FOR NO KEY UPDATE")
                 .bind(account)
                 .execute(&mut *tx)
                 .await?;

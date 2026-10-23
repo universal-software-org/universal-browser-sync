@@ -242,6 +242,11 @@ async fn api() {
         revoked_sender_commands_dropped(&pg),
     )
     .await;
+    scenario(
+        "sending while the target is revoked",
+        send_while_revoking(&pg),
+    )
+    .await;
     scenario("version handshake", version_handshake(&pg)).await;
     scenario("rate limiting", rate_limits(&pg)).await;
     scenario("push connection cap", push_connection_cap(&pg)).await;
@@ -401,6 +406,16 @@ async fn invites(pg: &Postgres) {
         signup(Some(codes[0].clone())).await,
         Err(Some("invalid_invite".into())),
         "single use"
+    );
+    // Deleting the account that used a code must not hand the code back.
+    sqlx::query("DELETE FROM accounts")
+        .execute(&srv.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        signup(Some(codes[0].clone())).await,
+        Err(Some("invalid_invite".into())),
+        "a used code stays used after its account is deleted"
     );
     sqlx::query(
         "UPDATE invites SET expires_at = now() - interval '1 second' WHERE used_by IS NULL",
@@ -1083,6 +1098,34 @@ async fn next_push(ws: &mut Ws) -> Option<PushMessage> {
 async fn assert_silent(ws: &mut Ws) {
     let quiet = tokio::time::timeout(std::time::Duration::from_millis(300), ws.next()).await;
     assert!(quiet.is_err(), "unexpected push message: {quiet:?}");
+}
+
+/// Sending to a device while it is revoked used to deadlock (the sender held
+/// the device row and needed the account's key-share lock; the revoker held the
+/// account and needed the device row). Either outcome is fine now; an internal
+/// error or a retry-later answer is not.
+async fn send_while_revoking(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("race@example.com").await;
+    for _ in 0..12 {
+        let target = srv.login("race@example.com").await;
+        let sends = (0..8).map(|_| {
+            let client = a.client.clone();
+            let id = target.device_id.clone();
+            async move { client.send_command(&id, b"x".to_vec()).await }
+        });
+        let revoke = a.client.revoke_device(&target.device_id);
+        let (results, revoked) = tokio::join!(futures_util::future::join_all(sends), revoke);
+        revoked.unwrap();
+        for result in results {
+            if let Err(e) = result {
+                assert!(
+                    !matches!(e.code(), Some("internal" | "busy")),
+                    "send raced a revoke and failed: {e:?}"
+                );
+            }
+        }
+    }
 }
 
 async fn commands(pg: &Postgres) {

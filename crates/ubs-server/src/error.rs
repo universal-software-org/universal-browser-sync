@@ -75,7 +75,18 @@ impl ApiError {
 
 impl From<sqlx::Error> for ApiError {
     fn from(e: sqlx::Error) -> Self {
-        ApiError::Internal(e.into())
+        // Contention, not a fault: the client should retry.
+        let retryable = match &e {
+            sqlx::Error::PoolTimedOut => true,
+            // 40P01 deadlock detected, 40001 serialization failure.
+            sqlx::Error::Database(db) => matches!(db.code().as_deref(), Some("40P01" | "40001")),
+            _ => false,
+        };
+        if retryable {
+            ApiError::Busy
+        } else {
+            ApiError::Internal(e.into())
+        }
     }
 }
 

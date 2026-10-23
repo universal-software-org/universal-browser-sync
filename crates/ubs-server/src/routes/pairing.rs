@@ -162,7 +162,7 @@ pub async fn poll(
         ..Default::default()
     };
     if let (Some(sealed), Some(account_id), Some(device_id)) = (sealed, account_id, device_id) {
-        let keys = account_keys(&state.db, account_id).await?;
+        let keys = account_keys(&mut *tx, account_id).await?;
         view.session = Some(PairedSession {
             account_id: account_id.to_string(),
             device_id: device_id.to_string(),

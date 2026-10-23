@@ -132,25 +132,37 @@ pub async fn signup(
     }
 
     let account_id = Uuid::new_v4();
+    let invite_hash = match (&state.settings.registration, req.invite.as_deref()) {
+        (Registration::Invite, code) => Some(crate::admin::invite_hash(
+            code.ok_or(ApiError::InvalidInvite)?,
+        )),
+        _ => None,
+    };
+    // An invalid invite must cost nothing and answer the same whether or not the
+    // login exists, so look before hashing. This read takes no lock; the claim
+    // below does.
+    if let Some(hash) = &invite_hash
+        && !invite_is_open(&state.db, hash).await?
+    {
+        return Err(ApiError::InvalidInvite);
+    }
+    // Hash before taking a connection, so neither the pool slot nor the invite
+    // row lock is held while argon2 runs.
+    let (auth_hash, recovery_auth_hash) = tokio::try_join!(
+        auth::hash_auth_key(req.auth_key),
+        auth::hash_auth_key(req.recovery_auth_key)
+    )?;
     let mut tx = state.db.begin().await?;
-    // Lock the invite before any hashing or insert: an invalid one must cost nothing
-    // and answer the same whether or not the login exists.
-    let invite_hash = if state.settings.registration == Registration::Invite {
-        let code = req.invite.as_deref().ok_or(ApiError::InvalidInvite)?;
-        let hash = crate::admin::invite_hash(code);
-        let valid: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT code_hash FROM invites WHERE code_hash = $1 AND used_by IS NULL AND expires_at > now() FOR UPDATE",
+    if let Some(hash) = &invite_hash {
+        // Claim it: a concurrent signup with the same code waits here, then sees it used.
+        let claimed: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT code_hash FROM invites WHERE code_hash = $1 AND used_at IS NULL AND expires_at > now() FOR UPDATE",
         )
-        .bind(&hash)
+        .bind(hash)
         .fetch_optional(&mut *tx)
         .await?;
-        valid.ok_or(ApiError::InvalidInvite)?;
-        Some(hash)
-    } else {
-        None
-    };
-    let auth_hash = auth::hash_auth_key(req.auth_key).await?;
-    let recovery_auth_hash = auth::hash_auth_key(req.recovery_auth_key).await?;
+        claimed.ok_or(ApiError::InvalidInvite)?;
+    }
     let inserted = sqlx::query(
         "INSERT INTO accounts (id, login, auth_hash, kdf_salt, kdf_m_cost, kdf_t_cost, kdf_p_cost, wrapped_ak,
                                wrapped_ak_recovery, recovery_auth_hash)
@@ -193,6 +205,16 @@ pub async fn signup(
     Ok((StatusCode::CREATED, Json(session)))
 }
 
+/// Whether an invite exists, is unused and has not expired. Takes no lock.
+async fn invite_is_open(db: &sqlx::PgPool, hash: &[u8]) -> ApiResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM invites WHERE code_hash = $1 AND used_at IS NULL AND expires_at > now())",
+    )
+    .bind(hash)
+    .fetch_one(db)
+    .await?)
+}
+
 /// Verifies the auth key and registers the calling device.
 #[utoipa::path(post, path = "/auth/login", tag = "auth", request_body = LoginRequest, responses(
     (status = 200, body = SessionResponse),
@@ -217,12 +239,25 @@ pub async fn login(
         Some((id, hash, wrapped_ak)) => (Some(hash), Some((id, wrapped_ak))),
         None => (None, None),
     };
+    let verified_hash = stored_hash.clone();
     if !auth::verify_auth_key(req.auth_key, stored_hash).await? {
         return Err(ApiError::InvalidCredentials);
     }
     state.limits.logins.succeeded(&throttle_key);
     let (account_id, wrapped_ak) = account.ok_or(ApiError::InvalidCredentials)?;
     let mut tx = state.db.begin().await?;
+    // The hash was checked without a lock. If a passphrase change or recovery
+    // committed since, this login used the old passphrase: refuse it rather
+    // than add a device that outlives the revocation, holding the old key.
+    lock_account(&mut tx, account_id).await?;
+    let current: Option<String> =
+        sqlx::query_scalar("SELECT auth_hash FROM accounts WHERE id = $1")
+            .bind(account_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if current != verified_hash {
+        return Err(ApiError::InvalidCredentials);
+    }
     let session = create_device(
         &mut tx,
         state.settings.limits.max_devices_per_account,
@@ -286,7 +321,10 @@ pub async fn usage(
     }))
 }
 
-pub(crate) async fn account_keys(db: &sqlx::PgPool, account_id: Uuid) -> ApiResult<AccountKeys> {
+pub(crate) async fn account_keys(
+    db: impl sqlx::PgExecutor<'_>,
+    account_id: Uuid,
+) -> ApiResult<AccountKeys> {
     let (login, salt, m, t, p, wrapped_ak): (String, Vec<u8>, i32, i32, i32, Vec<u8>) = sqlx::query_as(
         "SELECT login, kdf_salt, kdf_m_cost, kdf_t_cost, kdf_p_cost, wrapped_ak FROM accounts WHERE id = $1",
     )
@@ -371,8 +409,14 @@ async fn set_passphrase(
 }
 
 /// Takes the account row lock that serialises device changes, uploads and purges.
+///
+/// `FOR NO KEY UPDATE` still excludes the other writers, but unlike `FOR UPDATE`
+/// it does not conflict with the `FOR KEY SHARE` lock a foreign-key check takes.
+/// With `FOR UPDATE`, revoking a device while another device was sending it a
+/// command deadlocked: the sender held the device row and needed the account's
+/// key-share lock, the revoker held the account and needed the device row.
 pub(crate) async fn lock_account(conn: &mut sqlx::PgConnection, account_id: Uuid) -> ApiResult<()> {
-    sqlx::query("SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM accounts WHERE id = $1 FOR NO KEY UPDATE")
         .bind(account_id)
         .execute(conn)
         .await?;
