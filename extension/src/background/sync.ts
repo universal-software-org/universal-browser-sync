@@ -1,7 +1,7 @@
 // Decides when to sync and runs the engine over every enabled collection.
 import { browser } from 'wxt/browser';
 
-import { ApiError } from '@/api/client';
+import { ApiError, isNetworkError } from '@/api/client';
 import { type BookmarkNode, BookmarksCollection, type BookmarksApi } from '@/collections/bookmarks';
 import { EchoGuard, HistoryCollection, type HistoryApi, HistoryTracker } from '@/collections/history';
 import { TabsCollection, type RawTab } from '@/collections/tabs';
@@ -21,6 +21,8 @@ import { type Collection, SyncEngine, storageCursorStore } from '@/sync/engine';
 import { type AccountManager, type BrowserName, NotUnlockedError } from './account';
 
 const PERIODIC_ALARM = 'ubs-periodic-sync';
+/** Being unreachable longer than this counts as a problem, not a blip. */
+const OFFLINE_ERROR_AFTER_MS = 30 * 60_000;
 const TAB_CHANGE_DEBOUNCE_MS = 5_000;
 const HISTORY_CHANGE_DEBOUNCE_MS = 15_000;
 const BOOKMARK_CHANGE_DEBOUNCE_MS = 5_000;
@@ -99,6 +101,15 @@ export class Syncer {
       this.timerDue = Infinity;
       void this.syncAll();
     }, ms);
+  }
+
+  /** Offline is expected now and then, so it is shown quietly until it has lasted a while. */
+  private async unreachable(): Promise<LastSync> {
+    const previous = await lastSyncItem.getValue();
+    const since = previous?.offlineSince ?? Date.now();
+    const outcome: LastSync = { at: previous?.at ?? 0, offline: true, offlineSince: since };
+    if (Date.now() - since > OFFLINE_ERROR_AFTER_MS) outcome.error = "Can't reach the server";
+    return outcome;
   }
 
   /** Syncs every collection. Never throws; the outcome is recorded as LastSync. */
@@ -205,8 +216,12 @@ export class Syncer {
         await this.account.forget();
         return { at: Date.now(), error: 'This device was signed out' };
       }
-      console.error('[ubs] sync failed', err);
-      outcome = { at: Date.now(), error: err instanceof Error ? err.message : String(err) };
+      if (isNetworkError(err)) {
+        outcome = await this.unreachable();
+      } else {
+        console.error('[ubs] sync failed', err);
+        outcome = { at: Date.now(), error: err instanceof Error ? err.message : String(err) };
+      }
     } finally {
       freeLater.forEach((k) => k.free());
     }

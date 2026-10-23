@@ -70,6 +70,12 @@ export class Controller {
       }
     });
     browser.windows.onRemoved.addListener(flush);
+    // The network coming back: don't wait out the push channel's retry delay. Not every
+    // browser delivers this to a background worker; the retry timer and alarm still cover it.
+    globalThis.addEventListener?.('online', () => {
+      if (this.push) this.push.reconnectNow();
+      else void this.syncer.syncAll();
+    });
     browser.runtime.onSuspend?.addListener(flush);
   }
 

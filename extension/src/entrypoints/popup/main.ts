@@ -99,7 +99,13 @@ function renderLocked(status: SignedInStatus): void {
 async function renderUnlocked(status: SignedInStatus): Promise<void> {
   const syncLine = h('span', { className: 'muted' });
   const showLastSync = (s: typeof status.lastSync) => {
-    syncLine.textContent = !s?.at ? 'Not synced yet' : s.error ? `Sync failed: ${s.error}` : `Synced ${timeAgo(s.at)}`;
+    syncLine.textContent = s?.error
+      ? `Sync failed: ${s.error}`
+      : s?.offline
+        ? `Offline, will retry${s.at ? ` · synced ${timeAgo(s.at)}` : ''}`
+        : !s?.at
+          ? 'Not synced yet'
+          : `Synced ${timeAgo(s.at)}`;
     syncLine.className = s?.error ? 'error' : 'muted';
   };
   showLastSync(status.lastSync);

@@ -35,6 +35,10 @@ export interface AccountState {
 export interface LastSync {
   at: number;
   error?: string;
+  /** The server could not be reached; the last good sync time is kept in `at`. */
+  offline?: true;
+  /** When it first became unreachable, so a long outage can be reported as a problem. */
+  offlineSince?: number;
 }
 
 export const accountItem = storage.defineItem<AccountState | null>('local:account', { fallback: null });

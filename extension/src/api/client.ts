@@ -36,6 +36,33 @@ const cborOptions = { useRecords: false, tagUint8Array: false, mapsAsObjects: tr
 const encoder = new Encoder(cborOptions);
 const decoder = new Decoder(cborOptions);
 
+/** A request that gets no answer in this long is abandoned, so a half-dead connection can't hang a sync. */
+const REQUEST_TIMEOUT_MS = 30_000;
+/** Uploads can be megabytes on a slow link. */
+const UPLOAD_TIMEOUT_MS = 120_000;
+
+/** `fetch` that gives up after `ms` (and still honours the caller's own abort signal). */
+export function withTimeout(base: typeof fetch, ms: number): typeof fetch {
+  return (input, init) => {
+    const own = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    const timeout = AbortSignal.timeout(ms);
+    return base(input, { ...init, signal: own ? AbortSignal.any([own, timeout]) : timeout });
+  };
+}
+
+/**
+ * True for "could not reach the server": no network, DNS or TLS failure, or a timeout.
+ * Matches the message too, because browsers all throw a bare TypeError and a real bug can also be one.
+ */
+export function isNetworkError(err: unknown): boolean {
+  if (err instanceof ApiError) return false;
+  if (err instanceof DOMException) return err.name === 'TimeoutError' || err.name === 'AbortError';
+  return (
+    err instanceof TypeError &&
+    /failed to fetch|networkerror|network request failed|load failed|fetch failed/i.test(err.message)
+  );
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -59,7 +86,10 @@ export class SyncClient {
     readonly baseUrl: string,
     readonly token?: string,
   ) {
-    this.json = createClient<paths>({ baseUrl: baseUrl.replace(/\/+$/, '') });
+    this.json = createClient<paths>({
+      baseUrl: baseUrl.replace(/\/+$/, ''),
+      fetch: (request) => withTimeout(fetch, REQUEST_TIMEOUT_MS)(request),
+    });
     if (token) {
       this.json.use({
         onRequest: ({ request }) => {
@@ -175,7 +205,11 @@ export class SyncClient {
   private async raw(path: string, init: RequestInit = {}): Promise<Response> {
     const headers = new Headers(init.headers);
     if (this.token) headers.set('Authorization', `Bearer ${this.token}`);
-    const resp = await fetch(`${this.baseUrl.replace(/\/+$/, '')}/v1${path}`, { ...init, headers });
+    const timeout = init.body ? UPLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
+    const resp = await withTimeout(fetch, timeout)(`${this.baseUrl.replace(/\/+$/, '')}/v1${path}`, {
+      ...init,
+      headers,
+    });
     if (!resp.ok) throw await toApiError(resp);
     return resp;
   }
