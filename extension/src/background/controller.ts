@@ -19,6 +19,7 @@ import { CommandProcessor, type OpenTabCommand, sendTab } from '@/sync/commands'
 import { AccountManager, type BrowserName, NotUnlockedError } from './account';
 import { ApprovalFlow, NewDeviceFlow } from './pairing';
 import { PushChannel } from './push';
+import { checkServer } from './server';
 import { Syncer } from './sync';
 
 type MenuContexts = NonNullable<Parameters<typeof browser.contextMenus.create>[0]['contexts']>;
@@ -87,6 +88,7 @@ export class Controller {
       },
       getRemoteTabs: async () => Object.values(await remoteTabsItem.getValue()).sort((a, b) => b.updated - a.updated),
       getDevices: async () => (await devicesItem.getValue()).filter((d) => !d.current),
+      checkServer: ({ serverUrl }) => checkServer(serverUrl),
       listDevices: async () => {
         await this.refreshDevices();
         return devicesItem.getValue();

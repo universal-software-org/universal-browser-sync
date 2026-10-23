@@ -32,7 +32,7 @@ async function renderSignedIn(status: SignedInStatus): Promise<void> {
       'div',
       { className: 'stack' },
       h('div', {}, 'Signed in as ', h('strong', { textContent: status.login })),
-      h('div', { className: 'muted', textContent: `Server: ${status.serverUrl}` }),
+      renderServerStatus(status),
       h('div', { className: 'muted', textContent: `This device: ${status.deviceName}` }),
       unlocked ? null : h('div', { className: 'muted', textContent: 'Locked — unlock from the toolbar button.' }),
       renderStaySignedIn(status, unlocked),
@@ -59,6 +59,12 @@ const COLLECTION_LABELS = {
   history: 'History (last 90 days)',
   bookmarks: 'Bookmarks',
 } as const;
+
+/** The account's server with its reachability mark. */
+function renderServerStatus(status: SignedInStatus): HTMLElement {
+  const url = h('input', { type: 'url', value: status.serverUrl, readOnly: true });
+  return serverBlock(url).element;
+}
 
 function renderStaySignedIn(status: SignedInStatus, unlocked: boolean): HTMLElement {
   const box = h('input', { type: 'checkbox', checked: status.staySignedIn, disabled: !unlocked });
@@ -289,7 +295,7 @@ function renderDeleteAccount(login: string): HTMLElement {
 // ---------------------------------------------------------------- signed out
 
 /** Asks for access to the server's origin; needs the click that submitted the form. */
-async function requestServerAccess(serverUrl: string): Promise<void> {
+async function requestServerAccess(serverUrl: string): Promise<true> {
   const url = new URL(serverUrl);
   // Match patterns ignore the port.
   const origins = [`${url.protocol}//${url.hostname}/*`];
@@ -298,6 +304,7 @@ async function requestServerAccess(serverUrl: string): Promise<void> {
   if (!(await browser.permissions.request({ origins }))) {
     throw new Error(`Permission to contact ${url.host} was denied`);
   }
+  return true;
 }
 
 function defaultDeviceName(): string {
@@ -313,6 +320,58 @@ function checkNewPassphrase(passphrase: string, confirmation: string): void {
 
 function serverField() {
   return h('input', { type: 'url', value: DEFAULT_SERVER, placeholder: 'https://sync.example.com', required: true });
+}
+
+interface ServerBlock {
+  element: HTMLElement;
+}
+
+/** The server address with a reachability mark and a Check button. */
+function serverBlock(serverUrl: HTMLInputElement): ServerBlock {
+  const mark = h('span', { className: 'status', textContent: '○', title: 'Not checked yet' });
+  const note = h('div', { className: 'muted' });
+  const checkButton = h('button', { type: 'button', textContent: 'Check' });
+  const text = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+  const show = (state: 'unknown' | 'checking' | 'ok' | 'bad', detail: string) => {
+    mark.textContent = { unknown: '○', checking: '…', ok: '✓', bad: '✕' }[state];
+    mark.className = `status ${state === 'ok' ? 'ok' : state === 'bad' ? 'bad' : ''}`;
+    mark.title = detail;
+    note.textContent = detail;
+  };
+
+  let latest = 0;
+  const check = async (): Promise<void> => {
+    const mine = ++latest;
+    if (!serverUrl.value.trim()) return show('unknown', '');
+    show('checking', 'Checking…');
+    try {
+      const reply = await send('checkServer', { serverUrl: serverUrl.value });
+      if (mine !== latest) return; // a newer check replaced this one
+      show(reply.state === 'ok' ? 'ok' : reply.state === 'error' ? 'bad' : 'unknown', reply.message);
+    } catch (err) {
+      if (mine === latest) show('bad', text(err));
+    }
+  };
+
+  // The click is the user gesture the permission prompt needs, so ask before awaiting anything.
+  checkButton.onclick = () => {
+    const access = requestServerAccess(serverUrl.value).catch((err: unknown) => {
+      show('bad', text(err));
+      return false;
+    });
+    void access.then((granted) => (granted ? check() : undefined));
+  };
+  serverUrl.addEventListener('change', () => void check());
+  void check(); // silent: reports "press Check" if the browser has not granted access yet
+
+  const element = h(
+    'div',
+    { className: 'stack' },
+    h('label', {}, 'Server', h('div', { className: 'server-row' }, serverUrl, mark, checkButton)),
+    note,
+  );
+  return { element };
 }
 
 function deviceNameField() {
@@ -332,6 +391,7 @@ function renderSignIn(): void {
   stopPolling?.();
   let mode: 'login' | 'signup' = 'login';
   const serverUrl = serverField();
+  const server = serverBlock(serverUrl);
   const login = h('input', { type: 'text', autocomplete: 'username', required: true });
   const passphrase = h('input', { type: 'password', autocomplete: 'current-password', required: true });
   const confirmField = h('input', { type: 'password', autocomplete: 'new-password' });
@@ -362,7 +422,7 @@ function renderSignIn(): void {
   const form = h(
     'form',
     {},
-    h('label', {}, 'Server', serverUrl),
+    server.element,
     h('label', {}, 'Login (email or username)', login),
     h('label', {}, 'Passphrase', passphrase),
     confirmLabel,
@@ -421,12 +481,13 @@ function renderRecoveryKey(recoveryKey: string): void {
 /** New device: show a code for a signed-in device to approve. */
 function renderPairNew(): void {
   const serverUrl = serverField();
+  const server = serverBlock(serverUrl);
   const deviceName = deviceNameField();
   const error = h('div', { className: 'error' });
   const form = h(
     'form',
     {},
-    h('label', {}, 'Server', serverUrl),
+    server.element,
     h('label', {}, 'Name for this device', deviceName),
     h('button', { className: 'primary', type: 'submit', textContent: 'Get pairing code' }),
     error,

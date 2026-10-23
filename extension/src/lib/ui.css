@@ -6,6 +6,7 @@
   --border: #d9d9de;
   --accent: #2f6fdb;
   --error: #c62828;
+  --ok: #2e8b57;
   --hover: #f1f3f7;
   font: 14px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
@@ -17,6 +18,7 @@
     --border: #3a3b40;
     --accent: #6b9bff;
     --error: #ff6b6b;
+    --ok: #4cc38a;
     --hover: #2a2c31;
   }
 }
@@ -67,3 +69,9 @@ button:disabled { opacity: .6; cursor: default; }
 .qr svg { background: #fff; border-radius: 4px; }
 .other-ways { justify-content: flex-start; flex-wrap: wrap; margin-top: 16px; }
 details summary { cursor: pointer; margin: 4px 0; }
+
+.server-row { display: flex; gap: 8px; align-items: center; }
+.server-row input { flex: 1; min-width: 0; }
+.status { font-weight: 700; width: 1.2em; text-align: center; color: var(--muted); }
+.status.ok { color: var(--ok); }
+.status.bad { color: var(--error); }

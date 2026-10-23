@@ -3,6 +3,7 @@
 import { browser } from 'wxt/browser';
 
 import type { Device } from '@/api/client';
+import type { ServerCheck } from '@/background/server';
 import type { TabsRecord } from '@/collections/tabs';
 import type { CollectionSettings, LastSync } from '@/lib/storage';
 
@@ -41,6 +42,8 @@ interface Protocol {
   getDevices: { req: object; res: Device[] };
   /** Every device on the account, this one included (refreshed from the server). */
   listDevices: { req: object; res: Device[] };
+  /** Is the server reachable? */
+  checkServer: { req: { serverUrl: string }; res: ServerCheck };
   /** Renames any device on the account (this one included). */
   renameDevice: { req: { deviceId: string; name: string }; res: object };
   /** Signs another device out of the account. */

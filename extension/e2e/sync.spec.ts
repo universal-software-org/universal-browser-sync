@@ -5,6 +5,8 @@
 import { type BrowserContext, chromium, expect, test } from '@playwright/test';
 import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -269,4 +271,23 @@ test('pairing: the CLI joins as a new device, approved in Chromium', async () =>
 
   expect(await pairing.exited).toBe(0);
   expect(ubs(session, 'devices')).toContain('E2E Chromium');
+});
+
+test('the sign-in form marks the server reachable or not', async () => {
+  const stub = createServer((_req, res) => res.end('ok'));
+  await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
+  try {
+    const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
+    const page = await context.newPage();
+    await page.goto(`chrome-extension://${new URL(worker.url()).host}/options.html`);
+    const server = page.getByLabel('Server');
+    await server.fill(`http://127.0.0.1:${(stub.address() as AddressInfo).port}`);
+    await server.blur();
+    await expect(page.locator('.status')).toHaveText('\u2713');
+    await server.fill('http://127.0.0.1:1');
+    await server.blur();
+    await expect(page.locator('.status')).toHaveText('\u2715');
+  } finally {
+    stub.close();
+  }
 });
