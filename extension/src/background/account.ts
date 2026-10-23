@@ -15,6 +15,7 @@ import {
   validateLoginKdfParams,
 } from '@/crypto';
 import { fromBase64, toBase64 } from '@/lib/bytes';
+import { rememberServer } from '@/lib/known-servers';
 import { MAX_DEVICE_NAME, sealDeviceMeta } from '@/lib/device-meta';
 import { clearPersistedKey, loadPersistedKey, persistKey, staySignedInItem } from '@/lib/keystore';
 import type { Credentials, Status } from '@/lib/messages';
@@ -391,6 +392,7 @@ export class AccountManager {
   ): Promise<void> {
     // A different account may have been signed in before; start clean.
     await clearAccountData();
+    await rememberServer(s.serverUrl);
     await accountItem.setValue({
       serverUrl: s.serverUrl,
       login: s.login.trim().toLowerCase(),

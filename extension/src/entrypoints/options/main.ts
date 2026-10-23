@@ -3,6 +3,7 @@ import qrcode from 'qrcode-generator';
 import { browser } from 'wxt/browser';
 
 import { busy, h, render, timeAgo } from '@/lib/dom';
+import { knownServers } from '@/lib/known-servers';
 import { type Credentials, type SignedInStatus, send } from '@/lib/messages';
 
 const root = document.querySelector<HTMLElement>('#app')!;
@@ -364,8 +365,32 @@ function checkNewPassphrase(passphrase: string, confirmation: string): void {
   if (passphrase !== confirmation) throw new Error('Passphrases do not match');
 }
 
+/** One shared list of servers signed in to before, offered by every server field on the page. */
+function knownServersList(): HTMLDataListElement {
+  let list = document.getElementById('known-servers') as HTMLDataListElement | null;
+  if (!list) {
+    list = h('datalist', { id: 'known-servers' });
+    document.body.append(list);
+  }
+  return list;
+}
+
 function serverField() {
-  return h('input', { type: 'url', value: DEFAULT_SERVER, placeholder: 'https://sync.example.com', required: true });
+  const input = h('input', {
+    type: 'url',
+    value: DEFAULT_SERVER,
+    placeholder: 'https://sync.example.com',
+    required: true,
+    autocomplete: 'on',
+  });
+  input.setAttribute('list', 'known-servers');
+  const list = knownServersList();
+  void knownServers().then((servers) => {
+    list.replaceChildren(...servers.map((value) => h('option', { value })));
+    // The most recent server fills an empty field, so a returning user can just continue.
+    if (!input.value && servers[0]) input.value = servers[0];
+  });
+  return input;
 }
 
 interface ServerBlock {
