@@ -2,7 +2,7 @@
 // which owns all keys and network access.
 import { browser } from 'wxt/browser';
 
-import type { Device } from '@/api/client';
+import type { DeviceInfo } from '@/lib/device-meta';
 import type { ServerCheck } from '@/background/server';
 import type { TabsRecord } from '@/collections/tabs';
 import type { CollectionSettings, LastSync } from '@/lib/storage';
@@ -39,9 +39,9 @@ interface Protocol {
   syncNow: { req: object; res: LastSync };
   getRemoteTabs: { req: object; res: TabsRecord[] };
   /** Other devices on the account (excluding this one). */
-  getDevices: { req: object; res: Device[] };
+  getDevices: { req: object; res: DeviceInfo[] };
   /** Every device on the account, this one included (refreshed from the server). */
-  listDevices: { req: object; res: Device[] };
+  listDevices: { req: object; res: DeviceInfo[] };
   /** Is the server reachable? */
   checkServer: { req: { serverUrl: string }; res: ServerCheck };
   /** Renames any device on the account (this one included). */

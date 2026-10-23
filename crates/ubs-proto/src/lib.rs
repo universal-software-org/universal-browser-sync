@@ -63,7 +63,6 @@ pub struct SignupRequest {
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub recovery_auth_key: Vec<u8>,
     pub invite: Option<String>,
-    pub device: NewDevice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,7 +72,6 @@ pub struct LoginRequest {
     #[serde(with = "b64")]
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub auth_key: Vec<u8>,
-    pub device: NewDevice,
 }
 
 /// Returned by signup and login: everything a device needs to unlock and sync.
@@ -175,7 +173,6 @@ pub struct RecoverFinishRequest {
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub recovery_auth_key: Vec<u8>,
     pub new: NewPassphrase,
-    pub device: NewDevice,
 }
 
 // ---- device pairing (JSON) ----
@@ -194,7 +191,21 @@ pub struct PairingCreate {
     #[serde(with = "b64")]
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub public_key: Vec<u8>,
-    pub device: NewDevice,
+    /// SHA-256 of the device token the new device made for itself. The server
+    /// never sees the token, only this hash.
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub token_hash: Vec<u8>,
+}
+
+/// The new device's name and browser, sealed under a key derived from the
+/// pairing code's secret, so the server cannot read them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PairingDeviceInfo {
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub meta: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -220,7 +231,10 @@ pub struct PairingJoined {
     #[serde(with = "b64")]
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub new_public_key: Vec<u8>,
-    pub new_device: NewDevice,
+    /// Sealed under the pairing code's secret; absent until the new device uploads it.
+    #[serde(default, with = "b64_opt")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = Byte))]
+    pub new_device_meta: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -241,14 +255,24 @@ pub struct PairingView {
     #[serde(default, with = "b64_opt")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = Byte))]
     pub sealed: Option<Vec<u8>>,
-    pub session: Option<SessionResponse>,
+    pub session: Option<PairedSession>,
     pub keys: Option<AccountKeys>,
+}
+
+/// What a newly paired device is told. It made its own token, so none is returned.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PairedSession {
+    pub account_id: String,
+    pub device_id: String,
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub wrapped_ak: Vec<u8>,
 }
 
 // ---- devices (JSON) ----
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Browser {
     Firefox,
@@ -256,9 +280,10 @@ pub enum Browser {
     Other,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct NewDevice {
+/// A device's name and browser. Only ever stored sealed under the account key
+/// (see `ubs_crypto::DeviceMeta`); the server holds an opaque blob.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceMeta {
     pub name: String,
     pub browser: Browser,
 }
@@ -267,10 +292,21 @@ pub struct NewDevice {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Device {
     pub id: String,
-    pub name: String,
-    pub browser: Browser,
+    /// The device's `DeviceMeta`, sealed under the account key. Absent until the
+    /// device has set it.
+    #[serde(default, with = "b64_opt")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = Byte))]
+    pub meta: Option<Vec<u8>>,
     pub last_seen: Timestamp,
     pub current: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SetDeviceMeta {
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub meta: Vec<u8>,
 }
 
 // ---- records (CBOR) ----

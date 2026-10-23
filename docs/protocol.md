@@ -20,7 +20,7 @@ Authenticated endpoints take `Authorization: Bearer <device token>`.
 | `POST /accounts/passphrase` | Change passphrase (needs the current one); `revoke_other_devices` signs the other devices out |
 | `GET /accounts/usage` | Storage used and quota |
 | `DELETE /accounts` | Delete the account and everything in it (body: the current auth key, so a device token alone is not enough) |
-| `GET /devices`, `PATCH`/`DELETE /devices/{id}` | List, rename, revoke |
+| `GET /devices`, `PATCH`/`DELETE /devices/{id}` | List (`meta` is the sealed name and browser, absent until the device sets it), set a device's `meta` (renaming), revoke |
 
 ## Records
 
@@ -87,10 +87,12 @@ codes: 4401 unauthorized, 4403 revoked, 4429 too many connections.
 
 See [crypto.md](crypto.md#device-pairing) for the cryptography.
 
-1. New device: `POST /pairing {public_key, device}` → `{channel_id, secret, expires}`.
-2. Existing device: `POST /pairing/{id}/join {public_key}` → `{new_public_key, new_device}`.
-3. Existing device: `POST /pairing/{id}/complete {sealed}`; the server registers the new device.
-4. New device: `GET /pairing/{id}` with `X-Pairing-Secret` until it receives
-   `sealed`, `session` and `keys`; the channel is then deleted.
+1. New device: makes a device token, then `POST /pairing {public_key, token_hash}` → `{channel_id, secret, expires}`.
+2. New device: `PUT /pairing/{id}/device {meta}` (with `X-Pairing-Secret`): its name and browser, sealed under the pairing code's secret.
+3. Existing device: `POST /pairing/{id}/join {public_key}` → `{new_public_key, new_device_meta}`.
+4. Existing device: `POST /pairing/{id}/complete {sealed}`; the server registers the new device under the token hash it was given.
+5. New device: `GET /pairing/{id}` with `X-Pairing-Secret` until it receives
+   `sealed`, `session` (account and device IDs, no token) and `keys`; the channel is then deleted.
+   It authenticates with the token it made in step 1, then sets its own details with `PATCH /devices/{id}`.
 
 Channels last five minutes.

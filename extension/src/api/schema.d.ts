@@ -270,7 +270,11 @@ export interface paths {
         delete: operations["revoke_device"];
         options?: never;
         head?: never;
-        patch: operations["rename_device"];
+        /**
+         * Sets a device's name and browser, sealed under the account key. Any device of
+         *     the account may set any device's, which is how renaming works.
+         */
+        patch: operations["set_device_meta"];
         trace?: never;
     };
     "/v1/devices/{id}/commands": {
@@ -344,6 +348,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/pairing/{id}/device": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * New device: uploads its name and browser, sealed under a key from the pairing
+         *     code's secret (which the server never sees), so the approver can show them.
+         */
+        put: operations["device_info"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/pairing/{id}/join": {
         parameters: {
             query?: never;
@@ -380,8 +404,6 @@ export interface components {
             /** Format: int64 */
             used_bytes: number;
         };
-        /** @enum {string} */
-        Browser: "firefox" | "chrome" | "other";
         ChangePassphraseRequest: {
             /** Format: byte */
             current_auth_key: string;
@@ -416,11 +438,15 @@ export interface components {
             auth_key: string;
         };
         Device: {
-            browser: components["schemas"]["Browser"];
             current: boolean;
             id: string;
             last_seen: components["schemas"]["i64"];
-            name: string;
+            /**
+             * Format: byte
+             * @description The device's `DeviceMeta`, sealed under the account key. Absent until the
+             *     device has set it.
+             */
+            meta?: string | null;
         };
         /**
          * @description Error body for every non-2xx response: a stable machine-readable `error`
@@ -441,12 +467,7 @@ export interface components {
         LoginRequest: {
             /** Format: byte */
             auth_key: string;
-            device: components["schemas"]["NewDevice"];
             login: string;
-        };
-        NewDevice: {
-            browser: components["schemas"]["Browser"];
-            name: string;
         };
         /**
          * @description New passphrase material: replaces the salt, KDF parameters, auth key and
@@ -465,14 +486,26 @@ export interface components {
             after_id: string;
             since: components["schemas"]["i64"];
         };
+        /** @description What a newly paired device is told. It made its own token, so none is returned. */
+        PairedSession: {
+            account_id: string;
+            device_id: string;
+            /** Format: byte */
+            wrapped_ak: string;
+        };
         PairingComplete: {
             /** Format: byte */
             sealed: string;
         };
         PairingCreate: {
-            device: components["schemas"]["NewDevice"];
             /** Format: byte */
             public_key: string;
+            /**
+             * Format: byte
+             * @description SHA-256 of the device token the new device made for itself. The server
+             *     never sees the token, only this hash.
+             */
+            token_hash: string;
         };
         PairingCreated: {
             channel_id: string;
@@ -480,12 +513,24 @@ export interface components {
             /** @description Send as `X-Pairing-Secret` when polling the channel. */
             secret: string;
         };
+        /**
+         * @description The new device's name and browser, sealed under a key derived from the
+         *     pairing code's secret, so the server cannot read them.
+         */
+        PairingDeviceInfo: {
+            /** Format: byte */
+            meta: string;
+        };
         PairingJoin: {
             /** Format: byte */
             public_key: string;
         };
         PairingJoined: {
-            new_device: components["schemas"]["NewDevice"];
+            /**
+             * Format: byte
+             * @description Sealed under the pairing code's secret; absent until the new device uploads it.
+             */
+            new_device_meta?: string | null;
             /** Format: byte */
             new_public_key: string;
         };
@@ -496,7 +541,7 @@ export interface components {
             keys?: null | components["schemas"]["AccountKeys"];
             /** Format: byte */
             sealed?: string | null;
-            session?: null | components["schemas"]["SessionResponse"];
+            session?: null | components["schemas"]["PairedSession"];
         };
         PreloginRequest: {
             login: string;
@@ -549,7 +594,6 @@ export interface components {
         };
         /** @description Step 2 of recovery: set a new passphrase and register this device. */
         RecoverFinishRequest: {
-            device: components["schemas"]["NewDevice"];
             login: string;
             new: components["schemas"]["NewPassphrase"];
             /** Format: byte */
@@ -565,9 +609,6 @@ export interface components {
             /** Format: byte */
             wrapped_ak_recovery: string;
         };
-        RenameDevice: {
-            name: string;
-        };
         /** @description Returned by signup and login: everything a device needs to unlock and sync. */
         SessionResponse: {
             account_id: string;
@@ -576,10 +617,13 @@ export interface components {
             /** Format: byte */
             wrapped_ak: string;
         };
+        SetDeviceMeta: {
+            /** Format: byte */
+            meta: string;
+        };
         SignupRequest: {
             /** Format: byte */
             auth_key: string;
-            device: components["schemas"]["NewDevice"];
             invite?: string | null;
             kdf: components["schemas"]["KdfParams"];
             login: string;
@@ -1057,7 +1101,7 @@ export interface operations {
             };
         };
     };
-    rename_device: {
+    set_device_meta: {
         parameters: {
             query?: never;
             header?: never;
@@ -1068,7 +1112,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["RenameDevice"];
+                "application/json": components["schemas"]["SetDeviceMeta"];
             };
         };
         responses: {
@@ -1077,6 +1121,14 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
             };
             404: {
                 headers: {
@@ -1209,6 +1261,48 @@ export interface operations {
                 content?: never;
             };
             /** @description Unknown, expired, or not joined by this device */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    device_info: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Pairing-Secret": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairingDeviceInfo"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unknown or expired */
             404: {
                 headers: {
                     [name: string]: unknown;

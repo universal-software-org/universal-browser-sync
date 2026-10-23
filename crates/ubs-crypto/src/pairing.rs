@@ -22,6 +22,7 @@ use crate::{Error, KEY_LEN, Result, aead};
 
 const CODE_SECRET_LEN: usize = 16;
 const MESSAGE_AAD_LABEL: &str = "ubs/v1/pair/msg";
+const DEVICE_INFO_LABEL: &str = "ubs/v1/pair/device-info";
 
 /// What the new device shows: `<channel_id>.<base32 secret>`.
 #[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
@@ -45,6 +46,27 @@ impl PairingCode {
 
     pub fn channel_id(&self) -> &str {
         &self.channel_id
+    }
+
+    /// Seals the new device's name and browser for the approving device, which has
+    /// the same code. The key comes from the code's secret alone, because the two
+    /// devices have not exchanged keys yet; the server never sees the secret.
+    /// The plaintext is padded, and the channel ID is bound in as associated data.
+    pub fn seal_device_info(&self, plaintext: &[u8]) -> Vec<u8> {
+        aead::seal_padded(&self.device_info_key(), &aead::aad(DEVICE_INFO_LABEL, &[self.channel_id.as_bytes()]), plaintext)
+    }
+
+    /// Opens what [`seal_device_info`](Self::seal_device_info) produced.
+    pub fn open_device_info(&self, envelope: &[u8]) -> Result<Vec<u8>> {
+        aead::open(&self.device_info_key(), &aead::aad(DEVICE_INFO_LABEL, &[self.channel_id.as_bytes()]), envelope)
+    }
+
+    fn device_info_key(&self) -> [u8; KEY_LEN] {
+        let mut key = [0u8; KEY_LEN];
+        Hkdf::<Sha256>::new(None, &self.secret)
+            .expand(DEVICE_INFO_LABEL.as_bytes(), &mut key)
+            .expect("32 bytes is a valid HKDF-SHA256 output length");
+        key
     }
 
     pub fn parse(input: &str) -> Result<Self> {

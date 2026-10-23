@@ -49,7 +49,7 @@ implementation, so there are not two to keep in sync.
 | Party | Knows | Does not know |
 |---|---|---|
 | **Client** | Passphrase, account key, all plaintext | |
-| **Server** | Login names, device names and last-seen times, collection sizes and change times, command timing | Passphrase, account key, any URL, title, bookmark or tab |
+| **Server** | Login names, devices' last-seen times, collection size buckets and change times, command timing | Passphrase, account key, any URL, title, bookmark or tab |
 | **Network** | TLS-protected traffic between client and server | |
 
 A malicious server can withhold or replay old versions of records, but cannot
@@ -78,11 +78,11 @@ can share one database behind a load balancer with no sticky sessions.
 | Table | Holds |
 |---|---|
 | `accounts` | Login, Argon2id hash of the auth key, KDF salt and parameters, the account key wrapped by the passphrase and by the recovery key, quota and usage, the account's latest timestamp |
-| `devices` | One row per signed-in browser: name, browser kind, token hash, last seen. Deleting the row revokes the device |
+| `devices` | One row per signed-in browser: the name and browser sealed under the account key, token hash, last seen. Deleting the row revokes the device |
 | `collections` | Name and last-modified time per account and collection |
 | `records` | `(account, collection, id)` → ciphertext, timestamp, tombstone flag, optional expiry |
 | `commands` | Encrypted send-tab messages waiting for a target device |
-| `pairing_channels` | Short-lived relay for adding a device (five minutes) |
+| `pairing_channels` | Short-lived relay for adding a device (five minutes): public keys, the new device's sealed name and the hash of its self-made token |
 | `invites` | Hashed single-use sign-up codes |
 
 **Concurrency.** Writes lock the account row, which serialises writers per

@@ -4,9 +4,13 @@
 //! end-to-end encryption on top: it signs up or logs in, holds the unlocked
 //! account key, and encrypts and decrypts records.
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use rand_core::{OsRng, RngCore};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use sha2::{Digest, Sha256};
 use ubs_crypto::pairing::{PairingChannel, PairingCode, PairingKeypair, Role};
 use ubs_crypto::{AccountKey, KdfParams as CryptoKdf, RecoveryKey, derive_login_keys, generate_salt};
 use ubs_proto::*;
@@ -138,6 +142,14 @@ impl Client {
         self.json(self.request(Method::POST, "/pairing").json(req)).await
     }
 
+    pub async fn pairing_device(&self, channel: &str, secret: &str, meta: Vec<u8>) -> Result<()> {
+        let req = self
+            .request(Method::PUT, &format!("/pairing/{channel}/device"))
+            .header("X-Pairing-Secret", secret)
+            .json(&PairingDeviceInfo { meta });
+        self.empty(req).await
+    }
+
     pub async fn pairing_poll(&self, channel: &str, secret: &str) -> Result<PairingView> {
         self.json(self.request(Method::GET, &format!("/pairing/{channel}")).header("X-Pairing-Secret", secret)).await
     }
@@ -159,9 +171,9 @@ impl Client {
         self.json(self.request(Method::GET, "/devices")).await
     }
 
-    pub async fn rename_device(&self, id: &str, name: &str) -> Result<()> {
-        self.empty(self.request(Method::PATCH, &format!("/devices/{id}")).json(&serde_json::json!({ "name": name })))
-            .await
+    /// Sets a device's name and browser, already sealed under the account key.
+    pub async fn set_device_meta(&self, id: &str, meta: Vec<u8>) -> Result<()> {
+        self.empty(self.request(Method::PATCH, &format!("/devices/{id}")).json(&SetDeviceMeta { meta })).await
     }
 
     pub async fn revoke_device(&self, id: &str) -> Result<()> {
@@ -239,6 +251,18 @@ pub struct Session {
 pub const RECORD_SCHEMA: u16 = 1;
 pub const COMMANDS_COLLECTION: &str = "commands";
 pub const COMMAND_SCHEMA: u16 = 1;
+/// Device names are sealed with this collection's key, using the device ID as the record ID.
+pub const DEVICES_COLLECTION: &str = "devices";
+pub const DEVICE_SCHEMA: u16 = 1;
+
+/// A device as its own account sees it, with the name and browser decrypted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeviceInfo {
+    pub id: String,
+    pub meta: Option<DeviceMeta>,
+    pub last_seen: Timestamp,
+    pub current: bool,
+}
 
 /// "Open this tab" command. The extension's `src/sync/commands.ts` defines the
 /// same JSON; both encrypt it with the *target* device ID as the record ID.
@@ -255,7 +279,7 @@ pub struct OpenTab {
 
 impl Session {
     /// Creates an account. Returns the session and the recovery key to show the user once.
-    pub async fn signup(client: Client, login: &str, passphrase: &str, device: NewDevice) -> Result<(Session, String)> {
+    pub async fn signup(client: Client, login: &str, passphrase: &str, device: DeviceMeta) -> Result<(Session, String)> {
         let kdf = CryptoKdf::default();
         let salt = generate_salt();
         let keys = derive_login_keys(passphrase.as_bytes(), &salt, &kdf)?;
@@ -271,7 +295,6 @@ impl Session {
                 wrapped_ak_recovery: recovery.kek().wrap(&account_key),
                 recovery_auth_key: recovery.auth_key().to_vec(),
                 invite: None,
-                device,
             })
             .await?;
         let session = Session {
@@ -280,22 +303,25 @@ impl Session {
             device_token: resp.device_token,
             account_key,
         };
+        session.set_device_meta(&session.device_id, &device).await?;
         Ok((session, recovery.to_display()))
     }
 
-    pub async fn login(client: Client, login: &str, passphrase: &str, device: NewDevice) -> Result<Session> {
+    pub async fn login(client: Client, login: &str, passphrase: &str, device: DeviceMeta) -> Result<Session> {
         let pre = client.prelogin(login).await?;
         // derive_login_keys rejects KDF parameters a malicious server weakened.
         let kdf = CryptoKdf { m_cost: pre.kdf.m_cost, t_cost: pre.kdf.t_cost, p_cost: pre.kdf.p_cost };
         let keys = derive_login_keys(passphrase.as_bytes(), &pre.salt, &kdf)?;
-        let resp = client.login(&LoginRequest { login: login.into(), auth_key: keys.auth_key.to_vec(), device }).await?;
+        let resp = client.login(&LoginRequest { login: login.into(), auth_key: keys.auth_key.to_vec() }).await?;
         let account_key = keys.kek.unwrap(&resp.wrapped_ak)?;
-        Ok(Session {
+        let session = Session {
             client: client.with_token(&resp.device_token),
             device_id: resp.device_id,
             device_token: resp.device_token,
             account_key,
-        })
+        };
+        session.set_device_meta(&session.device_id, &device).await?;
+        Ok(session)
     }
 
     /// Recovers an account with its recovery key, setting a new passphrase.
@@ -304,7 +330,7 @@ impl Session {
         login: &str,
         recovery_key: &str,
         new_passphrase: &str,
-        device: NewDevice,
+        device: DeviceMeta,
     ) -> Result<Session> {
         let recovery = RecoveryKey::parse(recovery_key)?;
         let recovery_auth_key = recovery.auth_key().to_vec();
@@ -314,14 +340,43 @@ impl Session {
         let account_key = recovery.kek().unwrap(&start.wrapped_ak_recovery)?;
         let new = new_passphrase_material(&account_key, new_passphrase)?;
         let resp = client
-            .recover_finish(&RecoverFinishRequest { login: login.into(), recovery_auth_key, new, device })
+            .recover_finish(&RecoverFinishRequest { login: login.into(), recovery_auth_key, new })
             .await?;
-        Ok(Session {
+        let session = Session {
             client: client.with_token(&resp.device_token),
             device_id: resp.device_id,
             device_token: resp.device_token,
             account_key,
-        })
+        };
+        session.set_device_meta(&session.device_id, &device).await?;
+        Ok(session)
+    }
+
+    /// Sets a device's name and browser, sealed under the account key and bound to the device ID.
+    pub async fn set_device_meta(&self, device_id: &str, meta: &DeviceMeta) -> Result<()> {
+        let json = serde_json::to_vec(meta).expect("DeviceMeta serializes");
+        let sealed = self.account_key.collection_keys(DEVICES_COLLECTION).encrypt(device_id, DEVICE_SCHEMA, &json);
+        self.client.set_device_meta(device_id, sealed).await
+    }
+
+    /// The account's devices with their names decrypted. A device that has not set its
+    /// name yet, or whose name cannot be opened, has `meta: None`.
+    pub async fn devices(&self) -> Result<Vec<DeviceInfo>> {
+        let keys = self.account_key.collection_keys(DEVICES_COLLECTION);
+        Ok(self
+            .client
+            .devices()
+            .await?
+            .into_iter()
+            .map(|d| {
+                let meta = d
+                    .meta
+                    .as_deref()
+                    .and_then(|sealed| keys.decrypt(&d.id, DEVICE_SCHEMA, sealed).ok())
+                    .and_then(|json| serde_json::from_slice(&json).ok());
+                DeviceInfo { id: d.id, meta, last_seen: d.last_seen, current: d.current }
+            })
+            .collect())
     }
 
     /// Deletes the account and everything in it; needs the current passphrase.
@@ -357,7 +412,12 @@ impl Session {
         let peer: [u8; 32] =
             joined.new_public_key.as_slice().try_into().map_err(|_| ClientError::Protocol("bad public key"))?;
         let channel = keypair.finish(Role::ExistingDevice, &code, &peer)?;
-        Ok(PairingApproval { session: self, code, channel, new_device: joined.new_device })
+        // The new device sealed its name under the code's secret; unreadable means unnamed.
+        let new_device = joined
+            .new_device_meta
+            .and_then(|sealed| code.open_device_info(&sealed).ok())
+            .and_then(|json| serde_json::from_slice(&json).ok());
+        Ok(PairingApproval { session: self, code, channel, new_device })
     }
 
     /// Encrypts and uploads `(record_id, data)` pairs; `None` data uploads a tombstone.
@@ -464,7 +524,8 @@ pub struct PairingApproval<'a> {
     session: &'a Session,
     code: PairingCode,
     channel: PairingChannel,
-    pub new_device: NewDevice,
+    /// What the new device says it is called, if it said and it could be read.
+    pub new_device: Option<DeviceMeta>,
 }
 
 impl PairingApproval<'_> {
@@ -487,6 +548,9 @@ pub struct NewDevicePairing {
     channel: Option<PairingChannel>,
     pub code: PairingCode,
     secret: String,
+    /// The token this device made for itself; the server only ever sees its hash.
+    token: String,
+    device: DeviceMeta,
 }
 
 pub enum PairingProgress {
@@ -498,11 +562,25 @@ pub enum PairingProgress {
 }
 
 impl NewDevicePairing {
-    pub async fn start(client: Client, device: NewDevice) -> Result<NewDevicePairing> {
+    pub async fn start(client: Client, device: DeviceMeta) -> Result<NewDevicePairing> {
         let keypair = PairingKeypair::generate();
-        let created = client.pairing_create(&PairingCreate { public_key: keypair.public_bytes().to_vec(), device }).await?;
+        let mut raw = [0u8; 32];
+        OsRng.fill_bytes(&mut raw);
+        let token = URL_SAFE_NO_PAD.encode(raw);
+        let token_hash = Sha256::digest(token.as_bytes()).to_vec();
+        let created = client
+            .pairing_create(&PairingCreate { public_key: keypair.public_bytes().to_vec(), token_hash })
+            .await?;
         let code = PairingCode::new(&created.channel_id)?;
-        Ok(NewDevicePairing { client, keypair: Some(keypair), channel: None, code, secret: created.secret })
+        // Sealed under the code's secret, so the approving device can show the name and the server cannot read it.
+        let info = code.seal_device_info(&serde_json::to_vec(&device).expect("DeviceMeta serializes"));
+        client.pairing_device(code.channel_id(), &created.secret, info).await?;
+        Ok(NewDevicePairing { client, keypair: Some(keypair), channel: None, code, secret: created.secret, token, device })
+    }
+
+    /// The secret for polling the channel (sent as `X-Pairing-Secret`).
+    pub fn poll_secret(&self) -> &str {
+        &self.secret
     }
 
     pub async fn poll(&mut self) -> Result<PairingProgress> {
@@ -517,15 +595,14 @@ impl NewDevicePairing {
         match (view.sealed, view.session, view.keys) {
             (Some(sealed), Some(session), Some(keys)) => {
                 let account_key = AccountKey::from_slice(&channel.open(&sealed)?)?;
-                Ok(PairingProgress::Done(
-                    Session {
-                        client: self.client.clone().with_token(&session.device_token),
-                        device_id: session.device_id,
-                        device_token: session.device_token,
-                        account_key,
-                    },
-                    keys,
-                ))
+                let session = Session {
+                    client: self.client.clone().with_token(&self.token),
+                    device_id: session.device_id,
+                    device_token: self.token.clone(),
+                    account_key,
+                };
+                session.set_device_meta(&session.device_id, &self.device).await?;
+                Ok(PairingProgress::Done(session, keys))
             }
             _ => Ok(PairingProgress::Joined { sas: channel.sas().to_owned() }),
         }

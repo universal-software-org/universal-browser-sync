@@ -52,7 +52,7 @@ pub async fn send(
         return Err(ApiError::Conflict("too_many_commands", "the target device has too many pending commands".into()));
     }
 
-    let id = Uuid::now_v7();
+    let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO commands (id, account_id, target_device, sender_device, payload, expires_at)
          VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6))",

@@ -7,7 +7,7 @@ import { storage } from 'wxt/utils/storage';
 import { clearUbsDb } from './db';
 import { clearPersistedKey, persistedKeyItem, staySignedInItem } from './keystore';
 
-import type { Device } from '@/api/client';
+import type { DeviceInfo } from './device-meta';
 import type { TabsRecord } from '@/collections/tabs';
 import type { Cursor } from '@/sync/engine';
 
@@ -53,7 +53,7 @@ export const remoteTabsItem = storage.defineItem<Record<string, TabsRecord>>('lo
 export const lastTabsUploadItem = storage.defineItem<string | null>('local:lastTabsUpload', { fallback: null });
 
 /** The account's devices as last fetched from the server. */
-export const devicesItem = storage.defineItem<Device[]>('local:devices', { fallback: [] });
+export const devicesItem = storage.defineItem<DeviceInfo[]>('local:devices', { fallback: [] });
 
 /** IDs of commands already handled, to ignore replays. */
 export const seenCommandsItem = storage.defineItem<string[]>('local:seenCommands', { fallback: [] });

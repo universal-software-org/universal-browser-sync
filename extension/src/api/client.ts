@@ -28,7 +28,6 @@ export type NewPassphrase = Schemas['NewPassphrase'];
 export type PairingView = Schemas['PairingView'];
 export type PairingJoined = Schemas['PairingJoined'];
 export type PairingCreated = Schemas['PairingCreated'];
-export type NewDevice = Schemas['NewDevice'];
 
 // Plain CBOR maps and byte strings only: cbor-x's record extension and typed
 // array tags are not understood by the server's decoder. Server timestamps are
@@ -127,8 +126,18 @@ export class SyncClient {
     return this.unwrap(this.json.POST('/v1/auth/recover/finish', { body }));
   }
 
-  pairingCreate(publicKey: string, device: NewDevice): Promise<PairingCreated> {
-    return this.unwrap(this.json.POST('/v1/pairing', { body: { public_key: publicKey, device } }));
+  /** `tokenHash`: base64 SHA-256 of the device token the new device made for itself. */
+  pairingCreate(publicKey: string, tokenHash: string): Promise<PairingCreated> {
+    return this.unwrap(this.json.POST('/v1/pairing', { body: { public_key: publicKey, token_hash: tokenHash } }));
+  }
+
+  async pairingDevice(channel: string, secret: string, meta: string): Promise<void> {
+    await this.unwrap(
+      this.json.PUT('/v1/pairing/{id}/device', {
+        params: { path: { id: channel }, header: { 'X-Pairing-Secret': secret } },
+        body: { meta },
+      }),
+    );
   }
 
   pairingPoll(channel: string, secret: string): Promise<PairingView> {
@@ -151,8 +160,9 @@ export class SyncClient {
     return this.unwrap(this.json.GET('/v1/devices'));
   }
 
-  async renameDevice(id: string, name: string): Promise<void> {
-    await this.unwrap(this.json.PATCH('/v1/devices/{id}', { params: { path: { id } }, body: { name } }));
+  /** `meta`: base64 of the device's name and browser, sealed under the account key. */
+  async setDeviceMeta(id: string, meta: string): Promise<void> {
+    await this.unwrap(this.json.PATCH('/v1/devices/{id}', { params: { path: { id } }, body: { meta } }));
   }
 
   async revokeDevice(id: string): Promise<void> {

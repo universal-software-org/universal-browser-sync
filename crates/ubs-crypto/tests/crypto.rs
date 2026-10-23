@@ -214,3 +214,22 @@ fn new_records_are_padded_to_a_bucket() {
     assert_eq!(short.len(), longer.len(), "different lengths, same bucket, same size");
     assert_eq!(short.len(), 1 + 24 + 256 + 16);
 }
+
+#[test]
+fn device_info_travels_under_the_pairing_code() {
+    let code = PairingCode::new("CHANNEL").unwrap();
+    let typed = PairingCode::parse(&code.to_string()).unwrap();
+    let sealed = code.seal_device_info(b"{\"name\":\"Work laptop\",\"browser\":\"firefox\"}");
+    assert_eq!(typed.open_device_info(&sealed).unwrap(), b"{\"name\":\"Work laptop\",\"browser\":\"firefox\"}");
+    assert_eq!(sealed.len(), 1 + 24 + 256 + 16, "padded");
+
+    // The server knows the channel but not the secret.
+    let guess = PairingCode::new("CHANNEL").unwrap();
+    assert_eq!(guess.open_device_info(&sealed).unwrap_err(), Error::Decrypt);
+    // A sealed blob cannot be replayed on another channel, even with the same secret.
+    let other_channel = PairingCode::parse(&code.to_string().replacen("CHANNEL", "OTHER", 1)).unwrap();
+    assert_eq!(other_channel.open_device_info(&sealed).unwrap_err(), Error::Decrypt);
+    let mut tampered = sealed.clone();
+    *tampered.last_mut().unwrap() ^= 1;
+    assert_eq!(typed.open_device_info(&tampered).unwrap_err(), Error::Decrypt);
+}

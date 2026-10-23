@@ -157,6 +157,17 @@ impl PairingCode {
     pub fn to_string_js(&self) -> String {
         self.0.to_string()
     }
+
+    /// Seals the new device's name and browser under a key from this code's secret.
+    #[wasm_bindgen(js_name = sealDeviceInfo)]
+    pub fn seal_device_info(&self, plaintext: &[u8]) -> Vec<u8> {
+        self.0.seal_device_info(plaintext)
+    }
+
+    #[wasm_bindgen(js_name = openDeviceInfo)]
+    pub fn open_device_info(&self, envelope: &[u8]) -> Result<Vec<u8>, JsError> {
+        self.0.open_device_info(envelope).map_err(js_err)
+    }
 }
 
 /// Consumed by [`PairingKeypair::finish`]; the JS object is invalid afterwards.

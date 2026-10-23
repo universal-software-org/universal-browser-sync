@@ -12,16 +12,22 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use data_encoding::BASE32_NOPAD;
 use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
-use ubs_proto::{Browser, NewDevice, PairingComplete, PairingCreate, PairingCreated, PairingJoin, PairingJoined, PairingView};
+use ubs_proto::{
+    PairedSession, PairingComplete, PairingCreate, PairingCreated, PairingDeviceInfo, PairingJoin, PairingJoined, PairingView,
+};
 use uuid::Uuid;
 
-use super::accounts::{account_keys, browser_str, create_device, validate_device};
+use super::accounts::{account_keys, insert_device};
 use crate::AppState;
 use crate::auth::DeviceAuth;
 use crate::error::{ApiError, ApiResult, ErrorBody};
 
 const TTL_SECS: i64 = 5 * 60;
 const PUBLIC_KEY_LEN: usize = 32;
+const TOKEN_HASH_LEN: usize = 32;
+/// A sealed `DeviceMeta`: version (1) + nonce (24) + padded plaintext + tag (16), at most 1 KiB.
+const META_MIN_LEN: usize = 1 + 24 + 16;
+const META_MAX_LEN: usize = 1024;
 /// The sealed account key: version (1) + nonce (24) + 32-byte key + tag (16).
 const SEALED_LEN: usize = 73;
 pub const SECRET_HEADER: &str = "x-pairing-secret";
@@ -48,28 +54,55 @@ pub async fn create(
     if req.public_key.len() != PUBLIC_KEY_LEN {
         return Err(ApiError::bad_request("public_key must be 32 bytes"));
     }
-    validate_device(&req.device)?;
+    if req.token_hash.len() != TOKEN_HASH_LEN {
+        return Err(ApiError::bad_request("token_hash must be 32 bytes"));
+    }
     let id = new_channel_id();
     let mut raw = [0u8; 32];
     OsRng.fill_bytes(&mut raw);
     let secret = URL_SAFE_NO_PAD.encode(raw);
     let expires: i64 = sqlx::query_scalar(
-        "INSERT INTO pairing_channels (id, secret_hash, new_public_key, new_device_name, new_device_browser, expires_at)
-         VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6))
+        "INSERT INTO pairing_channels (id, secret_hash, new_public_key, token_hash, expires_at)
+         VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))
          RETURNING (extract(epoch FROM expires_at) * 1000)::bigint",
     )
     .bind(&id)
     .bind(secret_hash(&secret))
     .bind(&req.public_key)
-    .bind(req.device.name.trim())
-    .bind(browser_str(&req.device))
+    .bind(&req.token_hash)
     .bind(TTL_SECS as f64)
     .fetch_one(&state.db)
     .await?;
     Ok((StatusCode::CREATED, Json(PairingCreated { channel_id: id, secret, expires })))
 }
 
-type ChannelRow = (Option<Vec<u8>>, Option<Vec<u8>>, Option<Uuid>, Option<Uuid>, Option<String>);
+/// New device: uploads its name and browser, sealed under a key from the pairing
+/// code's secret (which the server never sees), so the approver can show them.
+#[utoipa::path(put, path = "/pairing/{id}/device", tag = "pairing",
+    params(("id" = String, Path), ("X-Pairing-Secret" = String, Header)), request_body = PairingDeviceInfo,
+    responses((status = 204), (status = 400, body = ErrorBody), (status = 404, body = ErrorBody, description = "Unknown or expired")))]
+pub async fn device_info(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<PairingDeviceInfo>,
+) -> ApiResult<StatusCode> {
+    let secret = headers.get(SECRET_HEADER).and_then(|v| v.to_str().ok()).ok_or(ApiError::NotFound)?;
+    if !(META_MIN_LEN..=META_MAX_LEN).contains(&req.meta.len()) || req.meta[0] != 2 {
+        return Err(ApiError::bad_request("meta must be an encrypted envelope of at most 1024 bytes"));
+    }
+    let result = sqlx::query(
+        "UPDATE pairing_channels SET new_device_meta = $3 WHERE id = $1 AND secret_hash = $2 AND expires_at > now()",
+    )
+    .bind(&id)
+    .bind(secret_hash(secret))
+    .bind(&req.meta)
+    .execute(&state.db)
+    .await?;
+    if result.rows_affected() == 0 { Err(ApiError::NotFound) } else { Ok(StatusCode::NO_CONTENT) }
+}
+
+type ChannelRow = (Option<Vec<u8>>, Option<Vec<u8>>, Option<Uuid>, Option<Uuid>);
 
 /// New device: polls the channel. Once the pairing is complete, returns the
 /// sealed account key and the new device's session, then deletes the channel.
@@ -80,27 +113,26 @@ pub async fn poll(State(state): State<AppState>, Path(id): Path<String>, headers
     let secret = headers.get(SECRET_HEADER).and_then(|v| v.to_str().ok()).ok_or(ApiError::NotFound)?;
     let mut tx = state.db.begin().await?;
     let row: Option<ChannelRow> = sqlx::query_as(
-        "SELECT existing_public_key, sealed, account_id, device_id, device_token FROM pairing_channels
+        "SELECT existing_public_key, sealed, account_id, device_id FROM pairing_channels
          WHERE id = $1 AND secret_hash = $2 AND expires_at > now() FOR UPDATE",
     )
     .bind(&id)
     .bind(secret_hash(secret))
     .fetch_optional(&mut *tx)
     .await?;
-    let (existing_public_key, sealed, account_id, device_id, device_token) = row.ok_or(ApiError::NotFound)?;
+    let (existing_public_key, sealed, account_id, device_id) = row.ok_or(ApiError::NotFound)?;
 
     let mut view = PairingView { existing_public_key, ..Default::default() };
-    if let (Some(sealed), Some(account_id), Some(device_id), Some(token)) = (sealed, account_id, device_id, device_token) {
+    if let (Some(sealed), Some(account_id), Some(device_id)) = (sealed, account_id, device_id) {
         let keys = account_keys(&state.db, account_id).await?;
-        view.session = Some(ubs_proto::SessionResponse {
+        view.session = Some(PairedSession {
             account_id: account_id.to_string(),
             device_id: device_id.to_string(),
-            device_token: token,
             wrapped_ak: keys.wrapped_ak.clone(),
         });
         view.keys = Some(keys);
         view.sealed = Some(sealed);
-        // Hand the token out exactly once.
+        // Hand the result out exactly once.
         sqlx::query("DELETE FROM pairing_channels WHERE id = $1").bind(&id).execute(&mut *tx).await?;
     }
     tx.commit().await?;
@@ -123,10 +155,10 @@ pub async fn join(
     if req.public_key.len() != PUBLIC_KEY_LEN {
         return Err(ApiError::bad_request("public_key must be 32 bytes"));
     }
-    let joined: Option<(Vec<u8>, String, String)> = sqlx::query_as(
+    let joined: Option<(Vec<u8>, Option<Vec<u8>>)> = sqlx::query_as(
         "UPDATE pairing_channels SET account_id = $2, joined_by = $3, existing_public_key = $4
          WHERE id = $1 AND expires_at > now() AND account_id IS NULL
-         RETURNING new_public_key, new_device_name, new_device_browser",
+         RETURNING new_public_key, new_device_meta",
     )
     .bind(&id)
     .bind(auth.account_id)
@@ -134,7 +166,7 @@ pub async fn join(
     .bind(&req.public_key)
     .fetch_optional(&state.db)
     .await?;
-    let Some((new_public_key, name, browser)) = joined else {
+    let Some((new_public_key, new_device_meta)) = joined else {
         let exists: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pairing_channels WHERE id = $1 AND expires_at > now())")
                 .bind(&id)
@@ -146,8 +178,7 @@ pub async fn join(
             ApiError::NotFound
         });
     };
-    let browser = serde_json::from_value(browser.into()).unwrap_or(Browser::Other);
-    Ok(Json(PairingJoined { new_public_key, new_device: NewDevice { name, browser } }))
+    Ok(Json(PairingJoined { new_public_key, new_device_meta }))
 }
 
 /// Existing device: delivers the sealed account key; the server registers the new device.
@@ -164,26 +195,21 @@ pub async fn complete(
         return Err(ApiError::bad_request("sealed must be an encrypted 32-byte key"));
     }
     let mut tx = state.db.begin().await?;
-    let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT new_device_name, new_device_browser FROM pairing_channels
+    let row: Option<(Vec<u8>,)> = sqlx::query_as(
+        "SELECT token_hash FROM pairing_channels
          WHERE id = $1 AND joined_by = $2 AND sealed IS NULL AND expires_at > now() FOR UPDATE",
     )
     .bind(&id)
     .bind(auth.device_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let (name, browser) = row.ok_or(ApiError::NotFound)?;
-    let device = NewDevice { name, browser: serde_json::from_value(browser.into()).unwrap_or(Browser::Other) };
-    let wrapped_ak: Vec<u8> = sqlx::query_scalar("SELECT wrapped_ak FROM accounts WHERE id = $1")
-        .bind(auth.account_id)
-        .fetch_one(&mut *tx)
-        .await?;
-    let session = create_device(&mut tx, auth.account_id, &device, wrapped_ak).await?;
-    sqlx::query("UPDATE pairing_channels SET sealed = $2, device_id = $3, device_token = $4 WHERE id = $1")
+    let (token_hash,) = row.ok_or(ApiError::NotFound)?;
+    // The device is registered under the hash the new device sent; the server never holds its token.
+    let device_id = insert_device(&mut tx, auth.account_id, &token_hash).await?;
+    sqlx::query("UPDATE pairing_channels SET sealed = $2, device_id = $3 WHERE id = $1")
         .bind(&id)
         .bind(&req.sealed)
-        .bind(Uuid::parse_str(&session.device_id).map_err(anyhow::Error::from)?)
-        .bind(&session.device_token)
+        .bind(device_id)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;

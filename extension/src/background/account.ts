@@ -7,6 +7,7 @@
 import { type AccountKeys, ApiError, type NewPassphrase, type SessionResponse, SyncClient } from '@/api/client';
 import { AccountKey, LoginKeys, RecoveryKey, defaultKdfParams, generateSalt, initCrypto } from '@/crypto';
 import { fromBase64, toBase64 } from '@/lib/bytes';
+import { MAX_DEVICE_NAME, sealDeviceMeta } from '@/lib/device-meta';
 import { clearPersistedKey, loadPersistedKey, persistKey, staySignedInItem } from '@/lib/keystore';
 import type { Credentials, Status } from '@/lib/messages';
 import {
@@ -16,6 +17,7 @@ import {
   accountKeyItem,
   clearAccountData,
   collectionSettingsItem,
+  devicesItem,
   lastSyncItem,
 } from '@/lib/storage';
 
@@ -105,7 +107,6 @@ export class AccountManager {
         wrapped_ak_recovery: toBase64(recovery.wrapAccountKey(accountKey)),
         recovery_auth_key: toBase64(recovery.authKey()),
         invite: c.invite?.trim() || null,
-        device: { name: c.deviceName, browser: this.browserName },
       });
       await this.store({ serverUrl, login: c.login, deviceName: c.deviceName, kdf, salt, session }, accountKey);
       return recovery.toDisplay();
@@ -132,7 +133,6 @@ export class AccountManager {
       const session = await client.login({
         login: c.login,
         auth_key: toBase64(keys.authKey()),
-        device: { name: c.deviceName, browser: this.browserName },
       });
       const accountKey = keys.unwrapAccountKey(fromBase64(session.wrapped_ak));
       await this.store({ serverUrl, login: c.login, deviceName: c.deviceName, kdf: pre.kdf, salt, session }, accountKey);
@@ -167,7 +167,6 @@ export class AccountManager {
         login: c.login,
         recovery_auth_key: recoveryAuthKey,
         new: material,
-        device: { name: c.deviceName, browser: this.browserName },
       });
       await this.store(
         { serverUrl, login: c.login, deviceName: c.deviceName, kdf: material.kdf, salt, session },
@@ -259,13 +258,24 @@ export class AccountManager {
     if (await staySignedInItem.getValue()) await persistKey(bytes);
   }
 
-  /** Renames a device on the server; renaming this one also updates the name it publishes. */
+  /** Sends this device's name and browser, sealed under the account key. Also repairs a device whose upload failed. */
+  async uploadOwnDeviceMeta(): Promise<void> {
+    const { account, key, client } = await this.requireUnlocked();
+    const meta = { name: account.deviceName, browser: this.browserName };
+    await client.setDeviceMeta(account.deviceId, sealDeviceMeta(key, account.deviceId, meta));
+  }
+
+  /** Renames a device; renaming this one also updates the name it publishes. */
   async renameDevice(deviceId: string, name: string): Promise<void> {
     const trimmed = name.trim();
-    if (trimmed.length < 1 || [...trimmed].length > 64) throw new Error('Use 1 to 64 characters');
-    const { account, client } = await this.requireUnlocked();
-    await client.renameDevice(deviceId, trimmed);
-    if (deviceId === account.deviceId) await accountItem.setValue({ ...account, deviceName: trimmed });
+    if (trimmed.length < 1 || [...trimmed].length > MAX_DEVICE_NAME) throw new Error(`Use 1 to ${MAX_DEVICE_NAME} characters`);
+    const { account, key, client } = await this.requireUnlocked();
+    const current = deviceId === account.deviceId;
+    // The browser of another device is whatever it last said it was.
+    const known = (await devicesItem.getValue()).find((d) => d.id === deviceId);
+    const browser = current ? this.browserName : (known?.browser ?? 'other');
+    await client.setDeviceMeta(deviceId, sealDeviceMeta(key, deviceId, { name: trimmed, browser }));
+    if (current) await accountItem.setValue({ ...account, deviceName: trimmed });
   }
 
   /** Revokes this device on the server (best effort) and forgets the account. */
@@ -368,5 +378,7 @@ export class AccountManager {
     await collectionSettingsItem.setValue({ tabs: false, history: false, bookmarks: false });
     this.setKey(accountKey);
     await this.saveKey();
+    // The server issued the device ID only now, and never sees the name in the clear.
+    await this.uploadOwnDeviceMeta().catch((err: unknown) => console.warn('[ubs] could not set the device name', err));
   }
 }

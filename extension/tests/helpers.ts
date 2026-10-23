@@ -38,7 +38,6 @@ export async function signupDevice(login = uniqueLogin()): Promise<TestDevice & 
     wrapped_ak_recovery: toBase64(recovery.wrapAccountKey(key)),
     recovery_auth_key: toBase64(recovery.authKey()),
     invite: null,
-    device: { name: 'test device', browser: 'firefox' },
   });
   return { login, key, deviceId: session.device_id, client: new SyncClient(serverUrl(), session.device_token) };
 }
@@ -52,7 +51,6 @@ export async function addDevice(first: { login: string }): Promise<TestDevice> {
   const session = await client.login({
     login: first.login,
     auth_key: toBase64(keys.authKey()),
-    device: { name: 'second device', browser: 'chrome' },
   });
   const wrapped = Uint8Array.from(atob(session.wrapped_ak), (c) => c.charCodeAt(0));
   return { key: keys.unwrapAccountKey(wrapped), deviceId: session.device_id, client: client.withToken(session.device_token) };

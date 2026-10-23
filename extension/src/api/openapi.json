@@ -672,7 +672,8 @@
         "tags": [
           "devices"
         ],
-        "operationId": "rename_device",
+        "summary": "Sets a device's name and browser, sealed under the account key. Any device of\nthe account may set any device's, which is how renaming works.",
+        "operationId": "set_device_meta",
         "parameters": [
           {
             "name": "id",
@@ -687,7 +688,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RenameDevice"
+                "$ref": "#/components/schemas/SetDeviceMeta"
               }
             }
           },
@@ -696,6 +697,16 @@
         "responses": {
           "204": {
             "description": ""
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "404": {
             "description": "",
@@ -911,6 +922,68 @@
         ]
       }
     },
+    "/v1/pairing/{id}/device": {
+      "put": {
+        "tags": [
+          "pairing"
+        ],
+        "summary": "New device: uploads its name and browser, sealed under a key from the pairing\ncode's secret (which the server never sees), so the approver can show them.",
+        "operationId": "device_info",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Pairing-Secret",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingDeviceInfo"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/pairing/{id}/join": {
       "post": {
         "tags": [
@@ -1023,14 +1096,6 @@
           }
         }
       },
-      "Browser": {
-        "type": "string",
-        "enum": [
-          "firefox",
-          "chrome",
-          "other"
-        ]
-      },
       "ChangePassphraseRequest": {
         "type": "object",
         "required": [
@@ -1130,15 +1195,10 @@
         "type": "object",
         "required": [
           "id",
-          "name",
-          "browser",
           "last_seen",
           "current"
         ],
         "properties": {
-          "browser": {
-            "$ref": "#/components/schemas/Browser"
-          },
           "current": {
             "type": "boolean"
           },
@@ -1148,8 +1208,13 @@
           "last_seen": {
             "$ref": "#/components/schemas/i64"
           },
-          "name": {
-            "type": "string"
+          "meta": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "byte",
+            "description": "The device's `DeviceMeta`, sealed under the account key. Absent until the\ndevice has set it."
           }
         }
       },
@@ -1198,33 +1263,14 @@
         "type": "object",
         "required": [
           "login",
-          "auth_key",
-          "device"
+          "auth_key"
         ],
         "properties": {
           "auth_key": {
             "type": "string",
             "format": "byte"
           },
-          "device": {
-            "$ref": "#/components/schemas/NewDevice"
-          },
           "login": {
-            "type": "string"
-          }
-        }
-      },
-      "NewDevice": {
-        "type": "object",
-        "required": [
-          "name",
-          "browser"
-        ],
-        "properties": {
-          "browser": {
-            "$ref": "#/components/schemas/Browser"
-          },
-          "name": {
             "type": "string"
           }
         }
@@ -1271,6 +1317,27 @@
           }
         }
       },
+      "PairedSession": {
+        "type": "object",
+        "description": "What a newly paired device is told. It made its own token, so none is returned.",
+        "required": [
+          "account_id",
+          "device_id",
+          "wrapped_ak"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "wrapped_ak": {
+            "type": "string",
+            "format": "byte"
+          }
+        }
+      },
       "PairingComplete": {
         "type": "object",
         "required": [
@@ -1287,15 +1354,17 @@
         "type": "object",
         "required": [
           "public_key",
-          "device"
+          "token_hash"
         ],
         "properties": {
-          "device": {
-            "$ref": "#/components/schemas/NewDevice"
-          },
           "public_key": {
             "type": "string",
             "format": "byte"
+          },
+          "token_hash": {
+            "type": "string",
+            "format": "byte",
+            "description": "SHA-256 of the device token the new device made for itself. The server\nnever sees the token, only this hash."
           }
         }
       },
@@ -1319,6 +1388,19 @@
           }
         }
       },
+      "PairingDeviceInfo": {
+        "type": "object",
+        "description": "The new device's name and browser, sealed under a key derived from the\npairing code's secret, so the server cannot read them.",
+        "required": [
+          "meta"
+        ],
+        "properties": {
+          "meta": {
+            "type": "string",
+            "format": "byte"
+          }
+        }
+      },
       "PairingJoin": {
         "type": "object",
         "required": [
@@ -1334,12 +1416,16 @@
       "PairingJoined": {
         "type": "object",
         "required": [
-          "new_public_key",
-          "new_device"
+          "new_public_key"
         ],
         "properties": {
-          "new_device": {
-            "$ref": "#/components/schemas/NewDevice"
+          "new_device_meta": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "byte",
+            "description": "Sealed under the pairing code's secret; absent until the new device uploads it."
           },
           "new_public_key": {
             "type": "string",
@@ -1381,7 +1467,7 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/SessionResponse"
+                "$ref": "#/components/schemas/PairedSession"
               }
             ]
           }
@@ -1517,13 +1603,9 @@
         "required": [
           "login",
           "recovery_auth_key",
-          "new",
-          "device"
+          "new"
         ],
         "properties": {
-          "device": {
-            "$ref": "#/components/schemas/NewDevice"
-          },
           "login": {
             "type": "string"
           },
@@ -1565,17 +1647,6 @@
           }
         }
       },
-      "RenameDevice": {
-        "type": "object",
-        "required": [
-          "name"
-        ],
-        "properties": {
-          "name": {
-            "type": "string"
-          }
-        }
-      },
       "SessionResponse": {
         "type": "object",
         "description": "Returned by signup and login: everything a device needs to unlock and sync.",
@@ -1601,6 +1672,18 @@
           }
         }
       },
+      "SetDeviceMeta": {
+        "type": "object",
+        "required": [
+          "meta"
+        ],
+        "properties": {
+          "meta": {
+            "type": "string",
+            "format": "byte"
+          }
+        }
+      },
       "SignupRequest": {
         "type": "object",
         "required": [
@@ -1610,16 +1693,12 @@
           "auth_key",
           "wrapped_ak",
           "wrapped_ak_recovery",
-          "recovery_auth_key",
-          "device"
+          "recovery_auth_key"
         ],
         "properties": {
           "auth_key": {
             "type": "string",
             "format": "byte"
-          },
-          "device": {
-            "$ref": "#/components/schemas/NewDevice"
           },
           "invite": {
             "type": [

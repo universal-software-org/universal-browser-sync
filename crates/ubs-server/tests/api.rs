@@ -18,7 +18,7 @@ use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use ubs_client::{Client, NewDevicePairing, PairingProgress, PlainRecord, Session};
 use ubs_proto::{
-    Browser, ClientMessage, KdfParams, LoginRequest, NewDevice, PushMessage, RecordQuery, RecordUpload, SignupRequest,
+    Browser, ClientMessage, DeviceMeta, KdfParams, LoginRequest, PushMessage, RecordQuery, RecordUpload, SignupRequest,
 };
 use ubs_server::config::{Limits, Registration};
 use ubs_server::{AppState, MIGRATOR, Settings};
@@ -102,8 +102,8 @@ fn test_limits() -> Limits {
     Limits { auth_requests_per_minute: 100_000, requests_per_minute: 1_000_000, ..Limits::default() }
 }
 
-fn device(name: &str) -> NewDevice {
-    NewDevice { name: name.into(), browser: Browser::Firefox }
+fn device(name: &str) -> DeviceMeta {
+    DeviceMeta { name: name.into(), browser: Browser::Firefox }
 }
 
 fn rec(id: &str, data: &str) -> (String, Option<Vec<u8>>) {
@@ -135,6 +135,7 @@ async fn api() {
     scenario("upload validation", upload_validation(&pg)).await;
     scenario("accounts are isolated", accounts_are_isolated(&pg)).await;
     scenario("devices and revocation", devices_and_revocation(&pg)).await;
+    scenario("device details are encrypted", device_details_are_end_to_end_encrypted(&pg)).await;
     scenario("account deletion", account_deletion(&pg)).await;
     scenario("send-tab commands", commands(&pg)).await;
     scenario("command validation", command_validation(&pg)).await;
@@ -218,7 +219,6 @@ async fn invites(pg: &Postgres) {
                 wrapped_ak_recovery: vec![3; 73],
                 recovery_auth_key: vec![4; 32],
                 invite,
-                device: device("d"),
             };
             client.signup(&req).await.map(drop).map_err(|e| e.code().map(str::to_owned))
         }
@@ -409,7 +409,12 @@ async fn pairing(pg: &Postgres) {
     assert!(matches!(new.poll().await.unwrap(), PairingProgress::Waiting));
 
     let approval = existing.join_pairing(&new.code.to_string().to_lowercase()).await.unwrap();
-    assert_eq!(approval.new_device.name, "Paired laptop");
+    assert_eq!(approval.new_device.as_ref().map(|d| d.name.as_str()), Some("Paired laptop"));
+    // The server holds the name only sealed, and only a hash of the token the new device made.
+    let (name_blob, token_hash): (Option<Vec<u8>>, Vec<u8>) =
+        sqlx::query_as("SELECT new_device_meta, token_hash FROM pairing_channels").fetch_one(&srv.db).await.unwrap();
+    assert!(!name_blob.unwrap().windows(6).any(|w| w == b"Paired"), "pairing name stored in plaintext");
+    assert_eq!(token_hash.len(), 32);
     let PairingProgress::Joined { sas } = new.poll().await.unwrap() else { panic!("expected joined") };
     assert_eq!(sas, approval.sas(), "both devices show the same code");
 
@@ -417,8 +422,16 @@ async fn pairing(pg: &Postgres) {
     let PairingProgress::Done(paired, keys) = new.poll().await.unwrap() else { panic!("expected done") };
     assert_eq!(paired.account_key.as_bytes(), existing.account_key.as_bytes());
     assert_eq!(keys.login, "pair@example.com");
-    let names: Vec<_> = existing.client.devices().await.unwrap().into_iter().map(|d| d.name).collect();
+    let names: Vec<_> = existing.devices().await.unwrap().into_iter().filter_map(|d| d.meta).map(|m| m.name).collect();
     assert!(names.contains(&"Paired laptop".to_owned()));
+    // The new device signs in with the token it made itself; the server only had its hash.
+    assert_eq!(paired.client.devices().await.unwrap().len(), 2);
+    let stored: Vec<Vec<u8>> = sqlx::query_scalar("SELECT token_hash FROM devices WHERE id = $1::uuid")
+        .bind(&paired.device_id)
+        .fetch_all(&srv.db)
+        .await
+        .unwrap();
+    assert_eq!(stored, vec![token_hash]);
     paired.push("tabs", &[rec("t", "from paired")], None).await.unwrap();
     assert_eq!(existing.pull("tabs", 0, None).await.unwrap().records.len(), 1);
 
@@ -439,6 +452,16 @@ async fn pairing_access(pg: &Postgres) {
     // Polling needs the secret only the new device has.
     let wrong = srv.client().pairing_poll(&channel, "guess").await;
     assert_eq!(wrong.err().unwrap().code(), Some("not_found"));
+
+    // The name upload needs it too, and must look like a sealed blob.
+    let sealed_name = new.code.seal_device_info(b"{}");
+    let no_secret = srv.client().pairing_device(&channel, "guess", sealed_name.clone()).await;
+    assert_eq!(no_secret.err().unwrap().code(), Some("not_found"));
+    let junk = srv.client().pairing_device(&channel, new.poll_secret(), vec![9; 100]).await;
+    assert_eq!(junk.err().unwrap().code(), Some("bad_request"));
+    // The token hash must be a SHA-256.
+    let bad_hash = srv.client().pairing_create(&ubs_proto::PairingCreate { public_key: vec![0; 32], token_hash: vec![1; 5] }).await;
+    assert_eq!(bad_hash.err().unwrap().code(), Some("bad_request"));
 
     let approval = owner.join_pairing(&new.code.to_string()).await.unwrap();
     // Nobody else can take over the channel once joined...
@@ -650,21 +673,19 @@ async fn signup_validation(pg: &Postgres) {
         wrapped_ak_recovery: vec![3; 73],
         recovery_auth_key: vec![4; 32],
         invite: None,
-        device: device("d"),
     };
     let cases = [
         ("weak_kdf", SignupRequest { kdf: KdfParams { m_cost: 1024, t_cost: 1, p_cost: 1 }, ..valid.clone() }),
         ("bad_request", SignupRequest { salt: vec![0; 8], ..valid.clone() }),
         ("bad_request", SignupRequest { wrapped_ak: vec![0; 10], ..valid.clone() }),
         ("bad_request", SignupRequest { login: "ab".into(), ..valid.clone() }),
-        ("bad_request", SignupRequest { device: device(""), ..valid.clone() }),
     ];
     for (code, req) in cases {
         assert_eq!(srv.client().signup(&req).await.err().unwrap().code(), Some(code));
     }
     srv.client().signup(&valid).await.expect("valid request succeeds");
     // A raw login with the right auth key works without any crypto on our side.
-    let login = LoginRequest { login: valid.login.clone(), auth_key: vec![1; 32], device: device("d2") };
+    let login = LoginRequest { login: valid.login.clone(), auth_key: vec![1; 32] };
     assert_eq!(srv.client().login(&login).await.unwrap().wrapped_ak, vec![2; 73]);
 }
 
@@ -861,8 +882,39 @@ async fn devices_and_revocation(pg: &Postgres) {
     assert_eq!(devices.iter().filter(|d| d.current).count(), 1);
     assert!(devices.iter().find(|d| d.current).unwrap().id == a.device_id);
 
-    a.client.rename_device(&b.device_id, "Laptop").await.unwrap();
-    assert!(a.client.devices().await.unwrap().iter().any(|d| d.name == "Laptop"));
+    // Names and browsers are sealed under the account key; ids are random, not time-ordered.
+    a.set_device_meta(&b.device_id, &device("Laptop")).await.unwrap();
+    let named = a.devices().await.unwrap();
+    assert!(named.iter().any(|d| d.meta.as_ref().is_some_and(|m| m.name == "Laptop")));
+    assert!(b.devices().await.unwrap().iter().any(|d| d.meta.as_ref().is_some_and(|m| m.name == "Laptop")));
+    for d in a.client.devices().await.unwrap() {
+        assert_eq!(uuid::Uuid::parse_str(&d.id).unwrap().get_version_num(), 4, "device id leaks its creation time");
+    }
+    let account_id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM accounts WHERE login = 'dev@example.com'")
+        .fetch_one(&srv.db)
+        .await
+        .unwrap();
+    assert_eq!(account_id.get_version_num(), 4, "account id leaks its creation time");
+
+    // The server can only judge the shape of the sealed blob...
+    for bad in [vec![], vec![9; 100], vec![1; 10], vec![1; 2000]] {
+        let err = a.client.set_device_meta(&b.device_id, bad).await.err().unwrap();
+        assert_eq!(err.code(), Some("bad_request"));
+    }
+    // ...and a device of another account cannot be touched.
+    let stranger = srv.signup("dev-stranger@example.com").await;
+    let sealed = stranger.account_key.collection_keys("devices").encrypt(&b.device_id, 1, b"{}");
+    assert_eq!(stranger.client.set_device_meta(&b.device_id, sealed).await.err().unwrap().code(), Some("not_found"));
+    // A blob moved to another device does not open: it is bound to the device id.
+    let (a_meta,): (Vec<u8>,) = sqlx::query_as("SELECT meta FROM devices WHERE id = $1::uuid")
+        .bind(&a.device_id)
+        .fetch_one(&srv.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE devices SET meta = $1 WHERE id = $2::uuid").bind(&a_meta).bind(&b.device_id).execute(&srv.db).await.unwrap();
+    let swapped = a.devices().await.unwrap();
+    assert!(swapped.iter().find(|d| d.id == b.device_id).unwrap().meta.is_none(), "swapped blob must not open");
+    a.set_device_meta(&b.device_id, &device("Laptop")).await.unwrap();
 
     a.client.revoke_device(&b.device_id).await.unwrap();
     let err = b.client.collections().await.err().unwrap();
@@ -871,6 +923,37 @@ async fn devices_and_revocation(pg: &Postgres) {
 
     let no_token = Client::new(&srv.url).collections().await.err().unwrap();
     assert_eq!(no_token.code(), Some("unauthorized"));
+}
+
+async fn device_details_are_end_to_end_encrypted(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = Session::signup(srv.client(), "named@example.com", PASS, device("Distinctive Name Laptop")).await.unwrap().0;
+    let metas: Vec<Vec<u8>> = sqlx::query_scalar("SELECT meta FROM devices").fetch_all(&srv.db).await.unwrap();
+    assert_eq!(metas.len(), 1);
+    assert!(!metas[0].is_empty());
+    assert!(!metas[0].windows(10).any(|w| w == b"Distinctiv"), "device name stored in plaintext");
+    assert!(!metas[0].windows(7).any(|w| w == b"firefox"), "browser stored in plaintext");
+    // Sealed blobs are padded, so their size hides the length of the name.
+    assert_eq!(metas[0].len(), 1 + 24 + 256 + 16);
+    let listed = a.devices().await.unwrap();
+    assert_eq!(listed[0].meta.as_ref().unwrap().name, "Distinctive Name Laptop");
+
+    // A device that never set a name is listed without one.
+    let raw = srv.client().login(&LoginRequest {
+        login: "named@example.com".into(),
+        auth_key: ubs_crypto::derive_login_keys(
+            PASS.as_bytes(),
+            &srv.client().prelogin("named@example.com").await.unwrap().salt,
+            &ubs_crypto::KdfParams::default(),
+        )
+        .unwrap()
+        .auth_key
+        .to_vec(),
+    })
+    .await
+    .unwrap();
+    let all = Client::new(&srv.url).with_token(&raw.device_token).devices().await.unwrap();
+    assert!(all.iter().find(|d| d.id == raw.device_id).unwrap().meta.is_none());
 }
 
 async fn account_deletion(pg: &Postgres) {

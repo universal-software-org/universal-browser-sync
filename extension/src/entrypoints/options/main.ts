@@ -97,7 +97,7 @@ async function renderDevices(): Promise<HTMLElement> {
   const section = h('fieldset', { className: 'stack' }, h('legend', { textContent: 'Devices' }));
   const error = h('div', { className: 'error' });
   const draw = async () => {
-    const devices = await send('listDevices', {});
+    const devices = (await send('listDevices', {})).sort((a, b) => a.name.localeCompare(b.name));
     const rows = devices.map((d) => {
       const remove = h('button', { className: 'danger', textContent: 'Remove' });
       remove.onclick = async () => {
@@ -135,7 +135,7 @@ async function renderDevices(): Promise<HTMLElement> {
           'div',
           {},
           h('div', { textContent: d.current ? `${d.name} (this device)` : d.name }),
-          h('div', { className: 'muted', textContent: `${d.browser} · last seen ${timeAgo(d.last_seen)}` }),
+          h('div', { className: 'muted', textContent: `${d.browser ?? 'unknown browser'} · last seen ${timeAgo(d.last_seen)}` }),
         ),
         h('div', { className: 'row' }, rename, d.current ? null : remove),
       );

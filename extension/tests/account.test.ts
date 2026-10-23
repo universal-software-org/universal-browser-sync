@@ -5,6 +5,7 @@ import { SyncClient } from '@/api/client';
 import { AccountManager } from '@/background/account';
 import { Syncer } from '@/background/sync';
 import { LoginKeys } from '@/crypto';
+import { openDevices } from '@/lib/device-meta';
 import { persistedKeyItem } from '@/lib/keystore';
 import { accountItem, accountKeyItem, collectionSettingsItem } from '@/lib/storage';
 
@@ -159,8 +160,36 @@ describe('Syncer', () => {
     await account.renameDevice(deviceId, '  Work laptop ');
     expect((await accountItem.getValue())!.deviceName).toBe('Work laptop');
     const listed = await new SyncClient(serverUrl(), deviceToken).devices();
-    expect(listed.find((d) => d.id === deviceId)?.name).toBe('Work laptop');
+    const mine = listed.find((d) => d.id === deviceId)!;
+    // The server holds a sealed blob; the name opens only with the account key.
+    expect(JSON.stringify(mine)).not.toContain('Work laptop');
+    expect(openDevices((await account.accountKey())!, listed).find((d) => d.id === deviceId)).toMatchObject({
+      name: 'Work laptop',
+      browser: 'firefox',
+    });
     await expect(account.renameDevice(deviceId, '   ')).rejects.toThrow('1 to 64');
+  });
+
+  it('sets its own device details after signing up, logging in and recovering', async () => {
+    const login = uniqueLogin();
+    const first = new AccountManager('firefox');
+    const recovery = await first.signup(creds(login));
+    const names = async (account: AccountManager) => {
+      const { key, client } = await account.requireUnlocked();
+      return openDevices(key, await client.devices()).map((d) => `${d.name}/${d.browser}`);
+    };
+    expect(await names(first)).toEqual(['Test browser/firefox']);
+
+    fakeBrowser.reset();
+    const second = new AccountManager('chrome');
+    await second.login({ ...creds(login), deviceName: 'Second one' });
+    expect((await names(second)).sort()).toEqual(['Second one/chrome', 'Test browser/firefox']);
+
+    fakeBrowser.reset();
+    const third = new AccountManager('chrome');
+    await third.recover({ ...creds(login, 'a brand new passphrase'), deviceName: 'After recovery', recoveryKey: recovery });
+    // Recovery signed the other devices out, leaving only this one.
+    expect(await names(third)).toEqual(['After recovery/chrome']);
   });
 
   it('starts a new device with nothing syncing', async () => {

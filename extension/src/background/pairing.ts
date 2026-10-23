@@ -1,9 +1,10 @@
 // Device pairing, both sides. Mirrors `ubs_client::{NewDevicePairing,
 // PairingApproval}`; the crypto (X25519 + code secret, short code, sealing)
 // lives in ubs-crypto.
-import { type AccountKeys, type NewDevice, type SessionResponse, SyncClient } from '@/api/client';
+import { type AccountKeys, type SessionResponse, SyncClient } from '@/api/client';
 import { AccountKey, PairingChannel, PairingCode, PairingKeypair, initCrypto } from '@/crypto';
 import { fromBase64, toBase64 } from '@/lib/bytes';
+import { type DeviceMetaData, openPairingMeta, sealPairingMeta } from '@/lib/device-meta';
 
 export type NewDeviceProgress =
   | { state: 'waiting' }
@@ -19,17 +20,25 @@ export class NewDeviceFlow {
     private readonly client: SyncClient,
     private readonly pairingCode: PairingCode,
     private readonly secret: string,
+    /** The device token this device made for itself; the server only ever sees its hash. */
+    private readonly token: string,
     keypair: PairingKeypair,
   ) {
     this.keypair = keypair;
   }
 
-  static async start(serverUrl: string, device: NewDevice): Promise<NewDeviceFlow> {
+  static async start(serverUrl: string, device: DeviceMetaData): Promise<NewDeviceFlow> {
     await initCrypto();
     const client = new SyncClient(serverUrl);
     const keypair = PairingKeypair.generate();
-    const created = await client.pairingCreate(toBase64(keypair.publicKey()), device);
-    return new NewDeviceFlow(client, new PairingCode(created.channel_id), created.secret, keypair);
+    // Same shape as the tokens the server makes: 32 random bytes, base64url, hashed as the string.
+    const token = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+    const tokenHash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)));
+    const created = await client.pairingCreate(toBase64(keypair.publicKey()), toBase64(tokenHash));
+    const code = new PairingCode(created.channel_id);
+    // The code's secret exists only now; the approving device has it too, the server does not.
+    await client.pairingDevice(created.channel_id, created.secret, sealPairingMeta(code, device));
+    return new NewDeviceFlow(client, code, created.secret, token, keypair);
   }
 
   /** What the user types (or scans) on the existing device. */
@@ -48,7 +57,8 @@ export class NewDeviceFlow {
     }
     if (view.sealed && view.session && view.keys) {
       const accountKey = AccountKey.fromBytes(this.channel.open(fromBase64(view.sealed)));
-      return { state: 'done', session: view.session, keys: view.keys, accountKey };
+      const session: SessionResponse = { ...view.session, device_token: this.token };
+      return { state: 'done', session, keys: view.keys, accountKey };
     }
     return { state: 'joined', sas: this.channel.sas() };
   }
@@ -66,7 +76,8 @@ export class ApprovalFlow {
     private readonly client: SyncClient,
     private readonly pairingCode: PairingCode,
     private readonly channel: PairingChannel,
-    readonly newDevice: NewDevice,
+    /** What the new device says it is called; null if it said nothing readable. */
+    readonly newDevice: DeviceMetaData | null,
   ) {}
 
   static async join(client: SyncClient, code: string): Promise<ApprovalFlow> {
@@ -80,7 +91,7 @@ export class ApprovalFlow {
     const keypair = PairingKeypair.generate();
     const joined = await client.pairingJoin(pairingCode.channelId(), toBase64(keypair.publicKey()));
     const channel = keypair.finish(false, pairingCode, fromBase64(joined.new_public_key));
-    return new ApprovalFlow(client, pairingCode, channel, joined.new_device);
+    return new ApprovalFlow(client, pairingCode, channel, openPairingMeta(pairingCode, joined.new_device_meta));
   }
 
   /** Must match the code on the new device. */
@@ -96,4 +107,8 @@ export class ApprovalFlow {
     this.channel.free();
     this.pairingCode.free();
   }
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  return toBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }

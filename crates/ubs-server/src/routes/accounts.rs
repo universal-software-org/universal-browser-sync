@@ -2,7 +2,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use ubs_proto::{
-    AccountKeys, ChangePassphraseRequest, DeleteAccountRequest, KdfParams, LoginRequest, NewDevice, NewPassphrase, PreloginRequest,
+    AccountKeys, ChangePassphraseRequest, DeleteAccountRequest, KdfParams, LoginRequest, NewPassphrase, PreloginRequest,
     PreloginResponse, PushMessage, RecoverFinishRequest, RecoverStartRequest, RecoverStartResponse, SessionResponse,
     SignupRequest,
 };
@@ -40,17 +40,6 @@ fn validate_new_passphrase(new: &NewPassphrase) -> ApiResult<()> {
         return Err(ApiError::bad_request("salt, auth_key or wrapped key has the wrong length"));
     }
     Ok(())
-}
-
-pub(crate) fn validate_device(device: &NewDevice) -> ApiResult<()> {
-    if !(1..=64).contains(&device.name.trim().chars().count()) {
-        return Err(ApiError::bad_request("device name must be 1-64 characters"));
-    }
-    Ok(())
-}
-
-pub(crate) fn browser_str(device: &NewDevice) -> String {
-    serde_json::to_value(device.browser).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
 }
 
 /// Returns the salt and KDF parameters needed to derive login keys.
@@ -100,7 +89,6 @@ pub async fn signup(
     }
     let login = normalize_login(&req.login)?;
     validate_kdf(&req.kdf)?;
-    validate_device(&req.device)?;
     if req.salt.len() != SALT_LEN
         || req.auth_key.len() != AUTH_KEY_LEN
         || req.wrapped_ak.len() != WRAPPED_KEY_LEN
@@ -112,7 +100,7 @@ pub async fn signup(
 
     let auth_hash = auth::hash_auth_key(req.auth_key).await?;
     let recovery_auth_hash = auth::hash_auth_key(req.recovery_auth_key).await?;
-    let account_id = Uuid::now_v7();
+    let account_id = Uuid::new_v4();
     let mut tx = state.db.begin().await?;
     let inserted = sqlx::query(
         "INSERT INTO accounts (id, login, auth_hash, kdf_salt, kdf_m_cost, kdf_t_cost, kdf_p_cost, wrapped_ak,
@@ -148,7 +136,7 @@ pub async fn signup(
             return Err(ApiError::InvalidInvite);
         }
     }
-    let session = create_device(&mut tx, account_id, &req.device, req.wrapped_ak).await?;
+    let session = create_device(&mut tx, account_id, req.wrapped_ak).await?;
     tx.commit().await?;
     crate::metrics::Metrics::inc(&state.metrics.signups, 1);
     Ok((StatusCode::CREATED, Json(session)))
@@ -161,7 +149,6 @@ pub async fn signup(
 ))]
 pub async fn login(State(state): State<AppState>, Json(req): Json<LoginRequest>) -> ApiResult<Json<SessionResponse>> {
     let login = normalize_login(&req.login)?;
-    validate_device(&req.device)?;
     let throttle_key = format!("login:{login}");
     state.limits.logins.check(&throttle_key)?;
     let row: Option<(Uuid, String, Vec<u8>)> =
@@ -180,7 +167,7 @@ pub async fn login(State(state): State<AppState>, Json(req): Json<LoginRequest>)
     state.limits.logins.succeeded(&throttle_key);
     let (account_id, wrapped_ak) = account.ok_or(ApiError::InvalidCredentials)?;
     let mut tx = state.db.begin().await?;
-    let session = create_device(&mut tx, account_id, &req.device, wrapped_ak).await?;
+    let session = create_device(&mut tx, account_id, wrapped_ak).await?;
     tx.commit().await?;
     Ok(Json(session))
 }
@@ -361,38 +348,43 @@ pub async fn recover_finish(
 ) -> ApiResult<Json<SessionResponse>> {
     let login = normalize_login(&req.login)?;
     validate_new_passphrase(&req.new)?;
-    validate_device(&req.device)?;
     let (account_id, _) = verify_recovery(&state, &login, req.recovery_auth_key).await?;
     let wrapped_ak = req.new.wrapped_ak.clone();
     let auth_hash = auth::hash_auth_key(req.new.auth_key.clone()).await?;
     let mut tx = state.db.begin().await?;
     set_passphrase(&mut tx, account_id, &auth_hash, &req.new).await?;
     revoke_devices(&mut tx, account_id, None).await?;
-    let session = create_device(&mut tx, account_id, &req.device, wrapped_ak).await?;
+    let session = create_device(&mut tx, account_id, wrapped_ak).await?;
     tx.commit().await?;
     Ok(Json(session))
 }
 
+/// Registers a device with a token the server makes (sign-up, login, recovery).
 pub(crate) async fn create_device(
     tx: &mut sqlx::PgConnection,
     account_id: Uuid,
-    device: &NewDevice,
     wrapped_ak: Vec<u8>,
 ) -> ApiResult<SessionResponse> {
-    let device_id = Uuid::now_v7();
     let (token, token_hash) = auth::new_device_token();
-    sqlx::query("INSERT INTO devices (id, account_id, name, browser, token_hash) VALUES ($1, $2, $3, $4, $5)")
-        .bind(device_id)
-        .bind(account_id)
-        .bind(device.name.trim())
-        .bind(browser_str(device))
-        .bind(token_hash.as_slice())
-        .execute(&mut *tx)
-        .await?;
+    let device_id = insert_device(tx, account_id, &token_hash).await?;
     Ok(SessionResponse {
         account_id: account_id.to_string(),
         device_id: device_id.to_string(),
         device_token: token,
         wrapped_ak,
     })
+}
+
+/// Registers a device whose token hash is already known (pairing: the new device
+/// made its own token). The device starts unnamed; it sets its own name later.
+pub(crate) async fn insert_device(tx: &mut sqlx::PgConnection, account_id: Uuid, token_hash: &[u8]) -> ApiResult<Uuid> {
+    // Random, not time-ordered: a UUIDv7 would put the creation time in the ID.
+    let device_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO devices (id, account_id, token_hash) VALUES ($1, $2, $3)")
+        .bind(device_id)
+        .bind(account_id)
+        .bind(token_hash)
+        .execute(&mut *tx)
+        .await?;
+    Ok(device_id)
 }

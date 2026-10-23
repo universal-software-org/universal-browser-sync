@@ -99,9 +99,30 @@ this. Clients also accept whatever KDF parameters the server returns, down to
 the minimum above, so such a server could make passphrase guessing a few times
 cheaper than at the defaults.
 
+## Device names
+
+Each device's name and browser are one small JSON object, sealed with the
+`devices` collection key using the device's ID as the record ID, so a blob cannot
+be moved to another device. A device registers first (the server issues the ID)
+and then sets its own details once it holds the account key; until then it is
+listed as unnamed. Any device in the account can rename any other.
+
+While a device is being added, neither side holds the account key yet, so the new
+device seals its name under a key derived from the pairing code's secret
+(`HKDF(secret, "ubs/v1/pair/device-info")`, channel ID as associated data). The
+approving device, which has the same code, can show it; the server cannot read it.
+
+The new device also makes its own device token and sends only its SHA-256 hash, so
+the server never holds a token for it, not even briefly.
+
 ## What the server knows
 
-Login names; device names, browsers and last-seen times; how many records of
-each collection exist, their sizes, and when they changed; tab record IDs
-(= device IDs); command timing. It does not know passphrases, the account
-key, or any URL, title, bookmark or tab content.
+Login names; each device's last-seen time (to within five minutes); how many
+records of each collection exist, their size bucket, and when they changed; tab
+record IDs (= device IDs); command timing. Account, device and command IDs are
+random, so they do not reveal when they were created. History expiry is a flat
+window from upload time, so it does not reveal when a page was last visited.
+
+It does not know passphrases, the account key, any URL, title, bookmark or tab
+content, or any device's name or browser. Those are stored sealed under the
+account key (see below) and the device token is stored only as a hash.

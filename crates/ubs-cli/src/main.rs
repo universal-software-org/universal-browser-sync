@@ -12,7 +12,7 @@ use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use ubs_client::{Client, NewDevicePairing, PairingProgress, Session};
 use ubs_crypto::AccountKey;
-use ubs_proto::{Browser, NewDevice};
+use ubs_proto::{Browser, DeviceMeta};
 
 #[derive(Parser)]
 #[command(version, about = "Universal Browser Sync development client")]
@@ -87,8 +87,8 @@ struct SavedSession {
     account_key: String,
 }
 
-fn device() -> NewDevice {
-    NewDevice { name: format!("ubs-cli on {}", std::env::consts::OS), browser: Browser::Other }
+fn device() -> DeviceMeta {
+    DeviceMeta { name: format!("ubs-cli on {}", std::env::consts::OS), browser: Browser::Other }
 }
 
 fn save(path: &PathBuf, server: &str, s: &Session) -> anyhow::Result<()> {
@@ -159,7 +159,8 @@ async fn main() -> anyhow::Result<()> {
         Command::PairApprove { code, yes } => {
             let session = load(&cli.session)?;
             let approval = session.join_pairing(&code).await?;
-            println!("New device: {}\nCode: {}", approval.new_device.name, approval.sas());
+            let name = approval.new_device.as_ref().map_or("Unnamed device", |d| d.name.as_str());
+            println!("New device: {name}\nCode: {}", approval.sas());
             if !yes {
                 eprint!("Does the new device show the same code? [y/N] ");
                 let mut answer = String::new();
@@ -170,8 +171,9 @@ async fn main() -> anyhow::Result<()> {
             println!("Approved.");
         }
         Command::Devices => {
-            for d in load(&cli.session)?.client.devices().await? {
-                println!("{}{}  {:?}  {}", if d.current { "* " } else { "  " }, d.id, d.browser, d.name);
+            for d in load(&cli.session)?.devices().await? {
+                let (browser, name) = d.meta.as_ref().map_or(("?".to_string(), "Unnamed device"), |m| (format!("{:?}", m.browser), m.name.as_str()));
+                println!("{}{}  {}  {}", if d.current { "* " } else { "  " }, d.id, browser, name);
             }
         }
         Command::DeviceId => println!("{}", load(&cli.session)?.device_id),

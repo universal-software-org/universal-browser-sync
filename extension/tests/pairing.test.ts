@@ -6,6 +6,7 @@ import { AccountManager } from '@/background/account';
 import { ApprovalFlow, NewDeviceFlow } from '@/background/pairing';
 import { LoginKeys, generateSalt } from '@/crypto';
 import { fromBase64, toBase64 } from '@/lib/bytes';
+import { openDevices } from '@/lib/device-meta';
 import { accountItem } from '@/lib/storage';
 
 import { FAST_KDF, PASSPHRASE, addDevice, serverUrl, signupDevice, uniqueLogin } from './helpers';
@@ -24,7 +25,7 @@ describe('device pairing through the real server', () => {
     expect(await flow.poll()).toEqual({ state: 'waiting' });
 
     const approval = await ApprovalFlow.join(existing.client, flow.code.toLowerCase());
-    expect(approval.newDevice.name).toBe('New laptop');
+    expect(approval.newDevice).toEqual({ name: 'New laptop', browser: 'chrome' });
     const joined = await flow.poll();
     expect(joined).toEqual({ state: 'joined', sas: approval.sas });
 
@@ -33,8 +34,9 @@ describe('device pairing through the real server', () => {
     if (done.state !== 'done') throw new Error(`expected done, got ${done.state}`);
     expect(done.accountKey.toBytes()).toEqual(existing.key.toBytes());
     expect(done.keys.login).toBe(existing.login);
+    // The device authenticates with the token it made itself; the server only had its hash.
     const paired = new SyncClient(serverUrl(), done.session.device_token);
-    expect((await paired.devices()).find((d) => d.current)?.name).toBe('New laptop');
+    expect((await paired.devices()).find((d) => d.current)).toBeDefined();
   });
 
   it('rejects malformed codes and a second approver', async () => {
@@ -58,6 +60,9 @@ describe('device pairing through the real server', () => {
     const account = new AccountManager('firefox');
     await account.adoptPairedSession(serverUrl(), 'n', done.session, done.keys, done.accountKey);
     expect(await account.status()).toMatchObject({ state: 'unlocked', login: existing.login });
+    // The paired device named itself once it held the account key.
+    const { key, client } = await account.requireUnlocked();
+    expect(openDevices(key, await client.devices()).find((d) => d.current)).toMatchObject({ name: 'n', browser: 'firefox' });
     // Offline unlock then uses the account passphrase, which the pairing never needed.
     await account.lock();
     await account.unlock(PASSPHRASE);

@@ -3,8 +3,8 @@
 // "Send to device" menu.
 import { browser } from 'wxt/browser';
 
-import type { Device } from '@/api/client';
 import { isSyncableUrl } from '@/collections/tabs';
+import { type DeviceInfo, UNNAMED_DEVICE, openDevices } from '@/lib/device-meta';
 import type { Handlers } from '@/lib/messages';
 import {
   accountItem,
@@ -163,7 +163,7 @@ export class Controller {
         const { client } = await this.account.requireUnlocked();
         this.approval?.dispose();
         this.approval = await ApprovalFlow.join(client, code);
-        return { sas: this.approval.sas, deviceName: this.approval.newDevice.name };
+        return { sas: this.approval.sas, deviceName: this.approval.newDevice?.name ?? UNNAMED_DEVICE };
       },
       pairApprove: async () => {
         const approval = this.approval;
@@ -272,9 +272,15 @@ export class Controller {
 
   private async refreshDevices(): Promise<void> {
     try {
-      const { client } = await this.account.requireUnlocked();
+      const { key, client } = await this.account.requireUnlocked();
       await this.account.refreshKeys(await client.me());
-      const devices = await client.devices();
+      let raw = await client.devices();
+      // A device whose name upload failed (or that signed in before names were encrypted) repairs itself.
+      if (raw.some((d) => d.current && !d.meta)) {
+        await this.account.uploadOwnDeviceMeta();
+        raw = await client.devices();
+      }
+      const devices = openDevices(key, raw);
       const previous = await devicesItem.getValue();
       await devicesItem.setValue(devices);
       if (JSON.stringify(previous) !== JSON.stringify(devices)) await this.rebuildMenus(devices);
@@ -283,7 +289,7 @@ export class Controller {
     }
   }
 
-  private async rebuildMenus(devices: Device[]): Promise<void> {
+  private async rebuildMenus(devices: DeviceInfo[]): Promise<void> {
     await browser.contextMenus.removeAll();
     const targets = devices.filter((d) => !d.current);
     if (targets.length === 0) return;
