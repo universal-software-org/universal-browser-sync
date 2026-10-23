@@ -9,3 +9,4 @@ extension/public/ubs_wasm_bg.wasm
 test-results/
 playwright-report/
 __pycache__/
+pgdata/

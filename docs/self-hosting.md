@@ -6,9 +6,13 @@ so a compromised server leaks how much you sync and when, but not what.
 ## Docker Compose
 
 ```sh
-cp deploy/.env.example deploy/.env      # then set the secrets in it
-docker compose -f deploy/docker-compose.yml up -d --build
+cp .env.example .env      # then set the secrets in it
+docker compose up -d --build
 ```
+
+Run it from the repo root, or from an unzipped copy of the server source: the
+compose file builds from the folder it sits in. Postgres keeps its data in
+`./pgdata` there.
 
 This runs Postgres and the server, with the API on `127.0.0.1:8080` and
 metrics on `127.0.0.1:9100`. Browsers require HTTPS for any server except
@@ -17,6 +21,17 @@ metrics on `127.0.0.1:9100`. Browsers require HTTPS for any server except
 `UBS_DOMAIN` automatically (ports 80 and 443 must reach it).
 
 Check it is up: `curl http://127.0.0.1:8080/healthz` prints `ok`.
+
+### Unraid (Compose Manager)
+
+Unzip the server source into `/mnt/user/appdata/universal-browser-sync-server`,
+copy `.env.example` to `.env` there, and set the secrets. For a Cloudflare
+Tunnel on the same network also set `UBS_LISTEN=0.0.0.0` and `UBS_PORT=8787`,
+then point the tunnel at `http://<unraid-ip>:8787`. Add the stack in Compose
+Manager with that folder's `docker-compose.yml` and use Compose Up; the first
+build takes several minutes. The compose file sets `pull_policy: build`
+because the `ubs-server:local` image exists in no registry, and Compose
+Manager otherwise tries to pull it first.
 
 ## Configuration
 
@@ -38,7 +53,7 @@ Check it is up: `curl http://127.0.0.1:8080/healthz` prints `ok`.
 ## Administration
 
 All `ubs-server admin` commands read `UBS_DATABASE_URL`. With compose, prefix
-them with `docker compose -f deploy/docker-compose.yml exec server`.
+them with `docker compose exec server`.
 
 ```sh
 ubs-server admin create-invite --count 5 --days 30   # prints single-use codes

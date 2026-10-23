@@ -1,7 +1,11 @@
-# Self-hosted Universal Browser Sync.
+# Self-hosted Universal Browser Sync. Run from this folder (the repo root, or
+# the unzipped server source), with the secrets in `.env` next to this file:
 #
-#   cp deploy/.env.example deploy/.env   # then edit it
-#   docker compose -f deploy/docker-compose.yml up -d --build
+#   cp .env.example .env     # then edit it
+#   docker compose up -d --build
+#
+# Unraid's Compose Manager plugin: put this folder in appdata, point the stack
+# at it, and use Compose Up. The first build takes several minutes.
 #
 # Add `--profile tls` to also run Caddy, which gets a Let's Encrypt certificate
 # for UBS_DOMAIN. Browsers require HTTPS for anything but localhost.
@@ -12,10 +16,10 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ubs
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ubs
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - ./pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ubs"]
       interval: 5s
@@ -24,25 +28,30 @@ services:
 
   server:
     build:
-      context: ..
+      context: .
       dockerfile: deploy/Dockerfile
+    image: ubs-server:local
+    # Built from this folder, never pulled: no registry has this image.
+    pull_policy: build
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
     environment:
       UBS_DATABASE_URL: postgres://ubs:${POSTGRES_PASSWORD}@postgres/ubs
-      UBS_SERVER_SECRET: ${UBS_SERVER_SECRET:?set UBS_SERVER_SECRET in deploy/.env}
+      UBS_SERVER_SECRET: ${UBS_SERVER_SECRET:?set UBS_SERVER_SECRET in .env}
       UBS_REGISTRATION: ${UBS_REGISTRATION:-open}
       UBS_QUOTA_MIB: ${UBS_QUOTA_MIB:-100}
       UBS_BIND: 0.0.0.0:8080
-      # The port below is published on localhost only, so clients always come
-      # through a reverse proxy (Caddy here, or your own). Trust its
-      # X-Forwarded-For, or every user shares the proxy's rate-limit budget.
+      # Clients always come through a reverse proxy (Caddy here, a Cloudflare
+      # Tunnel, or your own). Trust its X-Forwarded-For, or every user shares
+      # the proxy's rate-limit budget.
       UBS_TRUST_PROXY: "true"
       UBS_METRICS_BIND: 0.0.0.0:9100
     ports:
-      - "127.0.0.1:8080:8080"
+      # Localhost only by default. A tunnel or proxy on another machine needs
+      # UBS_LISTEN=0.0.0.0 in .env; UBS_PORT moves it off 8080.
+      - "${UBS_LISTEN:-127.0.0.1}:${UBS_PORT:-8080}:8080"
       - "127.0.0.1:9100:9100"   # Prometheus metrics; keep private
 
   caddy:
@@ -51,7 +60,7 @@ services:
     restart: unless-stopped
     depends_on: [server]
     environment:
-      UBS_DOMAIN: ${UBS_DOMAIN:?set UBS_DOMAIN in deploy/.env to use the tls profile}
+      UBS_DOMAIN: ${UBS_DOMAIN:?set UBS_DOMAIN in .env to use the tls profile}
     command: caddy reverse-proxy --from ${UBS_DOMAIN} --to server:8080
     ports:
       - "80:80"
@@ -60,5 +69,4 @@ services:
       - caddydata:/data
 
 volumes:
-  pgdata:
   caddydata:

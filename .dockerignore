@@ -1,0 +1,6 @@
+target/
+pgdata/
+.git/
+.env
+node_modules/
+extension/

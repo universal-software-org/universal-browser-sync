@@ -38,7 +38,7 @@ metadata (how much, when) but not content.
 | `crates/ubs-server` | The sync server: axum, sqlx, Postgres. |
 | `crates/ubs-cli` | Rust client library and the `ubs` command-line client. Doubles as a second device in end-to-end tests. |
 | `extension/` | The browser extension. One codebase builds `chrome-mv3` and `firefox-mv3`. |
-| `deploy/` | Dockerfile and docker-compose for self-hosting. |
+| `deploy/` | Dockerfile for self-hosting (`docker-compose.yml` is at the repo root). |
 
 The crypto is written once. The server never links it for decryption (it has
 no keys); the CLI, the tests and the extension (through WebAssembly) share one
