@@ -128,7 +128,7 @@ async function renderUnlocked(status: SignedInStatus): Promise<void> {
     root,
     h(
       'div',
-      { className: 'row' },
+      { className: 'row popup-header' },
       h('h1', { textContent: 'Universal Browser Sync' }),
       h('div', { className: 'row' }, settingsButton(), lockButton),
     ),

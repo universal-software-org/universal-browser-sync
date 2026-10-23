@@ -270,6 +270,10 @@ button.copy-failed {
   display: flex;
   gap: 6px;
   align-items: center;
+  margin-top: 16px;
+}
+.popup-header h1 {
+  margin: 0;
 }
 button.icon-button {
   border: 0;
