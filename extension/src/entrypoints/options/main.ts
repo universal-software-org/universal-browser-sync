@@ -307,10 +307,37 @@ async function requestServerAccess(serverUrl: string): Promise<true> {
   return true;
 }
 
-function defaultDeviceName(): string {
-  const browserName = import.meta.env.BROWSER === 'firefox' ? 'Firefox' : 'Chrome';
-  const platform = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform;
+type NavigatorExtras = Navigator & {
+  userAgentData?: { platform?: string; brands?: { brand: string }[] };
+  brave?: { isBrave?: () => Promise<boolean> };
+};
+
+/** The Chromium build also runs in Edge, Opera, Vivaldi and Brave, which say so in their user agent or brands. */
+function chromiumBrand(nav: NavigatorExtras): string {
+  const brands = nav.userAgentData?.brands?.map((b) => b.brand) ?? [];
+  if (brands.includes('Microsoft Edge') || /\bEdg\//.test(nav.userAgent)) return 'Edge';
+  if (brands.includes('Opera') || /\bOPR\//.test(nav.userAgent)) return 'Opera';
+  if (/\bVivaldi\//.test(nav.userAgent)) return 'Vivaldi';
+  return 'Chrome';
+}
+
+function deviceNameFor(browserName: string): string {
+  const platform = (navigator as NavigatorExtras).userAgentData?.platform;
   return platform ? `${browserName} on ${platform}` : browserName;
+}
+
+function defaultDeviceName(): string {
+  const nav = navigator as NavigatorExtras;
+  return deviceNameFor(import.meta.env.BROWSER === 'firefox' ? 'Firefox' : chromiumBrand(nav));
+}
+
+/** Brave hides itself from the user agent and brands; only an async call reveals it. */
+async function isBrave(): Promise<boolean> {
+  try {
+    return (await (navigator as NavigatorExtras).brave?.isBrave?.()) === true;
+  } catch {
+    return false;
+  }
 }
 
 function checkNewPassphrase(passphrase: string, confirmation: string): void {
@@ -375,7 +402,15 @@ function serverBlock(serverUrl: HTMLInputElement): ServerBlock {
 }
 
 function deviceNameField() {
-  return h('input', { type: 'text', value: defaultDeviceName(), required: true, maxLength: 64 });
+  const guess = defaultDeviceName();
+  const input = h('input', { type: 'text', value: guess, required: true, maxLength: 64 });
+  if (import.meta.env.BROWSER !== 'firefox' && guess.startsWith('Chrome')) {
+    // Only replace the guess if the user hasn't typed over it in the meantime.
+    void isBrave().then((brave) => {
+      if (brave && input.value === guess) input.value = deviceNameFor('Brave');
+    });
+  }
+  return input;
 }
 
 function otherWays(current: 'password' | 'pair' | 'recover'): HTMLElement {
