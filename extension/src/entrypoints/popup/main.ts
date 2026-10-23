@@ -2,7 +2,7 @@ import '@/lib/ui.css';
 import { browser } from 'wxt/browser';
 
 import { isSyncableUrl } from '@/collections/tabs';
-import { busy, h, render, timeAgo } from '@/lib/dom';
+import { brandTitle, busy, h, render, timeAgo } from '@/lib/dom';
 import { type SignedInStatus, send } from '@/lib/messages';
 
 const root = document.querySelector<HTMLElement>('#app')!;
@@ -55,7 +55,7 @@ async function refresh(): Promise<void> {
 function renderSignedOut(): void {
   render(
     root,
-    h('h1', { textContent: 'Universal Browser Sync' }),
+    brandTitle(),
     h('p', { className: 'muted', textContent: 'Sync tabs, history and bookmarks, end-to-end encrypted.' }),
     h('button', {
       className: 'primary',
@@ -135,7 +135,7 @@ async function renderUnlocked(status: SignedInStatus): Promise<void> {
     h(
       'div',
       { className: 'row popup-header' },
-      h('h1', { textContent: 'Universal Browser Sync' }),
+      brandTitle(),
       h('div', { className: 'row' }, settingsButton(), lockButton),
     ),
     h('div', { className: 'sync-line' }, syncLine, syncButton),

@@ -17,6 +17,13 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
+/** The extension's name with its icon on the left. */
+export function brandTitle(): HTMLHeadingElement {
+  // The 32px file is shown at 20px so it stays sharp on high-density screens.
+  const icon = h('img', { src: '/icon/32.png', alt: '', width: 20, height: 20 });
+  return h('h1', { className: 'brand' }, icon, 'Universal Browser Sync');
+}
+
 export function render(root: HTMLElement, ...children: Child[]): void {
   root.replaceChildren(...children.filter((c): c is Node | string => !!c));
 }

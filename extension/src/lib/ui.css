@@ -345,3 +345,13 @@ button.icon-button.spinning {
     overflow-wrap: anywhere;
   }
 }
+
+h1.brand {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+h1.brand img {
+  flex: none;
+  border-radius: 4px;
+}

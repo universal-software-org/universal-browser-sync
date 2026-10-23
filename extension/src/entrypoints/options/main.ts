@@ -2,7 +2,7 @@ import '@/lib/ui.css';
 import qrcode from 'qrcode-generator';
 import { browser } from 'wxt/browser';
 
-import { busy, h, render, timeAgo } from '@/lib/dom';
+import { brandTitle, busy, h, render, timeAgo } from '@/lib/dom';
 import { knownServers } from '@/lib/known-servers';
 import { scanQr } from '@/lib/qr-scan';
 import { type Credentials, type SignedInStatus, WRONG_LOGIN, send } from '@/lib/messages';
@@ -34,7 +34,7 @@ async function renderSignedIn(status: SignedInStatus): Promise<void> {
   };
   render(
     root,
-    h('h1', { textContent: 'Universal Browser Sync' }),
+    brandTitle(),
     h(
       'div',
       { className: 'stack' },
