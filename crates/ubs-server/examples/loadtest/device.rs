@@ -38,10 +38,24 @@ pub enum ClientModel {
     /// then the account keys, device list and commands are fetched. Push
     /// `Changed` syncs everything; a reconnect fetches commands twice.
     Full,
-    /// The current extension. A local change syncs only its collection and uploads first, pulling
+    /// The extension at `aefe9d6`. A local change syncs only its collection and uploads first, pulling
     /// only on a 412; push `Changed` pulls only the named collections; the
     /// account keys, device list and commands are fetched on full syncs only.
     Targeted,
+    /// The current extension: `Targeted`, plus a full sync asks which
+    /// collections changed (`GET /collections`) and pulls only those; the
+    /// periodic sync runs every 15 minutes while the push channel is up; and
+    /// the catch-up after a lost connection waits a random 0-10 s.
+    Lean,
+}
+
+/// How a sync of one collection starts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Start {
+    Pull,
+    /// Upload first and pull only on a 412; with nothing to upload, no request
+    /// (unless the last pull didn't finish).
+    Upload,
 }
 
 /// How often things happen to one device at `speed` 1, as means in seconds.
@@ -178,6 +192,7 @@ pub struct Device {
     dirty: [usize; 3],
     rng: Rng,
     history_counter: u64,
+    last_full_sync: Instant,
     shared: Arc<Shared>,
 }
 
@@ -210,6 +225,7 @@ impl Device {
             dirty: [0; 3],
             rng: Rng::new(),
             history_counter: 0,
+            last_full_sync: Instant::now(),
             shared,
         }
     }
@@ -358,9 +374,9 @@ impl Device {
     /// Syncs one collection the way the extension's engine does: pull (unless
     /// an upload may go first), then upload local changes with
     /// `If-Unmodified-Since`, pulling and retrying on each 412.
-    async fn sync_collection(&mut self, collection: usize, pull_first: bool) {
+    async fn sync_collection(&mut self, collection: usize, start: Start) {
         let dirty = self.dirty[collection] > 0;
-        if pull_first || !dirty || !self.complete[collection] {
+        if start == Start::Pull || !self.complete[collection] {
             self.pull(collection).await;
         }
         if !dirty {
@@ -397,8 +413,27 @@ impl Device {
     /// (account keys, device list, commands).
     async fn full_sync(&mut self) {
         let start = Instant::now();
-        for c in 0..COLLECTIONS.len() {
-            self.sync_collection(c, true).await;
+        self.last_full_sync = start;
+        // Which collections changed since our cursors, in one request.
+        let mut unchanged = [false; 3];
+        if self.shared.behaviour.client == ClientModel::Lean
+            && let Ok(list) = self.timed("collections", self.client.collections()).await
+        {
+            for (c, name) in COLLECTIONS.iter().enumerate() {
+                let at = list
+                    .iter()
+                    .find(|i| i.name == *name)
+                    .map_or(0, |i| i.last_modified);
+                unchanged[c] = at == self.cursors[c];
+            }
+        }
+        for (c, unchanged) in unchanged.into_iter().enumerate() {
+            let how = if unchanged {
+                Start::Upload
+            } else {
+                Start::Pull
+            };
+            self.sync_collection(c, how).await;
         }
         let _ = self.timed("account-keys", self.client.me()).await;
         let _ = self.timed("devices", self.client.devices()).await;
@@ -432,8 +467,14 @@ impl Device {
         }
     }
 
-    /// What the extension does once its push channel is (re)connected.
+    /// What the extension does once its push channel is reconnected after
+    /// losing it.
     async fn on_ready(&mut self) {
+        if self.shared.behaviour.client == ClientModel::Lean {
+            // Spread out, so a server restart doesn't bring everyone back at once.
+            let wait = Duration::from_secs_f64(10.0 * self.rng.next_f64());
+            tokio::time::sleep(wait).await;
+        }
         self.full_sync().await;
         if self.shared.behaviour.client == ClientModel::Full {
             // `onReady` also processes commands itself, on top of the sync's.
@@ -449,7 +490,19 @@ impl Device {
             return;
         };
         let b = self.shared.behaviour.clone();
-        let targeted = b.client == ClientModel::Targeted;
+        let targeted = b.client != ClientModel::Full;
+        // While the push channel is up, the lean client's 5-minute alarm skips
+        // until 14 minutes have passed since the last full sync.
+        let skip_within = if b.client == ClientModel::Lean {
+            b.scaled(14.0 * 60.0)
+        } else {
+            Duration::ZERO
+        };
+        // As if each browser had been running a while: its last full sync is
+        // anywhere in the skip window, so a short measurement sees the average.
+        let ago = skip_within.mul_f64(self.rng.next_f64());
+        let started = Instant::now();
+        self.last_full_sync = started.checked_sub(ago).unwrap_or(started);
         let now = Instant::now();
         // Spread the periodic syncs over the interval, as real browsers start at random times.
         let mut next_sync = now + b.scaled(b.full_sync).mul_f64(self.rng.next_f64());
@@ -506,7 +559,9 @@ impl Device {
                     }
                 },
                 _ = sleep_until(next_sync) => {
-                    self.full_sync().await;
+                    if self.last_full_sync.elapsed() >= skip_within {
+                        self.full_sync().await;
+                    }
                     next_sync = Instant::now() + b.scaled(b.full_sync);
                 }
                 _ = sleep_until(changed_due) => {
@@ -515,7 +570,7 @@ impl Device {
                     if targeted {
                         for (c, name_changed) in names.into_iter().enumerate() {
                             if name_changed {
-                                self.sync_collection(c, true).await;
+                                self.sync_collection(c, Start::Pull).await;
                             }
                         }
                     } else {
@@ -529,7 +584,7 @@ impl Device {
                         for (c, due) in local_due.iter_mut().enumerate() {
                             if *due <= now {
                                 *due = now + FAR;
-                                self.sync_collection(c, false).await;
+                                self.sync_collection(c, Start::Upload).await;
                             }
                         }
                     } else {
@@ -569,7 +624,7 @@ impl Device {
     /// model keeps one timer for every collection, like `Syncer.schedule`.
     fn debounce(&self, due: &mut [Instant; 3], collection: usize, after: Duration) {
         let at = Instant::now() + after;
-        if self.shared.behaviour.client == ClientModel::Targeted {
+        if self.shared.behaviour.client != ClientModel::Full {
             due[collection] = due[collection].min(at);
         } else {
             let earliest = due.iter().min().copied().unwrap_or(at).min(at);

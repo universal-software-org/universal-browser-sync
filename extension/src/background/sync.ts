@@ -27,6 +27,12 @@ import { type Collection, SyncEngine, type SyncOptions, storageCursorStore } fro
 import { type AccountManager, type BrowserName, NotUnlockedError } from './account';
 
 const PERIODIC_ALARM = 'ubs-periodic-sync';
+/**
+ * The periodic sync is a fallback for missed push messages. While the push
+ * channel is up it runs every 15 minutes instead of every 5 (the alarm still
+ * fires every 5, and skips; a minute's slack allows for late alarms).
+ */
+const FULL_SYNC_WHILE_PUSH_UP_MS = 14 * 60_000;
 /** Being unreachable longer than this counts as a problem, not a blip. */
 const OFFLINE_ERROR_AFTER_MS = 30 * 60_000;
 const TAB_CHANGE_DEBOUNCE_MS = 5_000;
@@ -38,6 +44,8 @@ export interface SyncHooks {
   afterSync?: () => Promise<void>;
   /** Runs after every sync of only some collections, successful or not. */
   afterPartialSync?: () => Promise<void>;
+  /** Whether the push channel is up, so the periodic sync can run less often. */
+  pushConnected?: () => boolean;
 }
 
 export class Syncer {
@@ -47,6 +55,9 @@ export class Syncer {
   private pending = new Set<string>();
   private afterSync: () => Promise<void> = async () => undefined;
   private afterPartialSync: () => Promise<void> = async () => undefined;
+  private pushConnected: () => boolean = () => false;
+  /** When the last full sync started; 0 after the background restarts. */
+  private lastFullSync = 0;
   readonly historyGuard = new EchoGuard();
   private readonly historyTracker: HistoryTracker;
 
@@ -63,9 +74,12 @@ export class Syncer {
   start(hooks: SyncHooks = {}): void {
     if (hooks.afterSync) this.afterSync = hooks.afterSync;
     if (hooks.afterPartialSync) this.afterPartialSync = hooks.afterPartialSync;
+    if (hooks.pushConnected) this.pushConnected = hooks.pushConnected;
     void browser.alarms.create(PERIODIC_ALARM, { periodInMinutes: 5 });
     browser.alarms.onAlarm.addListener((alarm) => {
-      if (alarm.name === PERIODIC_ALARM) void this.syncAll();
+      if (alarm.name !== PERIODIC_ALARM) return;
+      if (this.pushConnected() && Date.now() - this.lastFullSync < FULL_SYNC_WHILE_PUSH_UP_MS) return;
+      void this.syncAll();
     });
 
     const tabsChanged = () => this.schedule(TAB_CHANGE_DEBOUNCE_MS, 'tabs');
@@ -153,7 +167,8 @@ export class Syncer {
 
   /** Syncs every collection. Never throws; the outcome is recorded as LastSync. */
   async syncAll(): Promise<LastSync> {
-    const outcome = await this.syncCollections();
+    this.lastFullSync = Date.now();
+    const outcome = await this.syncCollections(undefined, { checkFirst: true });
     await this.afterSync().catch((err: unknown) => console.warn('[ubs] after-sync hook failed', err));
     return outcome;
   }
@@ -197,7 +212,14 @@ export class Syncer {
     };
   }
 
-  private async syncCollections(only?: Set<string>, options: SyncOptions = {}): Promise<LastSync> {
+  /**
+   * `checkFirst`: ask the server which collections changed (one request), and
+   * pull only those; the others only upload, if they have anything to upload.
+   */
+  private async syncCollections(
+    only?: Set<string>,
+    options: SyncOptions & { checkFirst?: boolean } = {},
+  ): Promise<LastSync> {
     let outcome: LastSync;
     const freeLater: Array<{ free(): void }> = [];
     try {
@@ -244,11 +266,20 @@ export class Syncer {
           }),
         );
       }
+      // A collection is unchanged if the server's last-modified time is the one
+      // our cursor already has; the engine then uploads first, and pulls only on
+      // a conflict or if its last pull didn't finish.
+      let unchanged = (_name: string) => false;
+      if (options.checkFirst && collections.length > 0) {
+        const server = new Map((await client.collections()).map((c) => [c.name, c.last_modified]));
+        const cursors = await cursorsItem.getValue();
+        unchanged = (name) => (server.get(name) ?? 0) === (cursors[name]?.lastModified ?? -1);
+      }
       // One failing collection must not stop the others (e.g. history blocking bookmarks).
       let failure: unknown;
       for (const c of collections) {
         try {
-          await engine.sync(c, options);
+          await engine.sync(c, { uploadFirst: options.uploadFirst || unchanged(c.name) });
         } catch (err) {
           if (err instanceof ApiError && err.status === 401) throw err;
           if (err instanceof Error && !(err instanceof ApiError)) err.message = `${c.name}: ${err.message}`;

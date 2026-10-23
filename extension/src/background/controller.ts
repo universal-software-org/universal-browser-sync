@@ -30,6 +30,11 @@ type MenuContexts = NonNullable<Parameters<typeof browser.contextMenus.create>[0
 const MENU_ROOT = 'ubs-send';
 const NOTIFICATION_PREFIX = 'ubs-tab:';
 const CHANGE_DEBOUNCE_MS = 1_000;
+/**
+ * After a lost connection, the catch-up sync waits up to this long, so a server
+ * restart doesn't bring every browser back in the same second.
+ */
+const CATCH_UP_SPREAD_MS = 10_000;
 const BADGE_TITLE = 'Universal Browser Sync';
 
 export class Controller {
@@ -52,6 +57,7 @@ export class Controller {
     this.syncer.start({
       afterSync: () => this.afterSync(),
       afterPartialSync: () => this.afterPartialSync(),
+      pushConnected: () => this.push?.connected ?? false,
     });
     browser.contextMenus.onClicked.addListener((info, tab) => void this.onMenuClick(info, tab));
     browser.notifications.onClicked.addListener((id) => void this.onNotificationClick(id));
@@ -320,7 +326,10 @@ export class Controller {
     this.push?.stop();
     this.push = new PushChannel(url, account.deviceToken, {
       // The full sync also processes commands.
-      onReady: () => void this.syncer.syncAll(),
+      onReady: ({ afterDrop }) => {
+        const delay = afterDrop ? Math.random() * CATCH_UP_SPREAD_MS : 0;
+        setTimeout(() => void this.syncer.syncAll(), delay);
+      },
       onChanged: (collections) => {
         // Pull what the server said changed; an empty list means everything.
         if (collections.length === 0) this.changed = new Set();

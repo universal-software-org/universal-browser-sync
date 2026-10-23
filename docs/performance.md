@@ -22,8 +22,8 @@ retry. Users start with 100 history records and 50 bookmarks, written
 straight into the database.
 
 `--client` picks which version of the extension's request pattern to follow
-(see [Client request pattern](#client-request-pattern)): `targeted`, the
-current one and the default, or `full`, the one before it. The ramp, speed,
+(see [Client request pattern](#client-request-pattern)): `lean`, the current
+one and the default, or the earlier `targeted` and `full`. The ramp, speed,
 storm and login results below came from an earlier, simpler model, about
 0.12 requests per second per user, which matched neither version. They still
 show what the server can do, but use the client section for how many users
@@ -106,7 +106,10 @@ affected.
 The extension used to run a full sync on every trigger. A tab change, a
 history visit or a push `Changed` meant pulling all three collections, then
 fetching the account keys, the device list and commands: 13 requests for one
-tab change across two browsers, even when there was nothing new. Now:
+tab change across two browsers, even when there was nothing new. It changed
+in two steps.
+
+**`targeted`** (commit `aefe9d6`):
 
 - a local change syncs only its own collection and uploads first, pulling
   only if the upload gets a `412`; with nothing to upload, it makes no
@@ -116,22 +119,44 @@ tab change across two browsers, even when there was nothing new. Now:
   (periodic, reconnect, on request) and when the push channel says a command
   arrived, not after every change.
 
+**`lean`** (current):
+
+- a full sync first asks which collections changed (`GET /collections`, one
+  request) and pulls only those;
+- while the push channel is up, the periodic full sync runs every 15 minutes
+  instead of 5. The channel now counts as up only while the server answers
+  its pings, and it reconnects otherwise, so a dead connection can't stretch
+  that interval;
+- after a lost connection, the catch-up sync waits a random 0–10 s, so a
+  server restart doesn't bring every browser back in the same second.
+
+None of this changes what syncs, only when and how often requests go out.
+Uploads keep their `If-Unmodified-Since` check, and the engine still pulls
+before uploading whenever its last pull didn't reach the end.
+
 Same users, same activity, normal speed:
 
-| users | before (`--client full`) | after (`--client targeted`) |
-|---|---|---|
-| 5,000 | 2,955 req/s | 710 req/s |
-| 10,000 | 5,991 req/s, p99 16 ms | 1,414 req/s, p99 3 ms |
-| 15,000 | queueing, p99 2.9 s | 2,149 req/s, p99 3 ms |
-| 20,000 | – | 2,835 req/s, p99 11 ms |
-| 30,000 | – | 4,244 req/s, p99 63 ms |
-| 40,000 | – | queueing, p99 2.2 s |
+| users | `full` | `targeted` | `lean` |
+|---|---|---|---|
+| 5,000 | 2,955 req/s, p99 5 ms | 710 req/s, p99 4 ms | – |
+| 10,000 | 5,991 req/s, p99 16 ms | 1,363 req/s, p99 5 ms | 909 req/s, p99 5 ms |
+| 15,000 | queueing, p99 2.9 s | – | – |
+| 20,000 | – | 2,737 req/s, p99 9 ms | 1,855 req/s, p99 7 ms |
+| 30,000 | – | 4,086 req/s, p99 45 ms | 2,851 req/s, p99 55 ms |
+| 40,000 | – | queueing, 23% errors | 3,813 req/s, p99 0.68 s |
 
-That is 0.59 requests per second per user before and 0.14 after, about 4×
-less, and one server's ceiling moved from 10,000–15,000 active users to
-30,000–40,000. Uploading first causes `412`s on about 1% of uploads (each
-costs one extra request), with no other change to what syncs. Most of what is
-left is the periodic full sync, which idle browsers also run.
+Per active user that is 0.59, 0.14 and 0.09 requests per second. The ceiling
+moved from 10,000–15,000 users to 30,000–40,000 with `targeted`, and to just
+under 40,000 with `lean`. It moved less than the request count because what
+is left is mostly uploads. Each one is a write transaction that notifies, and
+both versions hit the limit at about 8,000 database commits per second (see
+point 2 below). Uploading first causes `412`s on about 1% of uploads; each
+costs one extra request.
+
+In the reconnect storm (20,000 browsers), `lean` was back in sync 99% after
+18.9 s, against 25.6 s for `targeted`, even with its deliberate 0–10 s wait.
+It made 6,502 pulls instead of 68,458, and request p99 during the storm was
+2.0 s instead of 3.7 s.
 
 ## What limits one server
 
@@ -162,15 +187,18 @@ left is the periodic full sync, which idle browsers also run.
      plus one listener each, must stay under Postgres's `max_connections`
      (100 by default). 60 gave about 20% more on top of the fewer round trips.
 
-   Even at the ceiling neither the server nor Postgres was CPU-bound. The next
-   suspects, not confirmed, are serialization inside Postgres: `NOTIFY` takes
-   a global lock at commit, and every commit waits for a WAL flush.
+   Even at the ceiling neither the server nor Postgres was CPU-bound. With
+   the current client, the limit shows up as about 8,000 commits per second
+   whatever the mix of requests. That points at serialization inside
+   Postgres, though it isn't confirmed: `NOTIFY` takes a global lock at
+   commit, and every commit waits for a WAL flush.
 3. **Logins, at about 415/s.** This is Argon2 by design, and the server sheds
    the excess cleanly.
 
-An active user of the current extension makes about 0.14 requests per
-second, so 5,000 req/s corresponds to roughly 35,000 active users per server
-with the default pool, and 6,600 to about 47,000 with a pool of 60. Idle
+An active user of the current extension makes about 0.09 requests per
+second, and one server handles just under 40,000 of them with the default
+pool. The binding limit is database commits (about 8,000 per second), mostly
+uploads, so a bigger pool helps less than it did for read-heavy load. Idle
 browsers sync every 5 minutes, about a tenth of that load. Since the buffer
 fix, database throughput, not memory, is the binding limit.
 

@@ -5,8 +5,12 @@
 // traffic at least every 30s, hence the 20s ping.
 
 export interface PushHandlers {
-  /** Connected and authenticated. Events may have been missed while down, so catch up. */
-  onReady(): void;
+  /**
+   * Connected and authenticated. Events may have been missed while down, so
+   * catch up. `afterDrop`: the previous connection was lost, rather than this
+   * being the first one or a replacement asked for.
+   */
+  onReady(info: { afterDrop: boolean }): void;
   /** An empty list means "sync everything". */
   onChanged(collections: string[]): void;
   onCommand(): void;
@@ -28,6 +32,10 @@ export class PushChannel {
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private failures = 0;
   private stopped = true;
+  /** The last connection was lost; reported with the next `ready`. */
+  private dropped = false;
+  /** When the server last sent anything; it answers every ping. */
+  private lastHeard = 0;
   private readonly pingMs: number;
   private readonly backoffMs: number[];
   private readonly WS: typeof WebSocket;
@@ -43,8 +51,14 @@ export class PushChannel {
     this.WS = options.WebSocketImpl ?? WebSocket;
   }
 
+  /** Open, and the server has answered recently. */
   get connected(): boolean {
-    return this.ws?.readyState === this.WS.OPEN;
+    return this.ws?.readyState === this.WS.OPEN && Date.now() - this.lastHeard < this.silenceMs;
+  }
+
+  /** A connection that hears nothing for this long is presumed dead. */
+  private get silenceMs(): number {
+    return this.pingMs * 2.5;
   }
 
   start(): void {
@@ -67,8 +81,9 @@ export class PushChannel {
    * while its network path is gone, and waiting for a ping to fail would delay catch-up.
    * The new connection's `ready` makes the caller sync.
    */
-  reconnectNow(): void {
+  reconnectNow(afterDrop = false): void {
     if (this.stopped) return;
+    this.dropped ||= afterDrop;
     clearTimeout(this.retryTimer);
     clearInterval(this.pingTimer);
     const old = this.ws;
@@ -84,6 +99,7 @@ export class PushChannel {
     ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token: this.token }));
     ws.onmessage = (event) => {
       if (this.ws !== ws) return;
+      this.lastHeard = Date.now();
       let msg: { type?: string; collections?: unknown };
       try {
         msg = JSON.parse(String(event.data)) as typeof msg;
@@ -91,12 +107,20 @@ export class PushChannel {
         return;
       }
       switch (msg.type) {
-        case 'ready':
+        case 'ready': {
           this.failures = 0;
           clearInterval(this.pingTimer);
-          this.pingTimer = setInterval(() => ws.send(JSON.stringify({ type: 'ping' })), this.pingMs);
-          this.handlers.onReady();
+          this.pingTimer = setInterval(() => {
+            // A socket can look open long after its network path is gone (until
+            // TCP gives up); the server answers every ping, so silence means dead.
+            if (Date.now() - this.lastHeard > this.silenceMs) this.reconnectNow(true);
+            else ws.send(JSON.stringify({ type: 'ping' }));
+          }, this.pingMs);
+          const afterDrop = this.dropped;
+          this.dropped = false;
+          this.handlers.onReady({ afterDrop });
           break;
+        }
         case 'changed':
           this.handlers.onChanged(Array.isArray(msg.collections) ? msg.collections.map(String) : []);
           break;
@@ -126,6 +150,7 @@ export class PushChannel {
   }
 
   private scheduleReconnect(): void {
+    this.dropped = true;
     const base = this.backoffMs[Math.min(this.failures, this.backoffMs.length - 1)] ?? 60_000;
     this.failures += 1;
     // Jitter spreads reconnects out after a server restart.

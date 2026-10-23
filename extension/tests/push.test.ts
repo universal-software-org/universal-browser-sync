@@ -15,7 +15,7 @@ function recorder() {
     waiters = [];
   };
   const handlers: PushHandlers = {
-    onReady: () => push('ready'),
+    onReady: ({ afterDrop }) => push(afterDrop ? 'ready:after-drop' : 'ready'),
     onChanged: (c) => push(`changed:${c.join(',')}`),
     onCommand: () => push('command'),
     onRevoked: () => push('revoked'),
@@ -109,8 +109,82 @@ describe('PushChannel against the real server', () => {
     try {
       await ra.until((e) => e.filter((x) => x === 'ready').length === 1);
       sockets[0]!.close(); // simulate a network drop
-      await ra.until((e) => e.filter((x) => x === 'ready').length === 2);
+      await ra.until((e) => e.includes('ready:after-drop'));
       expect(sockets).toHaveLength(2);
+      // The caller spreads its catch-up after a drop, but not on the first connection.
+      expect(ra.events).toEqual(['ready', 'ready:after-drop']);
+    } finally {
+      push.stop();
+    }
+  });
+});
+
+/** A socket that authenticates, then answers pings only while `alive`. */
+function fakeSockets() {
+  const sockets: Array<{ alive: boolean; closed: boolean }> = [];
+  class FakeSocket {
+    static OPEN = 1;
+    readyState = 0;
+    onopen: (() => void) | null = null;
+    onmessage: ((e: { data: string }) => void) | null = null;
+    onclose: ((e: { code: number }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    state = { alive: true, closed: false };
+
+    constructor() {
+      sockets.push(this.state);
+      setTimeout(() => {
+        this.readyState = 1;
+        this.onopen?.();
+      }, 1);
+    }
+
+    send(data: string): void {
+      const type = (JSON.parse(data) as { type: string }).type;
+      const reply = type === 'auth' ? 'ready' : type === 'ping' && this.state.alive ? 'pong' : undefined;
+      if (reply) setTimeout(() => this.onmessage?.({ data: JSON.stringify({ type: reply }) }), 1);
+    }
+
+    close(): void {
+      this.readyState = 3;
+      this.state.closed = true;
+    }
+  }
+  return { sockets, WS: FakeSocket as unknown as typeof WebSocket };
+}
+
+describe('PushChannel liveness', () => {
+  it('replaces a connection the server stopped answering', async () => {
+    const r = recorder();
+    const { sockets, WS } = fakeSockets();
+    const push = new PushChannel('ws://unused', 'token', r.handlers, { WebSocketImpl: WS, pingMs: 20 });
+    push.start();
+    try {
+      await r.until((e) => e.includes('ready'));
+      expect(push.connected).toBe(true);
+      sockets[0]!.alive = false; // the network path is gone, the socket still looks open
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      await r.until((e) => e.includes('ready:after-drop'));
+      expect(sockets[0]!.closed).toBe(true);
+      expect(sockets).toHaveLength(2);
+      expect(push.connected).toBe(true);
+    } finally {
+      push.stop();
+    }
+  });
+
+  it('counts as connected only while the server answers', async () => {
+    const r = recorder();
+    const { sockets, WS } = fakeSockets();
+    // Pings far apart, so the silence is noticed by `connected` before any reconnect.
+    const push = new PushChannel('ws://unused', 'token', r.handlers, { WebSocketImpl: WS, pingMs: 200 });
+    push.start();
+    try {
+      await r.until((e) => e.includes('ready'));
+      sockets[0]!.alive = false;
+      // Silent for 2.5 intervals (500 ms) is dead; the next ping (600 ms) would reconnect.
+      await new Promise((resolve) => setTimeout(resolve, 550));
+      expect(push.connected).toBe(false);
     } finally {
       push.stop();
     }

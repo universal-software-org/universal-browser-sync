@@ -21,6 +21,7 @@ export type RecordUpload = Omit<Schemas['RecordUpload'], 'payload' | 'ttl_secs'>
 export type RecordPage = Omit<Schemas['RecordPage'], 'records'> & { records: ServerRecord[] };
 export type RecordQuery = NonNullable<paths['/v1/collections/{name}']['get']['parameters']['query']>;
 export type UploadResult = Schemas['UploadResult'];
+export type CollectionInfo = Schemas['CollectionInfo'];
 export type SessionResponse = Schemas['SessionResponse'];
 export type SignupRequest = Schemas['SignupRequest'];
 export type LoginRequest = Schemas['LoginRequest'];
@@ -211,6 +212,11 @@ export class SyncClient {
 
   devices(): Promise<Device[]> {
     return this.unwrap(this.json.GET('/v1/devices'));
+  }
+
+  /** Every collection's last-modified time, in one request. */
+  collections(): Promise<CollectionInfo[]> {
+    return this.unwrap(this.json.GET('/v1/collections'));
   }
 
   /** `meta`: base64 of the device's name and browser, sealed under the account key. */

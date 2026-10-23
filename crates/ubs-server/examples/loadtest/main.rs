@@ -66,8 +66,8 @@ struct Cli {
     #[arg(long, global = true, default_value_t = 1.0)]
     speed: f64,
     /// Which version of the extension's request pattern to simulate: the
-    /// current one (`targeted`), or the one before it (`full`).
-    #[arg(long, global = true, value_enum, default_value_t = ClientModel::Targeted)]
+    /// current one (`lean`), or an earlier one (`targeted`, `full`).
+    #[arg(long, global = true, value_enum, default_value_t = ClientModel::Lean)]
     client: ClientModel,
     /// Also spreads connections over this many loopback source addresses.
     /// Avoid inside sandboxes that mediate `bind()`; use more server ports instead.

@@ -79,8 +79,8 @@ Users can also delete their own account from the extension's settings.
 
 How many users one server holds, what runs out first and what to tune is in
 [performance.md](performance.md); in short, 30,000 active two-browser users
-fit comfortably, and database throughput (about 5,000 requests per second
-with the default pool) is the first limit.
+fit comfortably, and the first limit is database write throughput (about
+8,000 commits per second on the test machine).
 
 - **Several replicas** can share one Postgres. Push notifications go through
   Postgres `LISTEN/NOTIFY`, so a client connected to any replica hears about
