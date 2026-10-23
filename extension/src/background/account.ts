@@ -53,7 +53,10 @@ function normalizeServerUrl(url: string): string {
 }
 
 /** Fresh salt, KDF parameters and wrap of the account key for a new passphrase. */
-function newPassphraseMaterial(accountKey: AccountKey, passphrase: string): { material: NewPassphrase; salt: Uint8Array } {
+function newPassphraseMaterial(
+  accountKey: AccountKey,
+  passphrase: string,
+): { material: NewPassphrase; salt: Uint8Array } {
   const [m_cost = 0, t_cost = 0, p_cost = 0] = defaultKdfParams();
   const kdf = { m_cost, t_cost, p_cost };
   const salt = generateSalt();
@@ -145,7 +148,10 @@ export class AccountManager {
         auth_key: toBase64(keys.authKey()),
       });
       const accountKey = keys.unwrapAccountKey(fromBase64(session.wrapped_ak));
-      await this.store({ serverUrl, login: c.login, deviceName: c.deviceName, kdf: pre.kdf, salt, session }, accountKey);
+      await this.store(
+        { serverUrl, login: c.login, deviceName: c.deviceName, kdf: pre.kdf, salt, session },
+        accountKey,
+      );
     } catch (err) {
       if (err instanceof ApiError && err.code === 'invalid_credentials') throw new Error('Wrong login or passphrase');
       throw err;
@@ -168,7 +174,8 @@ export class AccountManager {
     try {
       const recoveryAuthKey = toBase64(recovery.authKey());
       const start = await client.recoverStart(c.login, recoveryAuthKey).catch((err: unknown) => {
-        if (err instanceof ApiError && err.code === 'invalid_credentials') throw new Error('Wrong login or recovery key');
+        if (err instanceof ApiError && err.code === 'invalid_credentials')
+          throw new Error('Wrong login or recovery key');
         throw err;
       });
       const accountKey = recovery.unwrapAccountKey(fromBase64(start.wrapped_ak_recovery));
@@ -194,10 +201,16 @@ export class AccountManager {
     try {
       const { material } = newPassphraseMaterial(key, next);
       await client.changePassphrase(toBase64(currentKeys.authKey()), material, signOutOthers).catch((err: unknown) => {
-        if (err instanceof ApiError && err.code === 'invalid_credentials') throw new Error('Current passphrase is wrong');
+        if (err instanceof ApiError && err.code === 'invalid_credentials')
+          throw new Error('Current passphrase is wrong');
         throw err;
       });
-      await accountItem.setValue({ ...account, salt: material.salt, kdf: material.kdf, wrappedAk: material.wrapped_ak });
+      await accountItem.setValue({
+        ...account,
+        salt: material.salt,
+        kdf: material.kdf,
+        wrappedAk: material.wrapped_ak,
+      });
     } finally {
       currentKeys.free();
     }
@@ -278,7 +291,8 @@ export class AccountManager {
   /** Renames a device; renaming this one also updates the name it publishes. */
   async renameDevice(deviceId: string, name: string): Promise<void> {
     const trimmed = name.trim();
-    if (trimmed.length < 1 || [...trimmed].length > MAX_DEVICE_NAME) throw new Error(`Use 1 to ${MAX_DEVICE_NAME} characters`);
+    if (trimmed.length < 1 || [...trimmed].length > MAX_DEVICE_NAME)
+      throw new Error(`Use 1 to ${MAX_DEVICE_NAME} characters`);
     const { account, key, client } = await this.requireUnlocked();
     const current = deviceId === account.deviceId;
     // The browser of another device is whatever it last said it was.
@@ -334,7 +348,11 @@ export class AccountManager {
     // Session storage survives service-worker restarts; the persisted key also
     // survives closing the browser, if the user chose "stay signed in".
     const session = await accountKeyItem.getValue();
-    const bytes = session ? fromBase64(session) : (await staySignedInItem.getValue()) ? await loadPersistedKey() : undefined;
+    const bytes = session
+      ? fromBase64(session)
+      : (await staySignedInItem.getValue())
+        ? await loadPersistedKey()
+        : undefined;
     if (!bytes) return this.key;
     await initCrypto();
     if (!this.key) {

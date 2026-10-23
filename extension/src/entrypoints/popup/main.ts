@@ -66,7 +66,12 @@ function renderSignedOut(): void {
 }
 
 function renderLocked(status: SignedInStatus): void {
-  const passphrase = h('input', { type: 'password', autocomplete: 'current-password', required: true, autofocus: true });
+  const passphrase = h('input', {
+    type: 'password',
+    autocomplete: 'current-password',
+    required: true,
+    autofocus: true,
+  });
   const error = h('div', { className: 'error' });
   const form = h(
     'form',
@@ -114,7 +119,12 @@ async function renderUnlocked(status: SignedInStatus): Promise<void> {
 
   render(
     root,
-    h('div', { className: 'row' }, h('h1', { textContent: 'Universal Browser Sync' }), h('div', { className: 'row' }, settingsButton(), lockButton)),
+    h(
+      'div',
+      { className: 'row' },
+      h('h1', { textContent: 'Universal Browser Sync' }),
+      h('div', { className: 'row' }, settingsButton(), lockButton),
+    ),
     h('div', { className: 'row' }, syncLine, syncButton),
     sendSection,
     h('h2', { textContent: 'Tabs on other devices' }),

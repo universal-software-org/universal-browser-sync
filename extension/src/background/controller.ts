@@ -320,7 +320,12 @@ export class Controller {
     const title = info.linkUrl ? (info.selectionText ?? info.linkUrl) : (tab?.title ?? url);
     if (!url || !isSyncableUrl(url)) return;
     try {
-      await this.handlers().sendTab({ type: 'sendTab', deviceId: id.slice(MENU_ROOT.length + 1), url, title: title ?? url });
+      await this.handlers().sendTab({
+        type: 'sendTab',
+        deviceId: id.slice(MENU_ROOT.length + 1),
+        url,
+        title: title ?? url,
+      });
     } catch (err) {
       console.error('[ubs] send tab failed', err);
     }

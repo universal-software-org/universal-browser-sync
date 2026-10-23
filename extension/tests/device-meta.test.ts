@@ -38,10 +38,18 @@ describe('device details', () => {
 
   it('repairs a device whose details are missing or unreadable', async () => {
     const account = new AccountManager('firefox');
-    await account.signup({ serverUrl: serverUrl(), login: uniqueLogin(), passphrase: 'correct horse battery staple', deviceName: 'Mine' });
+    await account.signup({
+      serverUrl: serverUrl(),
+      login: uniqueLogin(),
+      passphrase: 'correct horse battery staple',
+      deviceName: 'Mine',
+    });
     const { account: state, key, client } = await account.requireUnlocked();
     // Something unreadable (here: sealed under another account's key) replaces the details.
-    await client.setDeviceMeta(state.deviceId, sealDeviceMeta(AccountKey.generate(), state.deviceId, { name: 'x', browser: 'other' }));
+    await client.setDeviceMeta(
+      state.deviceId,
+      sealDeviceMeta(AccountKey.generate(), state.deviceId, { name: 'x', browser: 'other' }),
+    );
     expect(openDevices(key, await client.devices())[0]!.name).toBe(UNNAMED_DEVICE);
 
     await account.uploadOwnDeviceMeta();
@@ -61,7 +69,10 @@ describe('pairing details', () => {
   it('open only with the code the server never sees', () => {
     const code = new PairingCode('CHAN');
     const sealed = sealPairingMeta(code, { name: 'New phone', browser: 'chrome' });
-    expect(openPairingMeta(PairingCode.parse(code.toString()), sealed)).toEqual({ name: 'New phone', browser: 'chrome' });
+    expect(openPairingMeta(PairingCode.parse(code.toString()), sealed)).toEqual({
+      name: 'New phone',
+      browser: 'chrome',
+    });
     expect(openPairingMeta(new PairingCode('CHAN'), sealed)).toBeNull();
     expect(openPairingMeta(code, null)).toBeNull();
     expect(openPairingMeta(code, 'AAAA')).toBeNull();

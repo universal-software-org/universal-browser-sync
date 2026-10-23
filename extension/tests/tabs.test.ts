@@ -70,7 +70,13 @@ describe('parseTabsRecord', () => {
     const hostile = {
       ...valid,
       extra: 'x',
-      windows: [[{ url: 'javascript:alert(1)', title: 'x' }, { url: 'https://ok.example/', title: 'ok', onclick: 'x' }], 'junk'],
+      windows: [
+        [
+          { url: 'javascript:alert(1)', title: 'x' },
+          { url: 'https://ok.example/', title: 'ok', onclick: 'x' },
+        ],
+        'junk',
+      ],
     };
     expect(parseTabsRecord(hostile, 'dev')).toEqual(valid);
   });

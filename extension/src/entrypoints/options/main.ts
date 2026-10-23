@@ -135,7 +135,10 @@ async function renderDevices(): Promise<HTMLElement> {
           'div',
           {},
           h('div', { textContent: d.current ? `${d.name} (this device)` : d.name }),
-          h('div', { className: 'muted', textContent: `${d.browser ?? 'unknown browser'} · last seen ${timeAgo(d.last_seen)}` }),
+          h('div', {
+            className: 'muted',
+            textContent: `${d.browser ?? 'unknown browser'} · last seen ${timeAgo(d.last_seen)}`,
+          }),
         ),
         h('div', { className: 'row' }, rename, d.current ? null : remove),
       );
@@ -172,7 +175,9 @@ async function renderCollectionToggles(): Promise<HTMLElement> {
     'fieldset',
     { className: 'stack' },
     h('legend', { textContent: 'Sync on this device' }),
-    none ? h('div', { className: 'muted', textContent: 'Nothing syncs on this device yet. Choose what to sync.' }) : null,
+    none
+      ? h('div', { className: 'muted', textContent: 'Nothing syncs on this device yet. Choose what to sync.' })
+      : null,
     ...boxes,
     error,
   );
@@ -182,9 +187,20 @@ async function renderCollectionToggles(): Promise<HTMLElement> {
 function renderAddDevice(): HTMLElement {
   const section = h('fieldset', { className: 'stack' });
   const showForm = () => {
-    const code = h('input', { type: 'text', placeholder: 'Code shown on the new device', required: true, autocomplete: 'off' });
+    const code = h('input', {
+      type: 'text',
+      placeholder: 'Code shown on the new device',
+      required: true,
+      autocomplete: 'off',
+    });
     const error = h('div', { className: 'error' });
-    const form = h('form', {}, h('label', {}, 'Pairing code', code), h('button', { type: 'submit', textContent: 'Continue' }), error);
+    const form = h(
+      'form',
+      {},
+      h('label', {}, 'Pairing code', code),
+      h('button', { type: 'submit', textContent: 'Continue' }),
+      error,
+    );
     form.onsubmit = (e) => {
       e.preventDefault();
       void busy(form, error, async () => showConfirm(await send('pairJoin', { code: code.value })));
@@ -192,7 +208,10 @@ function renderAddDevice(): HTMLElement {
     render(
       section,
       h('legend', { textContent: 'Add a device' }),
-      h('p', { className: 'muted', textContent: 'On the new device, choose "Pair with a device" and enter its code here.' }),
+      h('p', {
+        className: 'muted',
+        textContent: 'On the new device, choose "Pair with a device" and enter its code here.',
+      }),
       form,
     );
   };
@@ -415,7 +434,8 @@ function deviceNameField() {
 
 function otherWays(current: 'password' | 'pair' | 'recover'): HTMLElement {
   const links = [
-    current !== 'password' && h('button', { type: 'button', textContent: 'Sign in with passphrase', onclick: renderSignIn }),
+    current !== 'password' &&
+      h('button', { type: 'button', textContent: 'Sign in with passphrase', onclick: renderSignIn }),
     current !== 'pair' && h('button', { type: 'button', textContent: 'Pair with a device', onclick: renderPairNew }),
     current !== 'recover' && h('button', { type: 'button', textContent: 'Use recovery key', onclick: renderRecover }),
   ];
@@ -539,7 +559,10 @@ function renderPairNew(): void {
   render(
     root,
     h('h1', { textContent: 'Pair with a device' }),
-    h('p', { className: 'muted', textContent: 'Adds this browser using a device that is already signed in. No passphrase needed.' }),
+    h('p', {
+      className: 'muted',
+      textContent: 'Adds this browser using a device that is already signed in. No passphrase needed.',
+    }),
     form,
     otherWays('pair'),
   );
@@ -625,7 +648,10 @@ function renderRecover(): void {
   render(
     root,
     h('h1', { textContent: 'Recover your account' }),
-    h('p', { className: 'muted', textContent: 'Use the recovery key you saved when creating the account, and choose a new passphrase.' }),
+    h('p', {
+      className: 'muted',
+      textContent: 'Use the recovery key you saved when creating the account, and choose a new passphrase.',
+    }),
     form,
     otherWays('recover'),
   );

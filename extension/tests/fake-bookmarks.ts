@@ -27,7 +27,14 @@ export class FakeBookmarks implements BookmarksApi {
 
   constructor(readonly flavor: Flavor) {
     const folder = (id: string, parentId: string | undefined, title: string, folderType?: string) => {
-      this.nodes.set(id, { id, parentId, title, children: [], folderType, ...(flavor === 'firefox' ? { type: 'folder' as const } : {}) });
+      this.nodes.set(id, {
+        id,
+        parentId,
+        title,
+        children: [],
+        folderType,
+        ...(flavor === 'firefox' ? { type: 'folder' as const } : {}),
+      });
       if (parentId) this.nodes.get(parentId)!.children!.push(id);
     };
     if (flavor === 'chrome') {
@@ -79,7 +86,13 @@ export class FakeBookmarks implements BookmarksApi {
     });
   }
 
-  async create(d: { parentId: string; index?: number; title?: string; url?: string; type?: 'separator' }): Promise<BookmarkNode> {
+  async create(d: {
+    parentId: string;
+    index?: number;
+    title?: string;
+    url?: string;
+    type?: 'separator';
+  }): Promise<BookmarkNode> {
     if (d.type === 'separator' && this.flavor === 'chrome') throw new Error('Chrome has no separators');
     const parent = this.need(d.parentId);
     if (!parent.children) throw new Error('parent is not a folder');

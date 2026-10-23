@@ -51,7 +51,7 @@ describe('AccountManager', () => {
     expect((await new AccountManager('firefox').status()).state).toBe('locked');
 
     await account.setStaySignedIn(true);
-    expect((await account.status())).toMatchObject({ staySignedIn: true });
+    expect(await account.status()).toMatchObject({ staySignedIn: true });
     expect(await persistedKeyItem.getValue()).not.toContain(Buffer.from(key).toString('base64'));
     await accountKeyItem.setValue(null);
     const restarted = new AccountManager('firefox');
@@ -81,7 +81,9 @@ describe('AccountManager', () => {
     const second = new AccountManager('chrome');
     await second.login(creds(login));
     expect((await second.accountKey())!.toBytes()).toEqual(firstKey);
-    await expect(new AccountManager('chrome').login(creds(login, 'wrong'))).rejects.toThrow('Wrong login or passphrase');
+    await expect(new AccountManager('chrome').login(creds(login, 'wrong'))).rejects.toThrow(
+      'Wrong login or passphrase',
+    );
   });
 
   it('revokes the device on logout', async () => {
@@ -101,7 +103,9 @@ describe('AccountManager', () => {
     const usage = await new SyncClient(serverUrl(), token).usage();
     expect(usage.quota_bytes).toBeGreaterThan(0);
 
-    await expect(account.deleteAccount('someone-else@example.com', PASSPHRASE)).rejects.toThrow('Type your login to confirm');
+    await expect(account.deleteAccount('someone-else@example.com', PASSPHRASE)).rejects.toThrow(
+      'Type your login to confirm',
+    );
     // The device's session alone is not enough.
     await expect(account.deleteAccount(login, 'not the passphrase')).rejects.toThrow('Wrong passphrase');
     expect((await account.status()).state).toBe('unlocked');
@@ -187,7 +191,11 @@ describe('Syncer', () => {
 
     fakeBrowser.reset();
     const third = new AccountManager('chrome');
-    await third.recover({ ...creds(login, 'a brand new passphrase'), deviceName: 'After recovery', recoveryKey: recovery });
+    await third.recover({
+      ...creds(login, 'a brand new passphrase'),
+      deviceName: 'After recovery',
+      recoveryKey: recovery,
+    });
     // Recovery signed the other devices out, leaving only this one.
     expect(await names(third)).toEqual(['After recovery/chrome']);
   });

@@ -153,7 +153,9 @@ export class SyncClient {
   }
 
   async pairingComplete(channel: string, sealed: string): Promise<void> {
-    await this.unwrap(this.json.POST('/v1/pairing/{id}/complete', { params: { path: { id: channel } }, body: { sealed } }));
+    await this.unwrap(
+      this.json.POST('/v1/pairing/{id}/complete', { params: { path: { id: channel } }, body: { sealed } }),
+    );
   }
 
   devices(): Promise<Device[]> {

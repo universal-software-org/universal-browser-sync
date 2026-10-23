@@ -62,7 +62,10 @@ describe('device pairing through the real server', () => {
     expect(await account.status()).toMatchObject({ state: 'unlocked', login: existing.login });
     // The paired device named itself once it held the account key.
     const { key, client } = await account.requireUnlocked();
-    expect(openDevices(key, await client.devices()).find((d) => d.current)).toMatchObject({ name: 'n', browser: 'firefox' });
+    expect(openDevices(key, await client.devices()).find((d) => d.current)).toMatchObject({
+      name: 'n',
+      browser: 'firefox',
+    });
     // Offline unlock then uses the account passphrase, which the pairing never needed.
     await account.lock();
     await account.unlock(PASSPHRASE);
@@ -94,7 +97,9 @@ describe('recovery and passphrase changes', () => {
     const login = uniqueLogin();
     const account = new AccountManager('firefox');
     await account.signup(creds(login));
-    await expect(account.changePassphrase('wrong', 'another passphrase')).rejects.toThrow('Current passphrase is wrong');
+    await expect(account.changePassphrase('wrong', 'another passphrase')).rejects.toThrow(
+      'Current passphrase is wrong',
+    );
     await account.changePassphrase(PASSPHRASE, 'another passphrase');
     await account.lock();
     await expect(account.unlock(PASSPHRASE)).rejects.toThrow('Wrong passphrase');
@@ -104,7 +109,13 @@ describe('recovery and passphrase changes', () => {
     // local key material is now stale until it refreshes.
     const client = new SyncClient(serverUrl(), (await accountItem.getValue())!.deviceToken);
     const current = await client.me();
-    const currentKeys = LoginKeys.derive('another passphrase', fromBase64(current.salt), current.kdf.m_cost, current.kdf.t_cost, current.kdf.p_cost);
+    const currentKeys = LoginKeys.derive(
+      'another passphrase',
+      fromBase64(current.salt),
+      current.kdf.m_cost,
+      current.kdf.t_cost,
+      current.kdf.p_cost,
+    );
     const salt = generateSalt();
     const nextKeys = LoginKeys.derive('third passphrase!', salt, FAST_KDF.m_cost, FAST_KDF.t_cost, FAST_KDF.p_cost);
     await client.changePassphrase(toBase64(currentKeys.authKey()), {

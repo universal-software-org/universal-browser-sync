@@ -53,7 +53,11 @@ export async function addDevice(first: { login: string }): Promise<TestDevice> {
     auth_key: toBase64(keys.authKey()),
   });
   const wrapped = Uint8Array.from(atob(session.wrapped_ak), (c) => c.charCodeAt(0));
-  return { key: keys.unwrapAccountKey(wrapped), deviceId: session.device_id, client: client.withToken(session.device_token) };
+  return {
+    key: keys.unwrapAccountKey(wrapped),
+    deviceId: session.device_id,
+    client: client.withToken(session.device_token),
+  };
 }
 
 export function memoryCursors(): CursorStore & { all: Map<string, Cursor> } {

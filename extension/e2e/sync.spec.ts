@@ -124,7 +124,10 @@ test('sign up in the browser and exchange tabs with a CLI device', async () => {
   await popup.getByRole('button', { name: 'Sync now' }).click();
   await expect(popup.getByText('Synced just now')).toBeVisible();
   await expect(popup.locator('summary', { hasText: /^CLI laptop/ })).toBeVisible();
-  await expect(popup.getByRole('link', { name: 'From the CLI' })).toHaveAttribute('href', 'https://example.org/from-cli');
+  await expect(popup.getByRole('link', { name: 'From the CLI' })).toHaveAttribute(
+    'href',
+    'https://example.org/from-cli',
+  );
 
   // 4. The CLI decrypts the browser's snapshot.
   const pulled = ubs(session, 'get', 'tabs');
@@ -179,7 +182,10 @@ test('history syncs both ways between Chromium and a CLI device', async () => {
     .poll(
       async () => {
         await ext.evaluate(() => chrome.runtime.sendMessage({ type: 'syncNow' }));
-        return ext.evaluate(async (url) => (await chrome.history.search({ text: url, startTime: 0 })).length, remoteUrl);
+        return ext.evaluate(
+          async (url) => (await chrome.history.search({ text: url, startTime: 0 })).length,
+          remoteUrl,
+        );
       },
       { timeout: 20_000 },
     )
@@ -195,9 +201,20 @@ test('bookmarks sync both ways between Chromium and a CLI device', async () => {
   ubs(session, 'login', '--server', server, '--login', login);
 
   // CLI -> browser: one bookmark for the toolbar, one for Firefox's Bookmarks Menu.
-  const put = (guid: string, record: object) => ubs(session, 'put', 'bookmarks', guid, JSON.stringify(record), '--raw-id');
-  put('cliToolbar01', { type: 'bookmark', parentId: 'toolbar', title: 'From the CLI', url: 'https://example.org/cli-bar' });
-  put('cliMenu00001', { type: 'bookmark', parentId: 'menu', title: 'In the menu', url: 'https://example.org/cli-menu' });
+  const put = (guid: string, record: object) =>
+    ubs(session, 'put', 'bookmarks', guid, JSON.stringify(record), '--raw-id');
+  put('cliToolbar01', {
+    type: 'bookmark',
+    parentId: 'toolbar',
+    title: 'From the CLI',
+    url: 'https://example.org/cli-bar',
+  });
+  put('cliMenu00001', {
+    type: 'bookmark',
+    parentId: 'menu',
+    title: 'In the menu',
+    url: 'https://example.org/cli-menu',
+  });
 
   // Browser -> CLI: a bookmark made in Chromium's bookmarks bar.
   const ext = await context.newPage();
@@ -225,7 +242,9 @@ test('bookmarks sync both ways between Chromium and a CLI device', async () => {
     .toMatchObject({ id: '1' });
   // Chrome has no Bookmarks Menu; it becomes a folder of that name.
   expect(await parentOf('https://example.org/cli-menu')).toMatchObject({ title: 'Bookmarks Menu' });
-  await expect.poll(() => ubs(session, 'get', 'bookmarks'), { timeout: 20_000 }).toContain('https://example.org/from-chromium');
+  await expect
+    .poll(() => ubs(session, 'get', 'bookmarks'), { timeout: 20_000 })
+    .toContain('https://example.org/from-chromium');
 });
 
 test('pairing: Chromium joins as a new device, approved from the CLI', async () => {

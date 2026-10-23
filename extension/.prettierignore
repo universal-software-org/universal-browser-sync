@@ -1,0 +1,4 @@
+src/api/openapi.json
+src/api/schema.d.ts
+src/wasm
+.output

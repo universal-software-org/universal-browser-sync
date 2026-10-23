@@ -146,7 +146,8 @@ export function parseTabsRecord(data: unknown, id: string): TabsRecord | null {
           title: typeof tab.title === 'string' ? tab.title.slice(0, MAX_TITLE) : tab.url,
           pinned: tab.pinned === true,
         };
-        if (typeof tab.favIconUrl === 'string' && /^https?:\/\//i.test(tab.favIconUrl)) entry.favIconUrl = tab.favIconUrl;
+        if (typeof tab.favIconUrl === 'string' && /^https?:\/\//i.test(tab.favIconUrl))
+          entry.favIconUrl = tab.favIconUrl;
         return [entry];
       }),
     )

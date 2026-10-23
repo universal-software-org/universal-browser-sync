@@ -1,12 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-  CommandProcessor,
-  type OpenTabCommand,
-  encryptCommand,
-  parseOpenTab,
-  sendTab,
-} from '@/sync/commands';
+import { CommandProcessor, type OpenTabCommand, encryptCommand, parseOpenTab, sendTab } from '@/sync/commands';
 
 import { type TestDevice, addDevice, memoryItem, signupDevice } from './helpers';
 
@@ -33,7 +27,12 @@ describe('send tab through the real server', () => {
     const { opened, processor } = receiver(b);
     expect(await processor.process()).toEqual({ opened: 1, rejected: 0 });
     expect(opened).toEqual([
-      expect.objectContaining({ url: 'https://example.com/article', title: 'Article', senderName: 'Phone', senderDeviceId: a.deviceId }),
+      expect.objectContaining({
+        url: 'https://example.com/article',
+        title: 'Article',
+        senderName: 'Phone',
+        senderDeviceId: a.deviceId,
+      }),
     ]);
     expect(await b.client.commands()).toEqual([]);
     expect(await processor.process()).toEqual({ opened: 0, rejected: 0 });
@@ -94,7 +93,15 @@ describe('send tab through the real server', () => {
 
 describe('parseOpenTab', () => {
   const now = 1_700_000_000_000;
-  const valid = { kind: 'openTab', id: 'abc', url: 'https://ok.example/', title: 't', senderDeviceId: 'd', senderName: 'n', sent: now };
+  const valid = {
+    kind: 'openTab',
+    id: 'abc',
+    url: 'https://ok.example/',
+    title: 't',
+    senderDeviceId: 'd',
+    senderName: 'n',
+    sent: now,
+  };
 
   it('accepts a valid command', () => {
     expect(parseOpenTab(valid, now)).toEqual(valid);

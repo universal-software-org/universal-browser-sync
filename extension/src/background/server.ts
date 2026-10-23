@@ -15,15 +15,26 @@ export async function probeServer(origin: string, fetchImpl: typeof fetch = fetc
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS);
   try {
-    const resp = await fetchImpl(`${origin}/healthz`, { cache: 'no-store', redirect: 'manual', signal: controller.signal });
+    const resp = await fetchImpl(`${origin}/healthz`, {
+      cache: 'no-store',
+      redirect: 'manual',
+      signal: controller.signal,
+    });
     if (resp.type === 'opaqueredirect' || (resp.status >= 300 && resp.status < 400)) {
-      return { state: 'error', message: 'Redirected to a sign-in page, so this is probably not the sync server itself.' };
+      return {
+        state: 'error',
+        message: 'Redirected to a sign-in page, so this is probably not the sync server itself.',
+      };
     }
     if (resp.status === 401 || resp.status === 403) {
-      return { state: 'error', message: `Refused (HTTP ${resp.status}). Something in front of the server is blocking access.` };
+      return {
+        state: 'error',
+        message: `Refused (HTTP ${resp.status}). Something in front of the server is blocking access.`,
+      };
     }
     if (!resp.ok) return { state: 'error', message: `The server answered HTTP ${resp.status}.` };
-    if ((await resp.text()).trim() !== 'ok') return { state: 'error', message: 'Reached a web server, but it is not a sync server.' };
+    if ((await resp.text()).trim() !== 'ok')
+      return { state: 'error', message: 'Reached a web server, but it is not a sync server.' };
     return { state: 'ok', message: 'Server reachable.' };
   } catch (err) {
     const timedOut = err instanceof DOMException && err.name === 'AbortError';

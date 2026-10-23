@@ -219,7 +219,14 @@ export class HistoryTracker {
   }
 
   /** Queues the last 90 days of local history for the first upload. */
-  async importExisting(search: (q: { text: string; startTime: number; maxResults: number }) => Promise<Array<{ url?: string; title?: string }>>, now = Date.now()): Promise<number> {
+  async importExisting(
+    search: (q: {
+      text: string;
+      startTime: number;
+      maxResults: number;
+    }) => Promise<Array<{ url?: string; title?: string }>>,
+    now = Date.now(),
+  ): Promise<number> {
     const items = await search({ text: '', startTime: now - HISTORY_WINDOW_MS, maxResults: 100_000 });
     let queued = 0;
     for (const item of items) {

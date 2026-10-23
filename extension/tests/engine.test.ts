@@ -101,7 +101,13 @@ describe('SyncEngine against the real server', () => {
     // A record encrypted under a different key, as a corrupt or foreign client would write.
     const wrongKeys = AccountKey.generate().collection('tabs');
     await a.client.uploadRecords('tabs', [
-      { id: 'bad', schema: 1, deleted: false, payload: wrongKeys.encrypt('bad', 1, new Uint8Array([1])), ttl_secs: null },
+      {
+        id: 'bad',
+        schema: 1,
+        deleted: false,
+        payload: wrongKeys.encrypt('bad', 1, new Uint8Array([1])),
+        ttl_secs: null,
+      },
     ]);
     const ca = new MemoryCollection('tabs');
     ca.pending = [{ id: 'good', data: 'ok' }];
@@ -120,7 +126,11 @@ describe('SyncEngine against a misbehaving server', () => {
 
   it('aborts when the page cursor does not advance', async () => {
     const stuck: RecordApi = {
-      getRecords: async (): Promise<RecordPage> => ({ records: [], last_modified: 5, next: { since: 0, after_id: '' } }),
+      getRecords: async (): Promise<RecordPage> => ({
+        records: [],
+        last_modified: 5,
+        next: { since: 0, after_id: '' },
+      }),
       uploadRecords: async () => ({ modified: 1 }),
     };
     await expect(new SyncEngine(stuck, key(), memoryCursors()).sync(new MemoryCollection('tabs'))).rejects.toThrow(

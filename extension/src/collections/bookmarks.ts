@@ -53,7 +53,13 @@ export interface BookmarkNode {
 export interface BookmarksApi {
   getTree(): Promise<BookmarkNode[]>;
   getChildren(id: string): Promise<BookmarkNode[]>;
-  create(details: { parentId: string; index?: number; title?: string; url?: string; type?: 'separator' }): Promise<BookmarkNode>;
+  create(details: {
+    parentId: string;
+    index?: number;
+    title?: string;
+    url?: string;
+    type?: 'separator';
+  }): Promise<BookmarkNode>;
   update(id: string, changes: { title?: string; url?: string }): Promise<unknown>;
   move(id: string, destination: { parentId?: string; index?: number }): Promise<unknown>;
   remove(id: string): Promise<void>;
@@ -78,7 +84,9 @@ export function isSyncableBookmarkUrl(url: string): boolean {
 
 export function randomGuid(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(9));
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_');
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
 }
 
 const isRoot = (guid: string): guid is RootGuid => (ROOT_GUIDS as readonly string[]).includes(guid);
@@ -246,7 +254,12 @@ export class BookmarksCollection implements Collection {
   }
 
   /** The record a local node would upload now. */
-  private recordFor(tree: LocalTree, node: BookmarkNode, guid: string, mirror: Map<string, BookmarkMirrorEntry>): BookmarkRecord {
+  private recordFor(
+    tree: LocalTree,
+    node: BookmarkNode,
+    guid: string,
+    mirror: Map<string, BookmarkMirrorEntry>,
+  ): BookmarkRecord {
     if (isRoot(guid)) {
       return { type: 'folder', parentId: PLACES, title: '', children: this.childGuids(tree, node, mirror) };
     }
@@ -271,7 +284,10 @@ export class BookmarksCollection implements Collection {
     const result = [...local];
     previous.children.forEach((child, i) => {
       if (!mirror.get(child)?.unrepresentable || result.includes(child)) return;
-      const before = previous.children.slice(0, i).reverse().find((g) => result.includes(g));
+      const before = previous.children
+        .slice(0, i)
+        .reverse()
+        .find((g) => result.includes(g));
       result.splice(before === undefined ? 0 : result.indexOf(before) + 1, 0, child);
     });
     return result;
@@ -321,7 +337,10 @@ export class BookmarksCollection implements Collection {
       const folder = tree.node(guid);
       if (!folder) continue;
       try {
-        await this.reorder(folder.id, record.children.map((g) => tree.node(g)?.id));
+        await this.reorder(
+          folder.id,
+          record.children.map((g) => tree.node(g)?.id),
+        );
       } catch (err) {
         // Order is cosmetic; one folder the browser won't reorder must not fail the sync.
         console.warn('[ubs] could not reorder bookmark folder', guid, err);
@@ -388,7 +407,10 @@ export class BookmarksCollection implements Collection {
     const existing = tree.node(parentGuid);
     if (existing) return existing.id;
     if (parentGuid === 'menu' && this.deps.flavor === 'chrome') {
-      const folder = await this.deps.api.create({ parentId: tree.roots.get('other')!, title: CHROME_MENU_FOLDER_TITLE });
+      const folder = await this.deps.api.create({
+        parentId: tree.roots.get('other')!,
+        title: CHROME_MENU_FOLDER_TITLE,
+      });
       await this.deps.store.setMap('menu', folder.id);
       tree.added(folder, 'menu');
       tree.roots.set('menu', folder.id);
@@ -406,14 +428,16 @@ export class BookmarksCollection implements Collection {
     record: BookmarkRecord,
     claimed: Set<string>,
   ): Promise<{ node: BookmarkNode; adopted: boolean } | undefined> {
-    const twin = tree.nodes.get(parentId)?.children?.find(
-      (c) =>
-        !claimed.has(c.id) &&
-        !tree.guidOf.has(c.id) &&
-        kindOf(c) === record.type &&
-        (record.type === 'separator' || c.title === record.title) &&
-        (record.type !== 'bookmark' || c.url === record.url),
-    );
+    const twin = tree.nodes
+      .get(parentId)
+      ?.children?.find(
+        (c) =>
+          !claimed.has(c.id) &&
+          !tree.guidOf.has(c.id) &&
+          kindOf(c) === record.type &&
+          (record.type === 'separator' || c.title === record.title) &&
+          (record.type !== 'bookmark' || c.url === record.url),
+      );
     if (twin) return { node: twin, adopted: true };
     if (record.type === 'separator') {
       if (this.deps.flavor === 'chrome') return undefined;
@@ -435,7 +459,11 @@ export class BookmarksCollection implements Collection {
 
   /** Removes a node for a remote deletion, keeping descendants changed locally
    *  (or created locally) by moving them to the node's parent first. */
-  private async removeLocal(tree: LocalTree, node: BookmarkNode, mirror: Map<string, BookmarkMirrorEntry>): Promise<void> {
+  private async removeLocal(
+    tree: LocalTree,
+    node: BookmarkNode,
+    mirror: Map<string, BookmarkMirrorEntry>,
+  ): Promise<void> {
     const survivors: BookmarkNode[] = [];
     const walk = (n: BookmarkNode) => {
       for (const c of n.children ?? []) {
