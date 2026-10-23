@@ -281,6 +281,11 @@ export class Controller {
         raw = await client.devices();
       }
       const devices = openDevices(key, raw);
+      // A removed device's last tabs snapshot stays on the server; hide it.
+      const ids = new Set(devices.map((d) => d.id));
+      const remote = await remoteTabsItem.getValue();
+      const kept = Object.fromEntries(Object.entries(remote).filter(([id]) => ids.has(id)));
+      if (Object.keys(kept).length !== Object.keys(remote).length) await remoteTabsItem.setValue(kept);
       const previous = await devicesItem.getValue();
       await devicesItem.setValue(devices);
       if (JSON.stringify(previous) !== JSON.stringify(devices)) await this.rebuildMenus(devices);
