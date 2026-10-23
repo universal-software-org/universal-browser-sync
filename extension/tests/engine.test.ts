@@ -121,6 +121,98 @@ describe('SyncEngine against the real server', () => {
   });
 });
 
+/** Counts the engine's requests, passing them on to the real client. */
+function counting(api: RecordApi) {
+  const calls = { pulls: 0, uploads: 0 };
+  const wrapped: RecordApi = {
+    getRecords: (c, q) => {
+      calls.pulls += 1;
+      return api.getRecords(c, q);
+    },
+    uploadRecords: (c, r, since) => {
+      calls.uploads += 1;
+      return api.uploadRecords(c, r, since);
+    },
+  };
+  return { calls, wrapped };
+}
+
+describe('SyncEngine uploading first after a local change', () => {
+  it('uploads without pulling when nothing else was written', async () => {
+    const a = await signupDevice();
+    const { calls, wrapped } = counting(a.client);
+    const cursors = memoryCursors();
+    const engine = new SyncEngine(wrapped, a.key, cursors, {}, 'first');
+    const c = new MemoryCollection('tabs');
+    await engine.sync(c); // a complete pull
+    calls.pulls = 0;
+
+    c.pending = [{ id: 'mine', data: 1 }];
+    expect(await engine.sync(c, { uploadFirst: true })).toMatchObject({ uploaded: 1, conflicts: 0 });
+    expect(calls).toEqual({ pulls: 0, uploads: 1 });
+    // The cursor moved past our upload, so a later pull doesn't fetch it again.
+    expect((await engine.sync(c)).downloaded).toBe(0);
+  });
+
+  it('makes no request when there is nothing to upload', async () => {
+    const a = await signupDevice();
+    const { calls, wrapped } = counting(a.client);
+    const engine = new SyncEngine(wrapped, a.key, memoryCursors(), {}, 'idle');
+    const c = new MemoryCollection('tabs');
+    await engine.sync(c);
+    calls.pulls = 0;
+    await engine.sync(c, { uploadFirst: true });
+    expect(calls).toEqual({ pulls: 0, uploads: 0 });
+  });
+
+  it('pulls and retries when another device wrote since its last pull', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    const ea = engineFor(a, 'a');
+    const eb = engineFor(b, 'b');
+    const ca = new MemoryCollection('history');
+    const cb = new MemoryCollection('history');
+    await eb.engine.sync(cb);
+    ca.pending = [{ id: 'from-a', data: 'a' }];
+    await ea.engine.sync(ca);
+
+    cb.pending = [{ id: 'from-b', data: 'b' }];
+    const result = await eb.engine.sync(cb, { uploadFirst: true });
+    expect(result).toMatchObject({ conflicts: 1, uploaded: 1, downloaded: 1 });
+    expect(cb.received.map((r) => r.id)).toEqual(['from-a']);
+    expect((await ea.engine.sync(ca)).downloaded).toBe(1);
+    expect(ca.received.map((r) => r.id)).toEqual(['from-b']);
+  });
+
+  it('pulls first when its last pull did not reach the end', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    const ca = new MemoryCollection('history');
+    ca.pending = Array.from({ length: 30 }, (_, i) => ({ id: `r${i}`, data: i }));
+    await engineFor(a, 'a').engine.sync(ca);
+
+    // B stops after one page, as if interrupted: its cursor is mid-collection.
+    const { calls, wrapped } = counting(b.client);
+    const cursors = memoryCursors();
+    const page = await b.client.getRecords('history', { since: 0, limit: 10 });
+    const last = page.records.at(-1)!;
+    await cursors.set('history', {
+      since: last.modified,
+      afterId: last.id,
+      lastModified: page.last_modified,
+      complete: false,
+    });
+    const cb = new MemoryCollection('history');
+    cb.pending = [{ id: 'from-b', data: 'b' }];
+    // An upload first would succeed (nothing changed) and skip the 20 unread records.
+    const result = await new SyncEngine(wrapped, b.key, cursors, { pageSize: 10 }, 'b').sync(cb, {
+      uploadFirst: true,
+    });
+    expect(result).toMatchObject({ downloaded: 20, uploaded: 1, conflicts: 0 });
+    expect(calls.pulls).toBeGreaterThan(0);
+  });
+});
+
 describe('SyncEngine against a misbehaving server', () => {
   const key = () => AccountKey.generate();
 

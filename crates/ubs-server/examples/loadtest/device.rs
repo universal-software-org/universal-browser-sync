@@ -1,7 +1,9 @@
 //! One simulated browser, behaving like the extension
-//! (`extension/src/background/sync.ts`, `extension/src/sync/engine.ts`):
-//! a push channel kept open, a full sync every five minutes, debounced uploads
-//! after local changes, and pulls when the push channel says something changed.
+//! (`extension/src/background/sync.ts`, `extension/src/background/controller.ts`,
+//! `extension/src/sync/engine.ts`): a push channel kept open, a full sync every
+//! five minutes, debounced syncs after local changes, and syncs when the push
+//! channel says something changed. [`ClientModel`] picks which version of the
+//! extension's request pattern to follow.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -29,10 +31,24 @@ const BOOKMARKS: usize = 1;
 const TABS: usize = 2;
 const WRITE_SHARDS: usize = 64;
 
+/// Which request pattern the simulated extension follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum ClientModel {
+    /// The extension before October 2026. Every trigger runs a full sync: each collection pulls before pushing,
+    /// then the account keys, device list and commands are fetched. Push
+    /// `Changed` syncs everything; a reconnect fetches commands twice.
+    Full,
+    /// The current extension. A local change syncs only its collection and uploads first, pulling
+    /// only on a 412; push `Changed` pulls only the named collections; the
+    /// account keys, device list and commands are fetched on full syncs only.
+    Targeted,
+}
+
 /// How often things happen to one device at `speed` 1, as means in seconds.
 /// An actively browsing user; idle browsers only do the periodic sync.
 #[derive(Clone)]
 pub struct Behaviour {
+    pub client: ClientModel,
     pub speed: f64,
     pub full_sync: f64,
     pub tab_change: f64,
@@ -155,6 +171,11 @@ pub struct Device {
     client: Client,
     shard: Arc<Shard>,
     cursors: [i64; 3],
+    /// Whether the last pull of each collection reached its end, so an upload
+    /// may go first: a conditional upload that succeeds proves nothing was missed.
+    complete: [bool; 3],
+    /// Local changes waiting to upload, per collection.
+    dirty: [usize; 3],
     rng: Rng,
     history_counter: u64,
     shared: Arc<Shared>,
@@ -164,6 +185,14 @@ fn outcome(e: &ClientError) -> String {
     e.status()
         .map_or_else(|| "transport".to_owned(), |s| s.as_u16().to_string())
 }
+
+fn is_conflict(e: &ClientError) -> bool {
+    e.status().is_some_and(|s| s.as_u16() == 412)
+}
+
+/// The extension's limit on retries after conflicts (`maxConflictRetries`).
+const MAX_CONFLICTS: usize = 5;
+const FAR: Duration = Duration::from_secs(1_000_000);
 
 impl Device {
     pub fn new(user: &SeededUser, device: usize, shard: &Arc<Shard>, shared: Arc<Shared>) -> Self {
@@ -177,6 +206,8 @@ impl Device {
             client: Client::with_http(&shard.base_url, shard.http.clone()).with_token(&me.token),
             shard: shard.clone(),
             cursors: [user.history, user.bookmarks, user.tabs],
+            complete: [true; 3],
+            dirty: [0; 3],
             rng: Rng::new(),
             history_counter: 0,
             shared,
@@ -287,6 +318,7 @@ impl Device {
                 )
                 .await
             else {
+                self.complete[collection] = false;
                 return;
             };
             match page.next {
@@ -296,24 +328,46 @@ impl Device {
                 }
                 None => {
                     self.cursors[collection] = self.cursors[collection].max(page.last_modified);
+                    self.complete[collection] = true;
                     return;
                 }
             }
         }
     }
 
-    async fn full_sync(&mut self) {
-        let start = Instant::now();
-        for c in 0..COLLECTIONS.len() {
-            self.pull(c).await;
+    /// The records a collection's pending local changes upload.
+    fn outgoing(&mut self, collection: usize) -> Vec<RecordUpload> {
+        match collection {
+            TABS => vec![self.record(self.id.to_string(), 1024)],
+            HISTORY => (0..self.dirty[HISTORY].clamp(1, 500))
+                .map(|_| {
+                    self.history_counter += 1;
+                    let id = format!("v{}-{}", self.id.simple(), self.history_counter);
+                    self.record(id, 256)
+                })
+                .collect(),
+            _ => (0..self.dirty[BOOKMARKS].clamp(1, 50))
+                .map(|_| {
+                    let id = format!("b{}", (self.rng.next_f64() * 50.0) as u32);
+                    self.record(id, 256)
+                })
+                .collect(),
         }
-        self.receive_commands().await;
-        self.shared.stats.latency("sync", start.elapsed());
     }
 
-    /// Uploads with `If-Unmodified-Since`; on a conflict, pulls and retries once.
-    async fn upload(&mut self, collection: usize, records: Vec<RecordUpload>) {
-        for _ in 0..2 {
+    /// Syncs one collection the way the extension's engine does: pull (unless
+    /// an upload may go first), then upload local changes with
+    /// `If-Unmodified-Since`, pulling and retrying on each 412.
+    async fn sync_collection(&mut self, collection: usize, pull_first: bool) {
+        let dirty = self.dirty[collection] > 0;
+        if pull_first || !dirty || !self.complete[collection] {
+            self.pull(collection).await;
+        }
+        if !dirty {
+            return;
+        }
+        let records = self.outgoing(collection);
+        for _ in 0..=MAX_CONFLICTS {
             let start = Instant::now();
             self.shared.wrote(self.user, collection, start);
             let result = self
@@ -329,14 +383,27 @@ impl Device {
             match result {
                 Ok(r) => {
                     self.cursors[collection] = r.modified;
+                    self.complete[collection] = true;
+                    self.dirty[collection] = 0;
                     return;
                 }
-                Err(e) if e.status().is_some_and(|s| s.as_u16() == 412) => {
-                    self.pull(collection).await
-                }
+                Err(e) if is_conflict(&e) => self.pull(collection).await,
                 Err(_) => return,
             }
         }
+    }
+
+    /// The extension's `syncAll`: every collection, then its after-sync work
+    /// (account keys, device list, commands).
+    async fn full_sync(&mut self) {
+        let start = Instant::now();
+        for c in 0..COLLECTIONS.len() {
+            self.sync_collection(c, true).await;
+        }
+        let _ = self.timed("account-keys", self.client.me()).await;
+        let _ = self.timed("devices", self.client.devices()).await;
+        self.receive_commands().await;
+        self.shared.stats.latency("sync", start.elapsed());
     }
 
     fn record(&mut self, id: String, len: usize) -> RecordUpload {
@@ -365,6 +432,15 @@ impl Device {
         }
     }
 
+    /// What the extension does once its push channel is (re)connected.
+    async fn on_ready(&mut self) {
+        self.full_sync().await;
+        if self.shared.behaviour.client == ClientModel::Full {
+            // `onReady` also processes commands itself, on top of the sync's.
+            self.receive_commands().await;
+        }
+    }
+
     pub async fn run(mut self) {
         let mut stop = self.shared.stop.clone();
         let mut storm = self.shared.storm.clone();
@@ -373,6 +449,7 @@ impl Device {
             return;
         };
         let b = self.shared.behaviour.clone();
+        let targeted = b.client == ClientModel::Targeted;
         let now = Instant::now();
         // Spread the periodic syncs over the interval, as real browsers start at random times.
         let mut next_sync = now + b.scaled(b.full_sync).mul_f64(self.rng.next_f64());
@@ -380,13 +457,15 @@ impl Device {
         let mut next_visit = now + self.rng.exp(b.scaled(b.history_visit));
         let mut next_bookmark = now + self.rng.exp(b.scaled(b.bookmark_change));
         let mut next_send = now + self.rng.exp(b.scaled(b.send_tab));
-        let far = || Instant::now() + Duration::from_secs(1_000_000);
-        let mut tabs_due = far();
-        let mut history_due = far();
-        let mut bookmarks_due = far();
-        let mut pending_visits = 0usize;
+        // Debounced syncs. The full model has one timer (`Syncer.schedule`) that
+        // runs `syncAll`; the targeted one has a timer per collection. A push
+        // `Changed` restarts its own one-second timer (`CHANGE_DEBOUNCE_MS`).
+        let mut local_due = [now + FAR; 3];
+        let mut changed_due = now + FAR;
+        let mut changed = [false; 3];
 
         loop {
+            let next_local = *local_due.iter().min().expect("three collections");
             tokio::select! {
                 _ = stop.changed() => break,
                 _ = storm.changed() => {
@@ -395,24 +474,22 @@ impl Device {
                     self.shared.connected.fetch_sub(1, Ordering::Relaxed);
                     let Some(again) = self.connect_until_up(&mut stop).await else { return };
                     ws = again;
-                    self.full_sync().await;
+                    self.on_ready().await;
                     self.shared.stats.latency("storm-recovery", start.elapsed());
                     self.shared.storm_recovered.fetch_add(1, Ordering::Relaxed);
                 }
                 msg = ws.next() => match msg {
                     Some(Ok(Message::Text(t))) => match serde_json::from_str::<PushMessage>(&t) {
                         Ok(PushMessage::Changed { collections }) => {
-                            let wanted: Vec<usize> = if collections.is_empty() {
-                                (0..COLLECTIONS.len()).collect()
-                            } else {
-                                collections.iter().filter_map(|c| COLLECTIONS.iter().position(|k| k == c)).collect()
-                            };
-                            for c in wanted {
-                                if let Some(at) = self.shared.take_write(self.user, c) {
-                                    self.shared.stats.latency("push-delivery", at.elapsed());
+                            for (c, name) in COLLECTIONS.iter().enumerate() {
+                                if collections.is_empty() || collections.iter().any(|n| n == name) {
+                                    if let Some(at) = self.shared.take_write(self.user, c) {
+                                        self.shared.stats.latency("push-delivery", at.elapsed());
+                                    }
+                                    changed[c] = true;
                                 }
-                                self.pull(c).await;
                             }
+                            changed_due = Instant::now() + b.scaled(1.0);
                         }
                         Ok(PushMessage::Command) => self.receive_commands().await,
                         Ok(PushMessage::DeviceRevoked) => break,
@@ -425,24 +502,54 @@ impl Device {
                         let Some(again) = self.connect_until_up(&mut stop).await else { return };
                         ws = again;
                         // Whatever was pushed while disconnected is gone.
-                        self.full_sync().await;
+                        self.on_ready().await;
                     }
                 },
                 _ = sleep_until(next_sync) => {
                     self.full_sync().await;
                     next_sync = Instant::now() + b.scaled(b.full_sync);
                 }
+                _ = sleep_until(changed_due) => {
+                    changed_due = Instant::now() + FAR;
+                    let names = std::mem::take(&mut changed);
+                    if targeted {
+                        for (c, name_changed) in names.into_iter().enumerate() {
+                            if name_changed {
+                                self.sync_collection(c, true).await;
+                            }
+                        }
+                    } else {
+                        self.full_sync().await;
+                        local_due = [Instant::now() + FAR; 3];
+                    }
+                }
+                _ = sleep_until(next_local) => {
+                    let now = Instant::now();
+                    if targeted {
+                        for (c, due) in local_due.iter_mut().enumerate() {
+                            if *due <= now {
+                                *due = now + FAR;
+                                self.sync_collection(c, false).await;
+                            }
+                        }
+                    } else {
+                        local_due = [now + FAR; 3];
+                        self.full_sync().await;
+                    }
+                }
                 _ = sleep_until(next_tab) => {
-                    tabs_due = tabs_due.min(Instant::now() + b.scaled(5.0));
+                    self.dirty[TABS] = 1;
+                    self.debounce(&mut local_due, TABS, b.scaled(5.0));
                     next_tab = Instant::now() + self.rng.exp(b.scaled(b.tab_change));
                 }
                 _ = sleep_until(next_visit) => {
-                    pending_visits += 1;
-                    history_due = history_due.min(Instant::now() + b.scaled(15.0));
+                    self.dirty[HISTORY] += 1;
+                    self.debounce(&mut local_due, HISTORY, b.scaled(15.0));
                     next_visit = Instant::now() + self.rng.exp(b.scaled(b.history_visit));
                 }
                 _ = sleep_until(next_bookmark) => {
-                    bookmarks_due = bookmarks_due.min(Instant::now() + b.scaled(5.0));
+                    self.dirty[BOOKMARKS] += 1;
+                    self.debounce(&mut local_due, BOOKMARKS, b.scaled(5.0));
                     next_bookmark = Instant::now() + self.rng.exp(b.scaled(b.bookmark_change));
                 }
                 _ = sleep_until(next_send) => {
@@ -452,32 +559,21 @@ impl Device {
                     }
                     next_send = Instant::now() + self.rng.exp(b.scaled(b.send_tab));
                 }
-                _ = sleep_until(tabs_due) => {
-                    tabs_due = far();
-                    let record = self.record(self.id.to_string(), 1024);
-                    self.upload(TABS, vec![record]).await;
-                }
-                _ = sleep_until(history_due) => {
-                    history_due = far();
-                    let visits = std::mem::take(&mut pending_visits).clamp(1, 50);
-                    let records = (0..visits)
-                        .map(|_| {
-                            self.history_counter += 1;
-                            let id = format!("v{}-{}", self.id.simple(), self.history_counter);
-                            self.record(id, 256)
-                        })
-                        .collect();
-                    self.upload(HISTORY, records).await;
-                }
-                _ = sleep_until(bookmarks_due) => {
-                    bookmarks_due = far();
-                    let id = format!("b{}", (self.rng.next_f64() * 50.0) as u32);
-                    let record = self.record(id, 256);
-                    self.upload(BOOKMARKS, vec![record]).await;
-                }
             }
         }
         let _ = ws.close(None).await;
         self.shared.connected.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// Schedules a sync `after` from now unless one is due sooner. The full
+    /// model keeps one timer for every collection, like `Syncer.schedule`.
+    fn debounce(&self, due: &mut [Instant; 3], collection: usize, after: Duration) {
+        let at = Instant::now() + after;
+        if self.shared.behaviour.client == ClientModel::Targeted {
+            due[collection] = due[collection].min(at);
+        } else {
+            let earliest = due.iter().min().copied().unwrap_or(at).min(at);
+            *due = [earliest; 3];
+        }
     }
 }

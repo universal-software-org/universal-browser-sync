@@ -9,16 +9,25 @@ Every simulated user has two browsers. Each browser does what the extension
 does:
 
 - keeps a push WebSocket open;
-- runs a full sync (three collections plus pending commands) every 5 minutes;
-- uploads its open tabs 5 s after a tab change (about every 2 minutes);
-- uploads history 15 s after visits (about one a minute);
+- runs a full sync every 5 minutes: three collections, then the account keys,
+  the device list and pending commands;
+- syncs its open tabs 5 s after a tab change (about every 2 minutes);
+- syncs history 15 s after visits (about one a minute);
 - changes a bookmark about once an hour, and sends a tab to its other
-  browser about every 2 hours.
+  browser about every 2 hours;
+- syncs 1 s after the push channel says something changed.
 
-Every upload carries `If-Unmodified-Since`; a `412` leads to a pull and one
-retry. A push `Changed` makes the other browser pull that collection. Users
-start with 100 history records and 50 bookmarks, written straight into the
-database.
+Every upload carries `If-Unmodified-Since`; a `412` leads to a pull and a
+retry. Users start with 100 history records and 50 bookmarks, written
+straight into the database.
+
+`--client` picks which version of the extension's request pattern to follow
+(see [Client request pattern](#client-request-pattern)): `targeted`, the
+current one and the default, or `full`, the one before it. The ramp, speed,
+storm and login results below came from an earlier, simpler model, about
+0.12 requests per second per user, which matched neither version. They still
+show what the server can do, but use the client section for how many users
+that means.
 
 A stage passes if API p99 latency stays under 500 ms, fewer than 0.5% of
 requests fail (`412` conflicts excepted), push delivery p99 stays under 2 s
@@ -92,6 +101,38 @@ Beyond 32 at once (2 per CPU), the server refuses with `503` and
 about 300 ms. Normal syncing never hashes, so only sign-in storms are
 affected.
 
+### Client request pattern
+
+The extension used to run a full sync on every trigger. A tab change, a
+history visit or a push `Changed` meant pulling all three collections, then
+fetching the account keys, the device list and commands: 13 requests for one
+tab change across two browsers, even when there was nothing new. Now:
+
+- a local change syncs only its own collection and uploads first, pulling
+  only if the upload gets a `412`; with nothing to upload, it makes no
+  request at all;
+- a push `Changed` pulls only the collections it names;
+- the account keys, device list and commands are fetched on full syncs
+  (periodic, reconnect, on request) and when the push channel says a command
+  arrived, not after every change.
+
+Same users, same activity, normal speed:
+
+| users | before (`--client full`) | after (`--client targeted`) |
+|---|---|---|
+| 5,000 | 2,955 req/s | 710 req/s |
+| 10,000 | 5,991 req/s, p99 16 ms | 1,414 req/s, p99 3 ms |
+| 15,000 | queueing, p99 2.9 s | 2,149 req/s, p99 3 ms |
+| 20,000 | – | 2,835 req/s, p99 11 ms |
+| 30,000 | – | 4,244 req/s, p99 63 ms |
+| 40,000 | – | queueing, p99 2.2 s |
+
+That is 0.59 requests per second per user before and 0.14 after, about 4×
+less, and one server's ceiling moved from 10,000–15,000 active users to
+30,000–40,000. Uploading first causes `412`s on about 1% of uploads (each
+costs one extra request), with no other change to what syncs. Most of what is
+left is the periodic full sync, which idle browsers also run.
+
 ## What limits one server
 
 1. **Memory per push channel: was about 130 KiB, now about 8.6 KiB.** The
@@ -127,9 +168,9 @@ affected.
 3. **Logins, at about 415/s.** This is Argon2 by design, and the server sheds
    the excess cleanly.
 
-At the modelled activity, a user makes about 0.12 requests per second, so
-5,000 req/s corresponds to roughly 40,000 active users per server with the
-default pool, and 6,600 to about 55,000 with a pool of 60. Idle
+An active user of the current extension makes about 0.14 requests per
+second, so 5,000 req/s corresponds to roughly 35,000 active users per server
+with the default pool, and 6,600 to about 47,000 with a pool of 60. Idle
 browsers sync every 5 minutes, about a tenth of that load. Since the buffer
 fix, database throughput, not memory, is the binding limit.
 

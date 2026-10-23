@@ -66,7 +66,7 @@ async function signUpInBrowser(server: string, login: string): Promise<string> {
   const extensionUrl = `chrome-extension://${new URL(worker.url()).host}`;
   const options = await context.newPage();
   await options.goto(`${extensionUrl}/options.html`);
-  await options.getByRole('button', { name: 'Create a new account' }).click();
+  await options.getByRole('tab', { name: 'Create account' }).click();
   await options.getByLabel('Server').fill(server);
   await options.getByLabel('Login (email or username)').fill(login);
   await options.getByLabel('Passphrase', { exact: true }).fill(PASSPHRASE);

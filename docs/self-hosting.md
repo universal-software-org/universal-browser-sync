@@ -78,7 +78,7 @@ Users can also delete their own account from the extension's settings.
 ## Running a hosted service
 
 How many users one server holds, what runs out first and what to tune is in
-[performance.md](performance.md); in short, 20,000 active two-browser users
+[performance.md](performance.md); in short, 30,000 active two-browser users
 fit comfortably, and database throughput (about 5,000 requests per second
 with the default pool) is the first limit.
 

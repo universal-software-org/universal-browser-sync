@@ -31,7 +31,7 @@ use tokio::sync::watch;
 use ubs_client::Client;
 use ubs_proto::LoginRequest;
 
-use device::{Behaviour, Device, Shard, Shared};
+use device::{Behaviour, ClientModel, Device, Shard, Shared};
 use report::{ProcSample, StageResult, sample_process};
 use seed::{AUTH_KEY, SeedConfig, SeededUser};
 
@@ -65,6 +65,10 @@ struct Cli {
     /// device sends the requests of this many real ones.
     #[arg(long, global = true, default_value_t = 1.0)]
     speed: f64,
+    /// Which version of the extension's request pattern to simulate: the
+    /// current one (`targeted`), or the one before it (`full`).
+    #[arg(long, global = true, value_enum, default_value_t = ClientModel::Targeted)]
+    client: ClientModel,
     /// Also spreads connections over this many loopback source addresses.
     /// Avoid inside sandboxes that mediate `bind()`; use more server ports instead.
     #[arg(long, global = true, default_value_t = 0)]
@@ -338,6 +342,7 @@ impl Run {
                 ),
             ),
             ("speed".into(), format!("{}x", b.speed)),
+            ("client model".into(), format!("{:?}", b.client)),
             (
                 "device behaviour (mean seconds at 1x)".into(),
                 format!(
@@ -592,6 +597,7 @@ async fn main() -> anyhow::Result<()> {
     let (stop, stop_rx) = watch::channel(false);
     let (storm, storm_rx) = watch::channel(0u64);
     let behaviour = Behaviour {
+        client: cli.client,
         speed: cli.speed,
         full_sync: 300.0,
         tab_change: 120.0,

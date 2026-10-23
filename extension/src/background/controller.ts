@@ -38,6 +38,8 @@ export class Controller {
   private readonly sendQueue = new SendQueue(sendQueueItem);
   private push: PushChannel | undefined;
   private changeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Collections the push channel said changed, waiting for the debounce; empty means all. */
+  private changed: Set<string> | undefined;
   private newDevice: { flow: NewDeviceFlow; serverUrl: string; deviceName: string; replaceLocal: boolean } | undefined;
   private approval: ApprovalFlow | undefined;
 
@@ -47,7 +49,10 @@ export class Controller {
   }
 
   start(): void {
-    this.syncer.start(() => this.afterSync());
+    this.syncer.start({
+      afterSync: () => this.afterSync(),
+      afterPartialSync: () => this.afterPartialSync(),
+    });
     browser.contextMenus.onClicked.addListener((info, tab) => void this.onMenuClick(info, tab));
     browser.notifications.onClicked.addListener((id) => void this.onNotificationClick(id));
     this.watchPowerAndWindows();
@@ -148,11 +153,8 @@ export class Controller {
         await this.afterSignOut();
         return {};
       },
-      syncNow: async () => {
-        const outcome = await this.syncer.syncAll();
-        await this.processCommands();
-        return outcome;
-      },
+      // A full sync also processes commands (see afterSync).
+      syncNow: () => this.syncer.syncAll(),
       getRemoteTabs: async () => Object.values(await remoteTabsItem.getValue()).sort((a, b) => b.updated - a.updated),
       getDevices: async () => (await devicesItem.getValue()).filter((d) => !d.current),
       checkServer: ({ serverUrl }) => checkServer(serverUrl),
@@ -266,7 +268,11 @@ export class Controller {
     void this.syncer.syncAll();
   }
 
-  /** Runs after every sync: picks up device-list changes and sign-outs. */
+  /**
+   * Runs after every full sync: picks up device-list and key changes, and
+   * commands. Revocation needs neither: the push channel says so at once, and
+   * any request then fails with 401.
+   */
   private async afterSync(): Promise<void> {
     await this.updateBadge();
     if (!(await accountItem.getValue())) return this.afterSignOut();
@@ -274,6 +280,13 @@ export class Controller {
     await this.flushSendQueue();
     // Without a working push channel, the periodic sync is also how send-tab commands arrive.
     await this.processCommands();
+  }
+
+  /** Runs after a sync of only some collections: just what costs no request. */
+  private async afterPartialSync(): Promise<void> {
+    await this.updateBadge();
+    if (!(await accountItem.getValue())) return this.afterSignOut();
+    await this.flushSendQueue();
   }
 
   /** Delivers tabs that were sent while offline. */
@@ -306,13 +319,21 @@ export class Controller {
     if (this.push?.url === url && this.push.token === account.deviceToken) return;
     this.push?.stop();
     this.push = new PushChannel(url, account.deviceToken, {
-      onReady: () => {
-        void this.syncer.syncAll();
-        void this.processCommands();
-      },
-      onChanged: () => {
+      // The full sync also processes commands.
+      onReady: () => void this.syncer.syncAll(),
+      onChanged: (collections) => {
+        // Pull what the server said changed; an empty list means everything.
+        if (collections.length === 0) this.changed = new Set();
+        else if (this.changed === undefined || this.changed.size > 0) {
+          this.changed = new Set([...(this.changed ?? []), ...collections]);
+        }
         clearTimeout(this.changeTimer);
-        this.changeTimer = setTimeout(() => void this.syncer.syncAll(), CHANGE_DEBOUNCE_MS);
+        this.changeTimer = setTimeout(() => {
+          const names = this.changed;
+          this.changed = undefined;
+          if (!names || names.size === 0) void this.syncer.syncAll();
+          else void this.syncer.syncSome([...names]);
+        }, CHANGE_DEBOUNCE_MS);
       },
       onCommand: () => void this.processCommands(),
       onRevoked: () => void this.account.forget().then(() => this.afterSignOut()),

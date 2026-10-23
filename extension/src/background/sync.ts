@@ -1,4 +1,9 @@
-// Decides when to sync and runs the engine over every enabled collection.
+// Decides when to sync and runs the engine over the enabled collections.
+//
+// A local change syncs only its own collection, uploading first; a full sync
+// (periodic, on reconnect, on request) syncs everything and then runs the
+// after-sync work (device list, commands). Server load scales with these
+// requests, so a sync does only what its trigger needs.
 import { hasPermission } from '@/lib/optional-permissions';
 import { browser } from 'wxt/browser';
 
@@ -17,7 +22,7 @@ import {
   lastTabsUploadItem,
   remoteTabsItem,
 } from '@/lib/storage';
-import { type Collection, SyncEngine, storageCursorStore } from '@/sync/engine';
+import { type Collection, SyncEngine, type SyncOptions, storageCursorStore } from '@/sync/engine';
 
 import { type AccountManager, type BrowserName, NotUnlockedError } from './account';
 
@@ -28,10 +33,20 @@ const TAB_CHANGE_DEBOUNCE_MS = 5_000;
 const HISTORY_CHANGE_DEBOUNCE_MS = 15_000;
 const BOOKMARK_CHANGE_DEBOUNCE_MS = 5_000;
 
+export interface SyncHooks {
+  /** Runs after every full sync, successful or not. */
+  afterSync?: () => Promise<void>;
+  /** Runs after every sync of only some collections, successful or not. */
+  afterPartialSync?: () => Promise<void>;
+}
+
 export class Syncer {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private timerDue = Infinity;
+  /** The collections the pending timer will sync. */
+  private pending = new Set<string>();
   private afterSync: () => Promise<void> = async () => undefined;
+  private afterPartialSync: () => Promise<void> = async () => undefined;
   readonly historyGuard = new EchoGuard();
   private readonly historyTracker: HistoryTracker;
 
@@ -44,16 +59,16 @@ export class Syncer {
     this.historyTracker = new HistoryTracker(historyStore, this.historyGuard);
   }
 
-  /** Registers alarms and browser event listeners. Call once at background startup.
-   *  `afterSync` runs after every sync attempt, successful or not. */
-  start(afterSync?: () => Promise<void>): void {
-    if (afterSync) this.afterSync = afterSync;
+  /** Registers alarms and browser event listeners. Call once at background startup. */
+  start(hooks: SyncHooks = {}): void {
+    if (hooks.afterSync) this.afterSync = hooks.afterSync;
+    if (hooks.afterPartialSync) this.afterPartialSync = hooks.afterPartialSync;
     void browser.alarms.create(PERIODIC_ALARM, { periodInMinutes: 5 });
     browser.alarms.onAlarm.addListener((alarm) => {
       if (alarm.name === PERIODIC_ALARM) void this.syncAll();
     });
 
-    const tabsChanged = () => this.schedule(TAB_CHANGE_DEBOUNCE_MS);
+    const tabsChanged = () => this.schedule(TAB_CHANGE_DEBOUNCE_MS, 'tabs');
     browser.tabs.onCreated.addListener(tabsChanged);
     browser.tabs.onRemoved.addListener(tabsChanged);
     browser.tabs.onMoved.addListener(tabsChanged);
@@ -79,7 +94,7 @@ export class Syncer {
   private watchBookmarks(): void {
     if (this.watching.bookmarks || !browser.bookmarks) return;
     this.watching.bookmarks = true;
-    const changed = () => this.schedule(BOOKMARK_CHANGE_DEBOUNCE_MS);
+    const changed = () => this.schedule(BOOKMARK_CHANGE_DEBOUNCE_MS, 'bookmarks');
     browser.bookmarks.onCreated.addListener(changed);
     browser.bookmarks.onRemoved.addListener(changed);
     browser.bookmarks.onChanged.addListener(changed);
@@ -98,29 +113,33 @@ export class Syncer {
 
   private async onHistoryChange(record: () => Promise<boolean>): Promise<void> {
     if (!(await accountItem.getValue()) || !(await collectionSettingsItem.getValue()).history) return;
-    if (await record()) this.schedule(HISTORY_CHANGE_DEBOUNCE_MS);
+    if (await record()) this.schedule(HISTORY_CHANGE_DEBOUNCE_MS, 'history');
   }
 
   /** Runs a debounced sync now, if one is waiting. For moments the browser may be about to stop. */
   flush(): void {
     if (this.timer === undefined) return;
     clearTimeout(this.timer);
-    this.timer = undefined;
-    this.timerDue = Infinity;
-    void this.syncAll();
+    this.runPending();
   }
 
-  /** Runs a sync after `ms`, unless one is already due sooner. */
-  private schedule(ms: number): void {
+  /** Syncs `collection` after `ms`, together with whatever else is pending, unless due sooner. */
+  private schedule(ms: number, collection: string): void {
+    this.pending.add(collection);
     const due = Date.now() + ms;
     if (this.timer !== undefined && this.timerDue <= due) return;
     clearTimeout(this.timer);
     this.timerDue = due;
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      this.timerDue = Infinity;
-      void this.syncAll();
-    }, ms);
+    this.timer = setTimeout(() => this.runPending(), ms);
+  }
+
+  private runPending(): void {
+    this.timer = undefined;
+    this.timerDue = Infinity;
+    const names = [...this.pending];
+    this.pending.clear();
+    // These changes are local, so an upload can go first.
+    if (names.length > 0) void this.syncSome(names, { uploadFirst: true });
   }
 
   /** Offline is expected now and then, so it is shown quietly until it has lasted a while. */
@@ -136,6 +155,17 @@ export class Syncer {
   async syncAll(): Promise<LastSync> {
     const outcome = await this.syncCollections();
     await this.afterSync().catch((err: unknown) => console.warn('[ubs] after-sync hook failed', err));
+    return outcome;
+  }
+
+  /**
+   * Syncs only the named collections (those enabled), without the after-sync
+   * work. With `uploadFirst`, for local changes: a collection with nothing to
+   * upload makes no request. Never throws; the outcome is recorded as LastSync.
+   */
+  async syncSome(names: string[], options: SyncOptions = {}): Promise<LastSync> {
+    const outcome = await this.syncCollections(new Set(names), options);
+    await this.afterPartialSync().catch((err: unknown) => console.warn('[ubs] after-sync hook failed', err));
     return outcome;
   }
 
@@ -167,7 +197,7 @@ export class Syncer {
     };
   }
 
-  private async syncCollections(): Promise<LastSync> {
+  private async syncCollections(only?: Set<string>, options: SyncOptions = {}): Promise<LastSync> {
     let outcome: LastSync;
     const freeLater: Array<{ free(): void }> = [];
     try {
@@ -175,7 +205,8 @@ export class Syncer {
       const settings = await collectionSettingsItem.getValue();
       const engine = new SyncEngine(client, key, storageCursorStore(cursorsItem));
       const collections: Collection[] = [];
-      if (settings.tabs) {
+      const wanted = (name: string) => !only || only.has(name);
+      if (settings.tabs && wanted('tabs')) {
         collections.push(
           new TabsCollection({
             deviceId: account.deviceId,
@@ -187,7 +218,7 @@ export class Syncer {
           }),
         );
       }
-      if (settings.history && (await hasPermission('history'))) {
+      if (settings.history && wanted('history') && (await hasPermission('history'))) {
         if (!(await historyImportedItem.getValue())) {
           await this.historyTracker.importExisting((q) => browser.history.search(q));
           await historyImportedItem.setValue(true);
@@ -204,7 +235,7 @@ export class Syncer {
           }),
         );
       }
-      if (settings.bookmarks && (await hasPermission('bookmarks'))) {
+      if (settings.bookmarks && wanted('bookmarks') && (await hasPermission('bookmarks'))) {
         collections.push(
           new BookmarksCollection({
             api: this.bookmarksApi(),
@@ -217,7 +248,7 @@ export class Syncer {
       let failure: unknown;
       for (const c of collections) {
         try {
-          await engine.sync(c);
+          await engine.sync(c, options);
         } catch (err) {
           if (err instanceof ApiError && err.status === 401) throw err;
           if (err instanceof Error && !(err instanceof ApiError)) err.message = `${c.name}: ${err.message}`;
@@ -228,7 +259,9 @@ export class Syncer {
       if (failure) throw failure;
       outcome = { at: Date.now() };
       // Large first uploads are split across syncs.
-      if (settings.history && (await this.historyStore.countDirty()) > 0) this.schedule(2_000);
+      if (settings.history && wanted('history') && (await this.historyStore.countDirty()) > 0) {
+        this.schedule(2_000, 'history');
+      }
     } catch (err) {
       if (err instanceof NotUnlockedError) return (await lastSyncItem.getValue()) ?? { at: 0 };
       if (err instanceof ApiError && err.status === 401) {

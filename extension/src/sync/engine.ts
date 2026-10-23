@@ -8,6 +8,8 @@
 //
 // A successful conditional upload proves nothing else was written since our
 // pull, so the cursor can jump past our own upload instead of downloading it.
+// For the same reason a sync after a local change can upload first and pull
+// only on a 412, as long as the last pull reached the end of the collection.
 import { ApiError, type RecordPage, type RecordQuery, type RecordUpload, type UploadResult } from '@/api/client';
 import type { AccountKey, CollectionKeys } from '@/crypto';
 import { decodeJson, encodeJson } from '@/lib/bytes';
@@ -18,6 +20,20 @@ export interface Cursor {
   afterId?: string;
   /** Collection last-modified time at the last pull or push; the upload precondition. */
   lastModified: number;
+  /**
+   * The last pull reached the end of the collection (or we uploaded since), so
+   * nothing up to `lastModified` is unread. Absent in cursors from older versions.
+   */
+  complete?: boolean;
+}
+
+export interface SyncOptions {
+  /**
+   * Upload local changes before pulling, and pull only if another device wrote
+   * since our cursor (412). With nothing to upload, makes no request at all.
+   * For syncs after a local change; remote changes need a pull anyway.
+   */
+  uploadFirst?: boolean;
 }
 
 export interface Incoming {
@@ -108,14 +124,24 @@ export class SyncEngine {
     this.maxConflictRetries = options.maxConflictRetries ?? 5;
   }
 
-  sync(collection: Collection): Promise<SyncResult> {
-    return withLock(`${this.lockScope}/${collection.name}`, () => this.syncLocked(collection));
+  sync(collection: Collection, options: SyncOptions = {}): Promise<SyncResult> {
+    return withLock(`${this.lockScope}/${collection.name}`, () => this.syncLocked(collection, options));
   }
 
-  private async syncLocked(collection: Collection): Promise<SyncResult> {
+  private async syncLocked(collection: Collection, options: SyncOptions): Promise<SyncResult> {
     const keys = this.accountKey.collection(collection.name);
     const result: SyncResult = { downloaded: 0, uploaded: 0, undecryptable: 0, conflicts: 0 };
     try {
+      const cursor = options.uploadFirst ? await this.cursors.get(collection.name) : undefined;
+      if (cursor?.complete) {
+        try {
+          await this.push(collection, keys, cursor, result);
+          return result;
+        } catch (err) {
+          if (!(err instanceof ApiError && err.status === 412)) throw err;
+          result.conflicts += 1;
+        }
+      }
       for (;;) {
         const cursor = await this.pull(collection, keys, result);
         try {
@@ -157,10 +183,10 @@ export class SyncEngine {
 
       const last = page.records.at(-1);
       const next: Cursor = page.next
-        ? { since: page.next.since, afterId: page.next.after_id, lastModified: page.last_modified }
+        ? { since: page.next.since, afterId: page.next.after_id, lastModified: page.last_modified, complete: false }
         : last
-          ? { since: last.modified, afterId: last.id, lastModified: page.last_modified }
-          : { ...cursor, lastModified: page.last_modified };
+          ? { since: last.modified, afterId: last.id, lastModified: page.last_modified, complete: true }
+          : { ...cursor, lastModified: page.last_modified, complete: true };
       if (page.next && !cursorAdvanced(cursor, next)) {
         throw new Error(`${collection.name}: server page cursor did not advance`);
       }
@@ -183,7 +209,7 @@ export class SyncEngine {
         ttl_secs: r.ttlSecs ?? null,
       }));
       const { modified } = await this.api.uploadRecords(collection.name, uploads, cursor.lastModified);
-      cursor = { since: modified, lastModified: modified };
+      cursor = { since: modified, lastModified: modified, complete: true };
       await this.cursors.set(collection.name, cursor);
       await collection.onUploaded(batch, modified);
       result.uploaded += batch.length;
