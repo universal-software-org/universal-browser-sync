@@ -383,12 +383,13 @@ impl Session {
         device: DeviceMeta,
     ) -> Result<Session> {
         let pre = client.prelogin(login).await?;
-        // derive_login_keys rejects KDF parameters a malicious server weakened.
         let kdf = CryptoKdf {
             m_cost: pre.kdf.m_cost,
             t_cost: pre.kdf.t_cost,
             p_cost: pre.kdf.p_cost,
         };
+        // Refuse parameters a malicious server weakened to make the auth key cheaper to crack.
+        kdf.validate_for_login()?;
         let keys = derive_login_keys(passphrase.as_bytes(), &pre.salt, &kdf)?;
         let resp = client
             .login(&LoginRequest {

@@ -5,7 +5,15 @@
 // - unlock: re-derive the KEK locally and unwrap; works offline.
 // - lock: forget the account key. logout: also revoke this device.
 import { type AccountKeys, ApiError, type NewPassphrase, type SessionResponse, SyncClient } from '@/api/client';
-import { AccountKey, LoginKeys, RecoveryKey, defaultKdfParams, generateSalt, initCrypto } from '@/crypto';
+import {
+  AccountKey,
+  LoginKeys,
+  RecoveryKey,
+  defaultKdfParams,
+  generateSalt,
+  initCrypto,
+  validateLoginKdfParams,
+} from '@/crypto';
 import { fromBase64, toBase64 } from '@/lib/bytes';
 import { MAX_DEVICE_NAME, sealDeviceMeta } from '@/lib/device-meta';
 import { clearPersistedKey, loadPersistedKey, persistKey, staySignedInItem } from '@/lib/keystore';
@@ -128,6 +136,8 @@ export class AccountManager {
     const client = new SyncClient(serverUrl);
     const pre = await client.prelogin(c.login);
     const salt = fromBase64(pre.salt);
+    // A server could serve weak parameters to make the auth key it receives cheaper to crack.
+    validateLoginKdfParams(pre.kdf.m_cost, pre.kdf.t_cost, pre.kdf.p_cost);
     const keys = deriveKeys(c.passphrase, salt, pre.kdf);
     try {
       const session = await client.login({

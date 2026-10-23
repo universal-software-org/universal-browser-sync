@@ -48,6 +48,20 @@ impl KdfParams {
     }
 }
 
+impl KdfParams {
+    /// For parameters a server hands back at login. Every client creates accounts
+    /// with [`KdfParams::default`], so anything weaker was not set by a client: a
+    /// server serving the floor to an account made at the default would get an
+    /// `auth_key` that is cheaper to crack than it should be.
+    pub fn validate_for_login(&self) -> Result<()> {
+        let d = KdfParams::default();
+        if self.m_cost < d.m_cost || self.t_cost < d.t_cost || self.p_cost < d.p_cost {
+            return Err(Error::WeakKdfParams);
+        }
+        self.validate()
+    }
+}
+
 impl Default for KdfParams {
     fn default() -> Self {
         KdfParams {

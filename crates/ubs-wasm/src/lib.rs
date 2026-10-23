@@ -29,6 +29,19 @@ pub fn validate_kdf_params(m_cost: u32, t_cost: u32, p_cost: u32) -> Result<(), 
     .map_err(js_err)
 }
 
+/// Like `validateKdfParams`, for parameters a server returned at login: also
+/// rejects anything weaker than the defaults clients create accounts with.
+#[wasm_bindgen(js_name = validateLoginKdfParams)]
+pub fn validate_login_kdf_params(m_cost: u32, t_cost: u32, p_cost: u32) -> Result<(), JsError> {
+    c::KdfParams {
+        m_cost,
+        t_cost,
+        p_cost,
+    }
+    .validate_for_login()
+    .map_err(js_err)
+}
+
 #[wasm_bindgen(js_name = defaultKdfParams)]
 pub fn default_kdf_params() -> Vec<u32> {
     let d = c::KdfParams::default();

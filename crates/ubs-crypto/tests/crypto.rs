@@ -53,6 +53,47 @@ fn weak_or_absurd_kdf_params_are_rejected() {
 }
 
 #[test]
+fn login_refuses_parameters_weaker_than_the_defaults() {
+    let d = KdfParams::default();
+    assert!(d.validate_for_login().is_ok());
+    assert!(
+        KdfParams {
+            m_cost: d.m_cost * 2,
+            ..d
+        }
+        .validate_for_login()
+        .is_ok()
+    );
+    // Valid for the server to store, but not something a client would have created.
+    for weak in [
+        KdfParams::MIN,
+        KdfParams {
+            m_cost: d.m_cost - 1,
+            ..d
+        },
+        KdfParams {
+            t_cost: d.t_cost - 1,
+            ..d
+        },
+    ] {
+        assert_eq!(
+            weak.validate_for_login(),
+            Err(Error::WeakKdfParams),
+            "{weak:?}"
+        );
+    }
+    // The upper bounds still apply.
+    assert_eq!(
+        KdfParams {
+            m_cost: 4 * 1024 * 1024,
+            ..d
+        }
+        .validate_for_login(),
+        Err(Error::WeakKdfParams)
+    );
+}
+
+#[test]
 fn rejects_wrong_salt_length() {
     assert_eq!(
         derive_login_keys(b"pw", &SALT[..8], &fast_params()).err(),
