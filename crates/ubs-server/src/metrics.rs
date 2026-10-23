@@ -46,16 +46,47 @@ pub async fn render(State(state): State<AppState>) -> String {
     let m = &state.metrics;
     let mut out = String::new();
     let mut counter = |name: &str, help: &str, value: u64| {
-        let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} counter\n{name} {value}");
+        let _ = writeln!(
+            out,
+            "# HELP {name} {help}\n# TYPE {name} counter\n{name} {value}"
+        );
     };
-    counter("ubs_records_uploaded_total", "Records uploaded.", m.records_uploaded.load(Ordering::Relaxed));
-    counter("ubs_bytes_uploaded_total", "Encrypted payload bytes uploaded.", m.bytes_uploaded.load(Ordering::Relaxed));
-    counter("ubs_commands_sent_total", "Device commands queued.", m.commands_sent.load(Ordering::Relaxed));
-    counter("ubs_signups_total", "Accounts created.", m.signups.load(Ordering::Relaxed));
-    counter("ubs_rate_limited_total", "Requests rejected by rate limits.", m.rate_limited.load(Ordering::Relaxed));
-    let _ = writeln!(out, "# HELP ubs_http_responses_total HTTP responses by status class.\n# TYPE ubs_http_responses_total counter");
+    counter(
+        "ubs_records_uploaded_total",
+        "Records uploaded.",
+        m.records_uploaded.load(Ordering::Relaxed),
+    );
+    counter(
+        "ubs_bytes_uploaded_total",
+        "Encrypted payload bytes uploaded.",
+        m.bytes_uploaded.load(Ordering::Relaxed),
+    );
+    counter(
+        "ubs_commands_sent_total",
+        "Device commands queued.",
+        m.commands_sent.load(Ordering::Relaxed),
+    );
+    counter(
+        "ubs_signups_total",
+        "Accounts created.",
+        m.signups.load(Ordering::Relaxed),
+    );
+    counter(
+        "ubs_rate_limited_total",
+        "Requests rejected by rate limits.",
+        m.rate_limited.load(Ordering::Relaxed),
+    );
+    let _ = writeln!(
+        out,
+        "# HELP ubs_http_responses_total HTTP responses by status class.\n# TYPE ubs_http_responses_total counter"
+    );
     for (i, c) in m.responses.iter().enumerate() {
-        let _ = writeln!(out, "ubs_http_responses_total{{class=\"{}xx\"}} {}", i + 1, c.load(Ordering::Relaxed));
+        let _ = writeln!(
+            out,
+            "ubs_http_responses_total{{class=\"{}xx\"}} {}",
+            i + 1,
+            c.load(Ordering::Relaxed)
+        );
     }
     let _ = writeln!(
         out,

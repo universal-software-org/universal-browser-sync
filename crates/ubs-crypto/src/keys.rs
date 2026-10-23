@@ -27,7 +27,9 @@ impl AccountKey {
     }
 
     pub fn from_slice(bytes: &[u8]) -> Result<Self> {
-        Ok(AccountKey(bytes.try_into().map_err(|_| Error::MalformedKey)?))
+        Ok(AccountKey(
+            bytes.try_into().map_err(|_| Error::MalformedKey)?,
+        ))
     }
 
     pub fn as_bytes(&self) -> &[u8; KEY_LEN] {
@@ -95,7 +97,9 @@ impl RecoveryKey {
             .filter(|c| !c.is_whitespace() && *c != '-')
             .map(|c| c.to_ascii_uppercase())
             .collect();
-        let mut bytes = BASE32_NOPAD.decode(normalized.as_bytes()).map_err(|_| Error::MalformedKey)?;
+        let mut bytes = BASE32_NOPAD
+            .decode(normalized.as_bytes())
+            .map_err(|_| Error::MalformedKey)?;
         let key = bytes.as_slice().try_into().map_err(|_| Error::MalformedKey);
         bytes.zeroize();
         Ok(RecoveryKey(key?))

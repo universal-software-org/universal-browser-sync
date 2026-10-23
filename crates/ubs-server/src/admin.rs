@@ -34,7 +34,10 @@ pub async fn set_quota(db: &PgPool, login: &str, bytes: Option<i64>) -> anyhow::
         .bind(bytes)
         .execute(db)
         .await?;
-    anyhow::ensure!(updated.rows_affected() == 1, "no account with login {login}");
+    anyhow::ensure!(
+        updated.rows_affected() == 1,
+        "no account with login {login}"
+    );
     Ok(())
 }
 
@@ -57,18 +60,26 @@ pub async fn list_accounts(db: &PgPool) -> anyhow::Result<Vec<AccountSummary>> {
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(login, devices, used_bytes, quota_bytes, created)| AccountSummary {
-            login,
-            devices,
-            used_bytes,
-            quota_bytes,
-            created,
-        })
+        .map(
+            |(login, devices, used_bytes, quota_bytes, created)| AccountSummary {
+                login,
+                devices,
+                used_bytes,
+                quota_bytes,
+                created,
+            },
+        )
         .collect())
 }
 
 pub async fn delete_account(db: &PgPool, login: &str) -> anyhow::Result<()> {
-    let deleted = sqlx::query("DELETE FROM accounts WHERE login = $1").bind(login.trim().to_lowercase()).execute(db).await?;
-    anyhow::ensure!(deleted.rows_affected() == 1, "no account with login {login}");
+    let deleted = sqlx::query("DELETE FROM accounts WHERE login = $1")
+        .bind(login.trim().to_lowercase())
+        .execute(db)
+        .await?;
+    anyhow::ensure!(
+        deleted.rows_affected() == 1,
+        "no account with login {login}"
+    );
     Ok(())
 }

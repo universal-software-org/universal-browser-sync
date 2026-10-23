@@ -22,7 +22,11 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for Cbor<T> {
             .headers()
             .get(header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.split(';').next().is_some_and(|m| m.trim().eq_ignore_ascii_case(CONTENT_TYPE)));
+            .is_some_and(|v| {
+                v.split(';')
+                    .next()
+                    .is_some_and(|m| m.trim().eq_ignore_ascii_case(CONTENT_TYPE))
+            });
         if !is_cbor {
             return Err(ApiError::UnsupportedMediaType);
         }
@@ -39,8 +43,13 @@ impl<T: Serialize> IntoResponse for Cbor<T> {
     fn into_response(self) -> Response {
         let mut buf = Vec::new();
         if let Err(e) = ciborium::into_writer(&self.0, &mut buf) {
-            return ApiError::Internal(anyhow::anyhow!("CBOR encoding failed: {e}")).into_response();
+            return ApiError::Internal(anyhow::anyhow!("CBOR encoding failed: {e}"))
+                .into_response();
         }
-        ([(header::CONTENT_TYPE, HeaderValue::from_static(CONTENT_TYPE))], buf).into_response()
+        (
+            [(header::CONTENT_TYPE, HeaderValue::from_static(CONTENT_TYPE))],
+            buf,
+        )
+            .into_response()
     }
 }

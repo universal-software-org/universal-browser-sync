@@ -93,7 +93,10 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Serve(args) => serve(args).await,
-        Command::Admin { database_url, command } => run_admin(&connect(&database_url, 2).await?, command).await,
+        Command::Admin {
+            database_url,
+            command,
+        } => run_admin(&connect(&database_url, 2).await?, command).await,
     }
 }
 
@@ -116,15 +119,29 @@ async fn run_admin(db: &PgPool, command: AdminCommand) -> anyhow::Result<()> {
             }
         }
         AdminCommand::SetQuota { login, mib } => {
-            let bytes = if mib == "default" { None } else { Some(mib.parse::<i64>()? * 1024 * 1024) };
+            let bytes = if mib == "default" {
+                None
+            } else {
+                Some(mib.parse::<i64>()? * 1024 * 1024)
+            };
             admin::set_quota(db, &login, bytes).await?;
         }
         AdminCommand::ListAccounts => {
-            println!("{:<40} {:>7} {:>12} {:>12}  created", "login", "devices", "used MiB", "quota MiB");
+            println!(
+                "{:<40} {:>7} {:>12} {:>12}  created",
+                "login", "devices", "used MiB", "quota MiB"
+            );
             for a in admin::list_accounts(db).await? {
                 let mib = |b: i64| format!("{:.1}", b as f64 / 1048576.0);
                 let quota = a.quota_bytes.map_or_else(|| "default".into(), mib);
-                println!("{:<40} {:>7} {:>12} {:>12}  {}", a.login, a.devices, mib(a.used_bytes), quota, a.created);
+                println!(
+                    "{:<40} {:>7} {:>12} {:>12}  {}",
+                    a.login,
+                    a.devices,
+                    mib(a.used_bytes),
+                    quota,
+                    a.created
+                );
             }
         }
         AdminCommand::DeleteAccount { login } => admin::delete_account(db, &login).await?,
@@ -134,15 +151,25 @@ async fn run_admin(db: &PgPool, command: AdminCommand) -> anyhow::Result<()> {
 }
 
 async fn serve(args: ServeArgs) -> anyhow::Result<()> {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,tower_http=info"));
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info,tower_http=info"));
     if args.log_json {
-        tracing_subscriber::fmt().with_env_filter(filter).json().init();
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .json()
+            .init();
     } else {
         tracing_subscriber::fmt().with_env_filter(filter).init();
     }
-    anyhow::ensure!(args.server_secret.len() >= 32, "UBS_SERVER_SECRET must be at least 32 characters");
     anyhow::ensure!(
-        !args.server_secret.to_ascii_lowercase().contains("change-me"),
+        args.server_secret.len() >= 32,
+        "UBS_SERVER_SECRET must be at least 32 characters"
+    );
+    anyhow::ensure!(
+        !args
+            .server_secret
+            .to_ascii_lowercase()
+            .contains("change-me"),
         "UBS_SERVER_SECRET is still the placeholder from .env.example; generate one with `openssl rand -base64 48`"
     );
 
@@ -173,14 +200,21 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(args.bind).await?;
     tracing::info!(addr = %args.bind, registration = ?args.registration, "listening");
     // Connection info gives the rate limiter the peer address.
-    axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
     Ok(())
 }
 
 async fn shutdown_signal() {
-    let ctrl_c = async { tokio::signal::ctrl_c().await.expect("install Ctrl-C handler") };
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("install Ctrl-C handler")
+    };
     #[cfg(unix)]
     let term = async {
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())

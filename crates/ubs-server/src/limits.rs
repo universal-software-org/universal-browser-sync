@@ -27,7 +27,11 @@ pub struct RateLimits {
 }
 
 impl RateLimits {
-    pub fn new(auth_per_minute: u32, general_per_minute: u32, login_failures_per_minute: u32) -> Arc<Self> {
+    pub fn new(
+        auth_per_minute: u32,
+        general_per_minute: u32,
+        login_failures_per_minute: u32,
+    ) -> Arc<Self> {
         let quota = |n: u32| Quota::per_minute(NonZeroU32::new(n.max(1)).expect("nonzero"));
         Arc::new(RateLimits {
             auth: RateLimiter::keyed(quota(auth_per_minute)),
@@ -62,7 +66,10 @@ pub struct LoginThrottle {
 
 impl LoginThrottle {
     pub fn new(max_failures_per_minute: u32) -> Self {
-        LoginThrottle { max_failures: max_failures_per_minute.max(1), failures: Mutex::default() }
+        LoginThrottle {
+            max_failures: max_failures_per_minute.max(1),
+            failures: Mutex::default(),
+        }
     }
 
     /// Reserves an attempt for `key`, refusing once the window's attempts are used
@@ -93,7 +100,10 @@ impl LoginThrottle {
     }
 
     fn prune(&self) {
-        self.failures.lock().expect("throttle lock").retain(|_, (_, since)| since.elapsed() < THROTTLE_WINDOW);
+        self.failures
+            .lock()
+            .expect("throttle lock")
+            .retain(|_, (_, since)| since.elapsed() < THROTTLE_WINDOW);
     }
 }
 
@@ -102,7 +112,11 @@ fn is_sensitive(method: &Method, path: &str) -> bool {
     method == Method::POST
         && (matches!(
             path,
-            "/v1/accounts" | "/v1/auth/prelogin" | "/v1/auth/login" | "/v1/auth/recover/start" | "/v1/auth/recover/finish"
+            "/v1/accounts"
+                | "/v1/auth/prelogin"
+                | "/v1/auth/login"
+                | "/v1/auth/recover/start"
+                | "/v1/auth/recover/finish"
                 | "/v1/pairing"
         ) || path
             .strip_prefix("/v1/pairing/")
@@ -162,7 +176,10 @@ pub async fn rate_limit(State(state): State<AppState>, req: Request, next: Next)
         (&state.limits.general, bucket(ip))
     };
     if let Err(wait) = limiter.check_key(&ip) {
-        let secs = wait.wait_time_from(governor::clock::DefaultClock::default().now()).as_secs().max(1);
+        let secs = wait
+            .wait_time_from(governor::clock::DefaultClock::default().now())
+            .as_secs()
+            .max(1);
         let mut resp = ApiError::RateLimited.into_response();
         if let Ok(v) = HeaderValue::from_str(&secs.to_string()) {
             resp.headers_mut().insert(header::RETRY_AFTER, v);
@@ -179,7 +196,10 @@ mod tests {
     #[test]
     fn ipv6_clients_share_a_limit_per_64() {
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();
-        assert_eq!(bucket(ip("2001:db8:1:2:aaaa::1")), bucket(ip("2001:db8:1:2:bbbb::ffff")));
+        assert_eq!(
+            bucket(ip("2001:db8:1:2:aaaa::1")),
+            bucket(ip("2001:db8:1:2:bbbb::ffff"))
+        );
         assert_ne!(bucket(ip("2001:db8:1:2::1")), bucket(ip("2001:db8:1:3::1")));
         assert_eq!(
             coarse_bucket(ip("2001:db8:1:2::1")),
@@ -190,7 +210,11 @@ mod tests {
             coarse_bucket(ip("2001:db8:2::1"))
         );
         assert_eq!(bucket(ip("203.0.113.7")), ip("203.0.113.7"));
-        assert_eq!(bucket(ip("::ffff:203.0.113.7")), ip("203.0.113.7"), "mapped IPv4 is limited as IPv4");
+        assert_eq!(
+            bucket(ip("::ffff:203.0.113.7")),
+            ip("203.0.113.7"),
+            "mapped IPv4 is limited as IPv4"
+        );
     }
 
     #[test]

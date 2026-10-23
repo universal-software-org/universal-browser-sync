@@ -26,7 +26,11 @@ pub struct KdfParams {
 }
 
 impl KdfParams {
-    pub const MIN: KdfParams = KdfParams { m_cost: 19 * 1024, t_cost: 2, p_cost: 1 };
+    pub const MIN: KdfParams = KdfParams {
+        m_cost: 19 * 1024,
+        t_cost: 2,
+        p_cost: 1,
+    };
 
     pub fn validate(&self) -> Result<()> {
         let strong_enough = self.m_cost >= Self::MIN.m_cost
@@ -36,13 +40,21 @@ impl KdfParams {
             && self.m_cost <= 1024 * 1024
             && self.t_cost <= 16
             && self.p_cost <= 8;
-        if strong_enough { Ok(()) } else { Err(Error::WeakKdfParams) }
+        if strong_enough {
+            Ok(())
+        } else {
+            Err(Error::WeakKdfParams)
+        }
     }
 }
 
 impl Default for KdfParams {
     fn default() -> Self {
-        KdfParams { m_cost: 64 * 1024, t_cost: 3, p_cost: 1 }
+        KdfParams {
+            m_cost: 64 * 1024,
+            t_cost: 3,
+            p_cost: 1,
+        }
     }
 }
 
@@ -68,7 +80,8 @@ pub fn derive_login_keys(passphrase: &[u8], salt: &[u8], params: &KdfParams) -> 
     let argon = Argon2::new(
         Algorithm::Argon2id,
         Version::V0x13,
-        Params::new(params.m_cost, params.t_cost, params.p_cost, Some(KEY_LEN)).map_err(|_| Error::Kdf)?,
+        Params::new(params.m_cost, params.t_cost, params.p_cost, Some(KEY_LEN))
+            .map_err(|_| Error::Kdf)?,
     );
     let mut master = Zeroizing::new([0u8; KEY_LEN]);
     argon
@@ -78,9 +91,13 @@ pub fn derive_login_keys(passphrase: &[u8], salt: &[u8], params: &KdfParams) -> 
     let hk = Hkdf::<Sha256>::new(None, master.as_ref());
     let mut auth_key = Zeroizing::new([0u8; KEY_LEN]);
     let mut kek = [0u8; KEY_LEN];
-    hk.expand(b"ubs/v1/auth", auth_key.as_mut()).map_err(|_| Error::Kdf)?;
+    hk.expand(b"ubs/v1/auth", auth_key.as_mut())
+        .map_err(|_| Error::Kdf)?;
     hk.expand(b"ubs/v1/kek", &mut kek).map_err(|_| Error::Kdf)?;
-    let out = LoginKeys { auth_key, kek: Kek::from_bytes(kek) };
+    let out = LoginKeys {
+        auth_key,
+        kek: Kek::from_bytes(kek),
+    };
     kek.zeroize();
     Ok(out)
 }

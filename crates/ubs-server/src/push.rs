@@ -51,7 +51,12 @@ pub struct Event {
 
 impl Event {
     pub fn to_account(account: Uuid, message: PushMessage) -> Self {
-        Event { account, target: None, exclude: None, message }
+        Event {
+            account,
+            target: None,
+            exclude: None,
+            message,
+        }
     }
 
     fn is_for(&self, device: Uuid) -> bool {
@@ -62,7 +67,11 @@ impl Event {
 /// Queues `event` for delivery when `conn`'s transaction commits.
 pub async fn notify(conn: &mut sqlx::PgConnection, event: &Event) -> ApiResult<()> {
     let payload = serde_json::to_string(event).map_err(anyhow::Error::from)?;
-    sqlx::query("SELECT pg_notify($1, $2)").bind(CHANNEL).bind(payload).execute(conn).await?;
+    sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(CHANNEL)
+        .bind(payload)
+        .execute(conn)
+        .await?;
     Ok(())
 }
 
@@ -82,7 +91,11 @@ impl Hub {
 
     /// Open connections for `account` on this replica.
     pub fn connections(&self, account: Uuid) -> usize {
-        self.accounts.lock().expect("hub lock").get(&account).map_or(0, |tx| tx.receiver_count())
+        self.accounts
+            .lock()
+            .expect("hub lock")
+            .get(&account)
+            .map_or(0, |tx| tx.receiver_count())
     }
 
     /// Subscribes unless `account` already has `max` connections; checking and
@@ -104,8 +117,15 @@ impl Hub {
 
     pub fn subscribe(self: &Arc<Self>, account: Uuid) -> Subscription {
         let mut accounts = self.accounts.lock().expect("hub lock");
-        let rx = accounts.entry(account).or_insert_with(|| broadcast::channel(64).0).subscribe();
-        Subscription { rx, hub: self.clone(), account }
+        let rx = accounts
+            .entry(account)
+            .or_insert_with(|| broadcast::channel(64).0)
+            .subscribe();
+        Subscription {
+            rx,
+            hub: self.clone(),
+            account,
+        }
     }
 
     fn dispatch(&self, event: Event) {
@@ -119,7 +139,12 @@ impl Hub {
     fn resync_all(&self) {
         let accounts = self.accounts.lock().expect("hub lock");
         for (&account, tx) in accounts.iter() {
-            let _ = tx.send(Arc::new(Event::to_account(account, PushMessage::Changed { collections: vec![] })));
+            let _ = tx.send(Arc::new(Event::to_account(
+                account,
+                PushMessage::Changed {
+                    collections: vec![],
+                },
+            )));
         }
     }
 }
@@ -134,7 +159,10 @@ impl Drop for Subscription {
     fn drop(&mut self) {
         let mut accounts = self.hub.accounts.lock().expect("hub lock");
         // Our own receiver is still alive here, hence `<= 1`.
-        if accounts.get(&self.account).is_some_and(|tx| tx.receiver_count() <= 1) {
+        if accounts
+            .get(&self.account)
+            .is_some_and(|tx| tx.receiver_count() <= 1)
+        {
             accounts.remove(&self.account);
         }
     }
@@ -184,22 +212,36 @@ async fn listen(db: PgPool, hub: std::sync::Weak<Hub>) {
 
 /// `GET /v1/ws`: push channel. See [`ClientMessage`] for the handshake.
 pub async fn ws(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.max_message_size(4096).on_upgrade(move |socket| session(state, socket))
+    upgrade
+        .max_message_size(4096)
+        .on_upgrade(move |socket| session(state, socket))
 }
 
 fn json(msg: &PushMessage) -> Message {
-    Message::Text(serde_json::to_string(msg).expect("push messages serialize").into())
+    Message::Text(
+        serde_json::to_string(msg)
+            .expect("push messages serialize")
+            .into(),
+    )
 }
 
 async fn close(mut socket: WebSocket, code: u16, reason: &'static str) {
-    let _ = socket.send(Message::Close(Some(CloseFrame { code, reason: reason.into() }))).await;
+    let _ = socket
+        .send(Message::Close(Some(CloseFrame {
+            code,
+            reason: reason.into(),
+        })))
+        .await;
 }
 
 async fn authenticate(state: &AppState, socket: &mut WebSocket) -> Option<DeviceAuth> {
-    let Ok(Some(Ok(Message::Text(text)))) = tokio::time::timeout(AUTH_TIMEOUT, socket.recv()).await else {
+    let Ok(Some(Ok(Message::Text(text)))) = tokio::time::timeout(AUTH_TIMEOUT, socket.recv()).await
+    else {
         return None;
     };
-    let Ok(ClientMessage::Auth { token }) = serde_json::from_str(&text) else { return None };
+    let Ok(ClientMessage::Auth { token }) = serde_json::from_str(&text) else {
+        return None;
+    };
     auth::authenticate(&state.db, &token).await.ok()
 }
 
@@ -216,14 +258,19 @@ struct ConnectionGauge(Arc<crate::metrics::Metrics>);
 
 impl ConnectionGauge {
     fn new(state: &AppState) -> Self {
-        state.metrics.push_connections.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        state
+            .metrics
+            .push_connections
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         ConnectionGauge(state.metrics.clone())
     }
 }
 
 impl Drop for ConnectionGauge {
     fn drop(&mut self) {
-        self.0.push_connections.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        self.0
+            .push_connections
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -232,8 +279,10 @@ async fn session(state: AppState, mut socket: WebSocket) {
         return close(socket, CLOSE_UNAUTHORIZED, "unauthorized").await;
     };
     // Subscribe before acknowledging, so no event between "ready" and now is lost.
-    let Some(mut sub) = state.hub.try_subscribe(auth.account_id, state.settings.limits.max_push_connections_per_account)
-    else {
+    let Some(mut sub) = state.hub.try_subscribe(
+        auth.account_id,
+        state.settings.limits.max_push_connections_per_account,
+    ) else {
         return close(socket, CLOSE_TOO_MANY, "too many connections").await;
     };
     let _gauge = ConnectionGauge::new(&state);

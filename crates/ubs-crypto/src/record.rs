@@ -27,7 +27,11 @@ impl CollectionKeys {
         let mut okm = [0u8; KEY_LEN * 2];
         hk.expand_multi_info(&[b"ubs/v1/coll/", collection.as_bytes()], &mut okm)
             .expect("64 bytes is a valid HKDF-SHA256 output length");
-        let mut keys = CollectionKeys { collection: collection.to_owned(), enc: [0; KEY_LEN], mac: [0; KEY_LEN] };
+        let mut keys = CollectionKeys {
+            collection: collection.to_owned(),
+            enc: [0; KEY_LEN],
+            mac: [0; KEY_LEN],
+        };
         keys.enc.copy_from_slice(&okm[..KEY_LEN]);
         keys.mac.copy_from_slice(&okm[KEY_LEN..]);
         okm.zeroize();
@@ -41,7 +45,8 @@ impl CollectionKeys {
     /// Deterministic, opaque ID for a natural key such as a URL, so every device
     /// computes the same ID without the server learning the URL.
     pub fn record_id(&self, natural_id: &str) -> String {
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&self.mac).expect("HMAC accepts any key length");
+        let mut mac =
+            <Hmac<Sha256> as Mac>::new_from_slice(&self.mac).expect("HMAC accepts any key length");
         mac.update(natural_id.as_bytes());
         let digest = mac.finalize().into_bytes();
         let mut id = URL_SAFE_NO_PAD.encode(digest);
@@ -55,7 +60,12 @@ impl CollectionKeys {
         aead::seal_padded(&self.enc, &self.aad(record_id, schema_version), plaintext)
     }
 
-    pub fn decrypt(&self, record_id: &str, schema_version: u16, envelope: &[u8]) -> Result<Vec<u8>> {
+    pub fn decrypt(
+        &self,
+        record_id: &str,
+        schema_version: u16,
+        envelope: &[u8],
+    ) -> Result<Vec<u8>> {
         aead::open(&self.enc, &self.aad(record_id, schema_version), envelope)
     }
 
@@ -64,7 +74,11 @@ impl CollectionKeys {
     fn aad(&self, record_id: &str, schema_version: u16) -> Vec<u8> {
         aead::aad(
             RECORD_AAD_LABEL,
-            &[self.collection.as_bytes(), record_id.as_bytes(), &schema_version.to_be_bytes()],
+            &[
+                self.collection.as_bytes(),
+                record_id.as_bytes(),
+                &schema_version.to_be_bytes(),
+            ],
         )
     }
 }

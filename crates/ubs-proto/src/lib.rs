@@ -424,7 +424,9 @@ pub struct CommandCreated {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
-    Auth { token: String },
+    Auth {
+        token: String,
+    },
     /// Keeps the connection (and a Chrome MV3 service worker) alive; answered with `Pong`.
     Ping,
 }
@@ -436,7 +438,9 @@ pub enum PushMessage {
     Ready,
     /// Another device changed these collections. An empty list means "anything
     /// may have changed" (e.g. events were dropped), so sync everything.
-    Changed { collections: Vec<String> },
+    Changed {
+        collections: Vec<String>,
+    },
     /// A command is waiting at `GET /v1/commands`.
     Command,
     /// This device was revoked; the server closes the connection next.
@@ -474,7 +478,9 @@ pub mod b64_opt {
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
-        Option::<String>::deserialize(d)?.map(|s| STANDARD.decode(s).map_err(serde::de::Error::custom)).transpose()
+        Option::<String>::deserialize(d)?
+            .map(|s| STANDARD.decode(s).map_err(serde::de::Error::custom))
+            .transpose()
     }
 }
 
@@ -484,7 +490,14 @@ mod tests {
 
     #[test]
     fn json_binary_fields_are_base64() {
-        let r = PreloginResponse { salt: vec![0, 1, 2, 255], kdf: KdfParams { m_cost: 1, t_cost: 2, p_cost: 3 } };
+        let r = PreloginResponse {
+            salt: vec![0, 1, 2, 255],
+            kdf: KdfParams {
+                m_cost: 1,
+                t_cost: 2,
+                p_cost: 3,
+            },
+        };
         let json = serde_json::to_string(&r).unwrap();
         assert!(json.contains(r#""salt":"AAEC/w==""#), "{json}");
         let back: PreloginResponse = serde_json::from_str(&json).unwrap();
@@ -493,7 +506,10 @@ mod tests {
 
     #[test]
     fn push_message_is_tagged() {
-        let json = serde_json::to_string(&PushMessage::Changed { collections: vec!["tabs".into()] }).unwrap();
+        let json = serde_json::to_string(&PushMessage::Changed {
+            collections: vec!["tabs".into()],
+        })
+        .unwrap();
         assert_eq!(json, r#"{"type":"changed","collections":["tabs"]}"#);
     }
 }

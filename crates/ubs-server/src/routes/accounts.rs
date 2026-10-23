@@ -2,9 +2,9 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use ubs_proto::{
-    AccountKeys, ChangePassphraseRequest, DeleteAccountRequest, KdfParams, LoginRequest, NewPassphrase, PreloginRequest,
-    PreloginResponse, PushMessage, RecoverFinishRequest, RecoverStartRequest, RecoverStartResponse, SessionResponse,
-    SignupRequest,
+    AccountKeys, ChangePassphraseRequest, DeleteAccountRequest, KdfParams, LoginRequest,
+    NewPassphrase, PreloginRequest, PreloginResponse, PushMessage, RecoverFinishRequest,
+    RecoverStartRequest, RecoverStartResponse, SessionResponse, SignupRequest,
 };
 use uuid::Uuid;
 
@@ -23,21 +23,37 @@ const WRAPPED_KEY_LEN: usize = 73;
 fn normalize_login(login: &str) -> ApiResult<String> {
     let login = login.trim().to_lowercase();
     if !(3..=254).contains(&login.chars().count()) || login.chars().any(char::is_control) {
-        return Err(ApiError::bad_request("login must be 3-254 printable characters"));
+        return Err(ApiError::bad_request(
+            "login must be 3-254 printable characters",
+        ));
     }
     Ok(login)
 }
 
 fn validate_kdf(kdf: &KdfParams) -> ApiResult<()> {
-    ubs_crypto::KdfParams { m_cost: kdf.m_cost, t_cost: kdf.t_cost, p_cost: kdf.p_cost }
-        .validate()
-        .map_err(|_| ApiError::BadRequest("weak_kdf", "KDF parameters are outside the allowed range".into()))
+    ubs_crypto::KdfParams {
+        m_cost: kdf.m_cost,
+        t_cost: kdf.t_cost,
+        p_cost: kdf.p_cost,
+    }
+    .validate()
+    .map_err(|_| {
+        ApiError::BadRequest(
+            "weak_kdf",
+            "KDF parameters are outside the allowed range".into(),
+        )
+    })
 }
 
 fn validate_new_passphrase(new: &NewPassphrase) -> ApiResult<()> {
     validate_kdf(&new.kdf)?;
-    if new.salt.len() != SALT_LEN || new.auth_key.len() != AUTH_KEY_LEN || new.wrapped_ak.len() != WRAPPED_KEY_LEN {
-        return Err(ApiError::bad_request("salt, auth_key or wrapped key has the wrong length"));
+    if new.salt.len() != SALT_LEN
+        || new.auth_key.len() != AUTH_KEY_LEN
+        || new.wrapped_ak.len() != WRAPPED_KEY_LEN
+    {
+        return Err(ApiError::bad_request(
+            "salt, auth_key or wrapped key has the wrong length",
+        ));
     }
     Ok(())
 }
@@ -48,22 +64,35 @@ fn validate_new_passphrase(new: &NewPassphrase) -> ApiResult<()> {
 /// this endpoint cannot be used to check whether an account exists.
 #[utoipa::path(post, path = "/auth/prelogin", tag = "auth", request_body = PreloginRequest,
     responses((status = 200, body = PreloginResponse)))]
-pub async fn prelogin(State(state): State<AppState>, Json(req): Json<PreloginRequest>) -> ApiResult<Json<PreloginResponse>> {
+pub async fn prelogin(
+    State(state): State<AppState>,
+    Json(req): Json<PreloginRequest>,
+) -> ApiResult<Json<PreloginResponse>> {
     let login = normalize_login(&req.login)?;
-    let row: Option<(Vec<u8>, i32, i32, i32)> =
-        sqlx::query_as("SELECT kdf_salt, kdf_m_cost, kdf_t_cost, kdf_p_cost FROM accounts WHERE login = $1")
-            .bind(&login)
-            .fetch_optional(&state.db)
-            .await?;
+    let row: Option<(Vec<u8>, i32, i32, i32)> = sqlx::query_as(
+        "SELECT kdf_salt, kdf_m_cost, kdf_t_cost, kdf_p_cost FROM accounts WHERE login = $1",
+    )
+    .bind(&login)
+    .fetch_optional(&state.db)
+    .await?;
     let response = match row {
-        Some((salt, m, t, p)) => {
-            PreloginResponse { salt, kdf: KdfParams { m_cost: m as u32, t_cost: t as u32, p_cost: p as u32 } }
-        }
+        Some((salt, m, t, p)) => PreloginResponse {
+            salt,
+            kdf: KdfParams {
+                m_cost: m as u32,
+                t_cost: t as u32,
+                p_cost: p as u32,
+            },
+        },
         None => {
             let d = ubs_crypto::KdfParams::default();
             PreloginResponse {
                 salt: auth::fake_salt(&state.settings.server_secret, &login),
-                kdf: KdfParams { m_cost: d.m_cost, t_cost: d.t_cost, p_cost: d.p_cost },
+                kdf: KdfParams {
+                    m_cost: d.m_cost,
+                    t_cost: d.t_cost,
+                    p_cost: d.p_cost,
+                },
             }
         }
     };
@@ -84,7 +113,9 @@ pub async fn signup(
         Registration::Closed => return Err(ApiError::RegistrationClosed),
         // Verified against the invites table below, before the account is touched,
         // so a bad invite can't be used to probe which logins exist.
-        Registration::Invite if req.invite.as_deref().is_none_or(str::is_empty) => return Err(ApiError::InvalidInvite),
+        Registration::Invite if req.invite.as_deref().is_none_or(str::is_empty) => {
+            return Err(ApiError::InvalidInvite);
+        }
         _ => {}
     }
     let login = normalize_login(&req.login)?;
@@ -95,7 +126,9 @@ pub async fn signup(
         || req.wrapped_ak_recovery.len() != WRAPPED_KEY_LEN
         || req.recovery_auth_key.len() != AUTH_KEY_LEN
     {
-        return Err(ApiError::bad_request("salt, auth keys or wrapped keys have the wrong length"));
+        return Err(ApiError::bad_request(
+            "salt, auth keys or wrapped keys have the wrong length",
+        ));
     }
 
     let account_id = Uuid::new_v4();
@@ -136,7 +169,10 @@ pub async fn signup(
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
-        return Err(ApiError::Conflict("login_taken", "an account with this login already exists".into()));
+        return Err(ApiError::Conflict(
+            "login_taken",
+            "an account with this login already exists".into(),
+        ));
     }
     if let Some(hash) = invite_hash {
         sqlx::query("UPDATE invites SET used_by = $2, used_at = now() WHERE code_hash = $1")
@@ -162,7 +198,10 @@ pub async fn signup(
     (status = 200, body = SessionResponse),
     (status = 401, body = ErrorBody, description = "Unknown login or wrong passphrase"),
 ))]
-pub async fn login(State(state): State<AppState>, Json(req): Json<LoginRequest>) -> ApiResult<Json<SessionResponse>> {
+pub async fn login(
+    State(state): State<AppState>,
+    Json(req): Json<LoginRequest>,
+) -> ApiResult<Json<SessionResponse>> {
     let login = normalize_login(&req.login)?;
     if req.auth_key.len() != AUTH_KEY_LEN {
         return Err(ApiError::bad_request("auth_key has the wrong length"));
@@ -208,8 +247,15 @@ pub async fn delete_account(
     verify_current(&state, auth.account_id, req.auth_key).await?;
     let mut tx = state.db.begin().await?;
     // Devices, commands, collections and (through collections) records cascade.
-    sqlx::query("DELETE FROM accounts WHERE id = $1").bind(auth.account_id).execute(&mut *tx).await?;
-    push::notify(&mut tx, &Event::to_account(auth.account_id, PushMessage::DeviceRevoked)).await?;
+    sqlx::query("DELETE FROM accounts WHERE id = $1")
+        .bind(auth.account_id)
+        .execute(&mut *tx)
+        .await?;
+    push::notify(
+        &mut tx,
+        &Event::to_account(auth.account_id, PushMessage::DeviceRevoked),
+    )
+    .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -225,7 +271,10 @@ pub async fn me(State(state): State<AppState>, auth: DeviceAuth) -> ApiResult<Js
 /// Storage used by the account and its quota.
 #[utoipa::path(get, path = "/accounts/usage", tag = "auth", security(("device_token" = [])),
     responses((status = 200, body = ubs_proto::AccountUsage)))]
-pub async fn usage(State(state): State<AppState>, auth: DeviceAuth) -> ApiResult<Json<ubs_proto::AccountUsage>> {
+pub async fn usage(
+    State(state): State<AppState>,
+    auth: DeviceAuth,
+) -> ApiResult<Json<ubs_proto::AccountUsage>> {
     let (used_bytes, quota): (i64, Option<i64>) =
         sqlx::query_as("SELECT used_bytes, quota_bytes FROM accounts WHERE id = $1")
             .bind(auth.account_id)
@@ -244,7 +293,16 @@ pub(crate) async fn account_keys(db: &sqlx::PgPool, account_id: Uuid) -> ApiResu
     .bind(account_id)
     .fetch_one(db)
     .await?;
-    Ok(AccountKeys { login, salt, kdf: KdfParams { m_cost: m as u32, t_cost: t as u32, p_cost: p as u32 }, wrapped_ak })
+    Ok(AccountKeys {
+        login,
+        salt,
+        kdf: KdfParams {
+            m_cost: m as u32,
+            t_cost: t as u32,
+            p_cost: p as u32,
+        },
+        wrapped_ak,
+    })
 }
 
 /// Checks the account's current auth key, counting failures against the
@@ -322,13 +380,18 @@ pub(crate) async fn lock_account(conn: &mut sqlx::PgConnection, account_id: Uuid
 }
 
 /// Revokes every device of the account except `keep`, disconnecting their push channels.
-async fn revoke_devices(conn: &mut sqlx::PgConnection, account_id: Uuid, keep: Option<Uuid>) -> ApiResult<()> {
-    let revoked: Vec<Uuid> =
-        sqlx::query_scalar("DELETE FROM devices WHERE account_id = $1 AND id IS DISTINCT FROM $2 RETURNING id")
-            .bind(account_id)
-            .bind(keep)
-            .fetch_all(&mut *conn)
-            .await?;
+async fn revoke_devices(
+    conn: &mut sqlx::PgConnection,
+    account_id: Uuid,
+    keep: Option<Uuid>,
+) -> ApiResult<()> {
+    let revoked: Vec<Uuid> = sqlx::query_scalar(
+        "DELETE FROM devices WHERE account_id = $1 AND id IS DISTINCT FROM $2 RETURNING id",
+    )
+    .bind(account_id)
+    .bind(keep)
+    .fetch_all(&mut *conn)
+    .await?;
     // Commands outlive their sender's revocation by design, but not a revoked
     // device's: whoever held a stolen token could otherwise leave links behind.
     sqlx::query("DELETE FROM commands WHERE account_id = $1 AND sender_device = ANY($2)")
@@ -337,24 +400,36 @@ async fn revoke_devices(conn: &mut sqlx::PgConnection, account_id: Uuid, keep: O
         .execute(&mut *conn)
         .await?;
     for device in revoked {
-        let event = Event { account: account_id, target: Some(device), exclude: None, message: PushMessage::DeviceRevoked };
+        let event = Event {
+            account: account_id,
+            target: Some(device),
+            exclude: None,
+            message: PushMessage::DeviceRevoked,
+        };
         push::notify(conn, &event).await?;
     }
     Ok(())
 }
 
 /// Checks a recovery auth key; unknown logins take as long and fail the same way.
-async fn verify_recovery(state: &AppState, login: &str, key: Vec<u8>) -> ApiResult<(Uuid, Vec<u8>)> {
+async fn verify_recovery(
+    state: &AppState,
+    login: &str,
+    key: Vec<u8>,
+) -> ApiResult<(Uuid, Vec<u8>)> {
     if key.len() != AUTH_KEY_LEN {
-        return Err(ApiError::bad_request("recovery auth key has the wrong length"));
+        return Err(ApiError::bad_request(
+            "recovery auth key has the wrong length",
+        ));
     }
     let throttle_key = format!("recover:{login}");
     state.limits.logins.check(&throttle_key)?;
-    let row: Option<(Uuid, Option<String>, Vec<u8>)> =
-        sqlx::query_as("SELECT id, recovery_auth_hash, wrapped_ak_recovery FROM accounts WHERE login = $1")
-            .bind(login)
-            .fetch_optional(&state.db)
-            .await?;
+    let row: Option<(Uuid, Option<String>, Vec<u8>)> = sqlx::query_as(
+        "SELECT id, recovery_auth_hash, wrapped_ak_recovery FROM accounts WHERE login = $1",
+    )
+    .bind(login)
+    .fetch_optional(&state.db)
+    .await?;
     let stored = row.as_ref().and_then(|(_, hash, _)| hash.clone());
     if !auth::verify_auth_key(key, stored).await? {
         return Err(ApiError::InvalidCredentials);
@@ -375,7 +450,9 @@ pub async fn recover_start(
 ) -> ApiResult<Json<RecoverStartResponse>> {
     let login = normalize_login(&req.login)?;
     let (_, wrapped_ak_recovery) = verify_recovery(&state, &login, req.recovery_auth_key).await?;
-    Ok(Json(RecoverStartResponse { wrapped_ak_recovery }))
+    Ok(Json(RecoverStartResponse {
+        wrapped_ak_recovery,
+    }))
 }
 
 /// Recovery, step 2: sets a new passphrase, signs out every other device and
@@ -436,10 +513,15 @@ pub(crate) async fn insert_device(
     // The account lock orders this against revocation and recovery, so a device
     // can't be added after they have swept the account's devices.
     lock_account(tx, account_id).await?;
-    let devices: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM devices WHERE account_id = $1").bind(account_id).fetch_one(&mut *tx).await?;
+    let devices: i64 = sqlx::query_scalar("SELECT count(*) FROM devices WHERE account_id = $1")
+        .bind(account_id)
+        .fetch_one(&mut *tx)
+        .await?;
     if devices >= max_devices {
-        return Err(ApiError::Conflict("too_many_devices", "this account has too many devices; remove some first".into()));
+        return Err(ApiError::Conflict(
+            "too_many_devices",
+            "this account has too many devices; remove some first".into(),
+        ));
     }
     // Random, not time-ordered: a UUIDv7 would put the creation time in the ID.
     let device_id = Uuid::new_v4();

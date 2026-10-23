@@ -50,7 +50,13 @@ impl AppState {
             settings.limits.requests_per_minute,
             settings.limits.login_failures_per_minute,
         );
-        AppState { db, settings: Arc::new(settings), hub, limits, metrics: Default::default() }
+        AppState {
+            db,
+            settings: Arc::new(settings),
+            hub,
+            limits,
+            metrics: Default::default(),
+        }
     }
 }
 
@@ -70,7 +76,10 @@ impl utoipa::Modify for BearerAuth {
         openapi
             .components
             .get_or_insert_with(Default::default)
-            .add_security_scheme("device_token", SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)));
+            .add_security_scheme(
+                "device_token",
+                SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
+            );
     }
 }
 
@@ -81,9 +90,17 @@ pub fn app(state: AppState) -> (Router, utoipa::openapi::OpenApi) {
         .split_for_parts();
     let router = router
         .route("/healthz", get(healthz))
-        .layer(middleware::from_fn_with_state(state.clone(), limits::rate_limit))
-        .layer(middleware::from_fn_with_state(state.clone(), metrics::track))
-        .layer(DefaultBodyLimit::max(state.settings.limits.max_request_bytes))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            limits::rate_limit,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            metrics::track,
+        ))
+        .layer(DefaultBodyLimit::max(
+            state.settings.limits.max_request_bytes,
+        ))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
     (router, openapi)
@@ -91,7 +108,9 @@ pub fn app(state: AppState) -> (Router, utoipa::openapi::OpenApi) {
 
 /// Router for the metrics listener (`UBS_METRICS_BIND`).
 pub fn metrics_app(state: AppState) -> Router {
-    Router::new().route("/metrics", get(metrics::render)).with_state(state)
+    Router::new()
+        .route("/metrics", get(metrics::render))
+        .with_state(state)
 }
 
 /// Liveness and database reachability, for load balancers and orchestrators.

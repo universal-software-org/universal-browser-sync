@@ -41,7 +41,10 @@ impl PairingCode {
         }
         let mut secret = [0u8; CODE_SECRET_LEN];
         OsRng.fill_bytes(&mut secret);
-        Ok(PairingCode { channel_id: channel_id.to_ascii_uppercase(), secret })
+        Ok(PairingCode {
+            channel_id: channel_id.to_ascii_uppercase(),
+            secret,
+        })
     }
 
     pub fn channel_id(&self) -> &str {
@@ -53,12 +56,20 @@ impl PairingCode {
     /// devices have not exchanged keys yet; the server never sees the secret.
     /// The plaintext is padded, and the channel ID is bound in as associated data.
     pub fn seal_device_info(&self, plaintext: &[u8]) -> Vec<u8> {
-        aead::seal_padded(&self.device_info_key(), &aead::aad(DEVICE_INFO_LABEL, &[self.channel_id.as_bytes()]), plaintext)
+        aead::seal_padded(
+            &self.device_info_key(),
+            &aead::aad(DEVICE_INFO_LABEL, &[self.channel_id.as_bytes()]),
+            plaintext,
+        )
     }
 
     /// Opens what [`seal_device_info`](Self::seal_device_info) produced.
     pub fn open_device_info(&self, envelope: &[u8]) -> Result<Vec<u8>> {
-        aead::open(&self.device_info_key(), &aead::aad(DEVICE_INFO_LABEL, &[self.channel_id.as_bytes()]), envelope)
+        aead::open(
+            &self.device_info_key(),
+            &aead::aad(DEVICE_INFO_LABEL, &[self.channel_id.as_bytes()]),
+            envelope,
+        )
     }
 
     fn device_info_key(&self) -> [u8; KEY_LEN] {
@@ -70,23 +81,37 @@ impl PairingCode {
     }
 
     pub fn parse(input: &str) -> Result<Self> {
-        let (channel_id, secret) = input.trim().split_once('.').ok_or(Error::MalformedPairingCode)?;
+        let (channel_id, secret) = input
+            .trim()
+            .split_once('.')
+            .ok_or(Error::MalformedPairingCode)?;
         if channel_id.is_empty() {
             return Err(Error::MalformedPairingCode);
         }
         let mut bytes = BASE32_NOPAD
             .decode(secret.to_ascii_uppercase().as_bytes())
             .map_err(|_| Error::MalformedPairingCode)?;
-        let secret = bytes.as_slice().try_into().map_err(|_| Error::MalformedPairingCode);
+        let secret = bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| Error::MalformedPairingCode);
         bytes.zeroize();
         // Codes are base32, so accept them typed in any case.
-        Ok(PairingCode { channel_id: channel_id.to_ascii_uppercase(), secret: secret? })
+        Ok(PairingCode {
+            channel_id: channel_id.to_ascii_uppercase(),
+            secret: secret?,
+        })
     }
 }
 
 impl std::fmt::Display for PairingCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}.{}", self.channel_id, BASE32_NOPAD.encode(&self.secret))
+        write!(
+            f,
+            "{}.{}",
+            self.channel_id,
+            BASE32_NOPAD.encode(&self.secret)
+        )
     }
 }
 
@@ -113,7 +138,12 @@ impl PairingKeypair {
         self.public.to_bytes()
     }
 
-    pub fn finish(self, role: Role, code: &PairingCode, peer_public: &[u8; 32]) -> Result<PairingChannel> {
+    pub fn finish(
+        self,
+        role: Role,
+        code: &PairingCode,
+        peer_public: &[u8; 32],
+    ) -> Result<PairingChannel> {
         let peer = PublicKey::from(*peer_public);
         let shared = self.secret.diffie_hellman(&peer);
         if !shared.was_contributory() {
@@ -134,7 +164,12 @@ impl PairingKeypair {
             hk.expand_multi_info(&[label, &new_pub, &existing_pub], out)
                 .expect("requested length is valid for HKDF-SHA256");
         };
-        let mut channel = PairingChannel { role, to_existing: [0; KEY_LEN], to_new: [0; KEY_LEN], sas: String::new() };
+        let mut channel = PairingChannel {
+            role,
+            to_existing: [0; KEY_LEN],
+            to_new: [0; KEY_LEN],
+            sas: String::new(),
+        };
         expand(b"new->existing", &mut channel.to_existing);
         expand(b"existing->new", &mut channel.to_new);
         let mut sas = [0u8; 4];

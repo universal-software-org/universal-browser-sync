@@ -30,7 +30,11 @@ pub fn v1() -> OpenApiRouter<AppState> {
         .routes(routes!(devices::list))
         .routes(routes!(devices::set_meta, devices::revoke))
         .routes(routes!(records::list_collections))
-        .routes(routes!(records::get_records, records::upload_records, records::delete_collection))
+        .routes(routes!(
+            records::get_records,
+            records::upload_records,
+            records::delete_collection
+        ))
         .routes(routes!(commands::send))
         .routes(routes!(commands::list))
         .routes(routes!(commands::ack))
@@ -39,5 +43,8 @@ pub fn v1() -> OpenApiRouter<AppState> {
 }
 
 pub(crate) fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).expect("clock after 1970").as_millis() as i64
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after 1970")
+        .as_millis() as i64
 }

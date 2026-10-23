@@ -54,7 +54,10 @@ pub async fn purge(db: &PgPool) -> anyhow::Result<PurgeReport> {
         }
         for account in accounts {
             let mut tx = db.begin().await?;
-            sqlx::query("SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE").bind(account).execute(&mut *tx).await?;
+            sqlx::query("SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE")
+                .bind(account)
+                .execute(&mut *tx)
+                .await?;
             let (count, bytes): (i64, i64) = sqlx::query_as(
                 "WITH gone AS (
                      DELETE FROM records
@@ -69,18 +72,27 @@ pub async fn purge(db: &PgPool) -> anyhow::Result<PurgeReport> {
             .bind(crate::RECORD_OVERHEAD_BYTES)
             .fetch_one(&mut *tx)
             .await?;
-            sqlx::query("UPDATE accounts SET used_bytes = greatest(used_bytes - $2, 0) WHERE id = $1")
-                .bind(account)
-                .bind(bytes)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(
+                "UPDATE accounts SET used_bytes = greatest(used_bytes - $2, 0) WHERE id = $1",
+            )
+            .bind(account)
+            .bind(bytes)
+            .execute(&mut *tx)
+            .await?;
             tx.commit().await?;
             report.records += count as u64;
         }
     }
-    report.commands = sqlx::query("DELETE FROM commands WHERE expires_at < now()").execute(db).await?.rows_affected();
-    report.pairing_channels =
-        sqlx::query("DELETE FROM pairing_channels WHERE expires_at < now()").execute(db).await?.rows_affected();
-    sqlx::query("DELETE FROM invites WHERE expires_at < now() AND used_by IS NULL").execute(db).await?;
+    report.commands = sqlx::query("DELETE FROM commands WHERE expires_at < now()")
+        .execute(db)
+        .await?
+        .rows_affected();
+    report.pairing_channels = sqlx::query("DELETE FROM pairing_channels WHERE expires_at < now()")
+        .execute(db)
+        .await?
+        .rows_affected();
+    sqlx::query("DELETE FROM invites WHERE expires_at < now() AND used_by IS NULL")
+        .execute(db)
+        .await?;
     Ok(report)
 }

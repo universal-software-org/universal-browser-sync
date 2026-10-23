@@ -20,7 +20,13 @@ pub fn generate_salt() -> Vec<u8> {
 /// Returns `undefined` when the parameters are acceptable, or throws.
 #[wasm_bindgen(js_name = validateKdfParams)]
 pub fn validate_kdf_params(m_cost: u32, t_cost: u32, p_cost: u32) -> Result<(), JsError> {
-    c::KdfParams { m_cost, t_cost, p_cost }.validate().map_err(js_err)
+    c::KdfParams {
+        m_cost,
+        t_cost,
+        p_cost,
+    }
+    .validate()
+    .map_err(js_err)
 }
 
 #[wasm_bindgen(js_name = defaultKdfParams)]
@@ -35,10 +41,24 @@ pub struct LoginKeys(c::LoginKeys);
 #[wasm_bindgen]
 impl LoginKeys {
     #[wasm_bindgen(js_name = derive)]
-    pub fn derive(passphrase: &str, salt: &[u8], m_cost: u32, t_cost: u32, p_cost: u32) -> Result<LoginKeys, JsError> {
-        c::derive_login_keys(passphrase.as_bytes(), salt, &c::KdfParams { m_cost, t_cost, p_cost })
-            .map(LoginKeys)
-            .map_err(js_err)
+    pub fn derive(
+        passphrase: &str,
+        salt: &[u8],
+        m_cost: u32,
+        t_cost: u32,
+        p_cost: u32,
+    ) -> Result<LoginKeys, JsError> {
+        c::derive_login_keys(
+            passphrase.as_bytes(),
+            salt,
+            &c::KdfParams {
+                m_cost,
+                t_cost,
+                p_cost,
+            },
+        )
+        .map(LoginKeys)
+        .map_err(js_err)
     }
 
     #[wasm_bindgen(js_name = authKey)]
@@ -68,7 +88,9 @@ impl AccountKey {
 
     #[wasm_bindgen(js_name = fromBytes)]
     pub fn from_bytes(bytes: &[u8]) -> Result<AccountKey, JsError> {
-        c::AccountKey::from_slice(bytes).map(AccountKey).map_err(js_err)
+        c::AccountKey::from_slice(bytes)
+            .map(AccountKey)
+            .map_err(js_err)
     }
 
     #[wasm_bindgen(js_name = toBytes)]
@@ -95,7 +117,12 @@ impl CollectionKeys {
         self.0.encrypt(record_id, schema, plaintext)
     }
 
-    pub fn decrypt(&self, record_id: &str, schema: u16, envelope: &[u8]) -> Result<Vec<u8>, JsError> {
+    pub fn decrypt(
+        &self,
+        record_id: &str,
+        schema: u16,
+        envelope: &[u8],
+    ) -> Result<Vec<u8>, JsError> {
         self.0.decrypt(record_id, schema, envelope).map_err(js_err)
     }
 }
@@ -110,7 +137,9 @@ impl RecoveryKey {
     }
 
     pub fn parse(input: &str) -> Result<RecoveryKey, JsError> {
-        c::RecoveryKey::parse(input).map(RecoveryKey).map_err(js_err)
+        c::RecoveryKey::parse(input)
+            .map(RecoveryKey)
+            .map_err(js_err)
     }
 
     #[wasm_bindgen(js_name = toDisplay)]
@@ -141,11 +170,15 @@ pub struct PairingCode(p::PairingCode);
 impl PairingCode {
     #[wasm_bindgen(constructor)]
     pub fn new(channel_id: &str) -> Result<PairingCode, JsError> {
-        p::PairingCode::new(channel_id).map(PairingCode).map_err(js_err)
+        p::PairingCode::new(channel_id)
+            .map(PairingCode)
+            .map_err(js_err)
     }
 
     pub fn parse(input: &str) -> Result<PairingCode, JsError> {
-        p::PairingCode::parse(input).map(PairingCode).map_err(js_err)
+        p::PairingCode::parse(input)
+            .map(PairingCode)
+            .map_err(js_err)
     }
 
     #[wasm_bindgen(js_name = channelId)]
@@ -186,10 +219,24 @@ impl PairingKeypair {
     }
 
     /// `is_new_device` selects the role: `true` on the device being added.
-    pub fn finish(self, is_new_device: bool, code: &PairingCode, peer_public: &[u8]) -> Result<PairingChannel, JsError> {
-        let peer: [u8; 32] = peer_public.try_into().map_err(|_| js_err(c::Error::MalformedKey))?;
-        let role = if is_new_device { p::Role::NewDevice } else { p::Role::ExistingDevice };
-        self.0.finish(role, &code.0, &peer).map(PairingChannel).map_err(js_err)
+    pub fn finish(
+        self,
+        is_new_device: bool,
+        code: &PairingCode,
+        peer_public: &[u8],
+    ) -> Result<PairingChannel, JsError> {
+        let peer: [u8; 32] = peer_public
+            .try_into()
+            .map_err(|_| js_err(c::Error::MalformedKey))?;
+        let role = if is_new_device {
+            p::Role::NewDevice
+        } else {
+            p::Role::ExistingDevice
+        };
+        self.0
+            .finish(role, &code.0, &peer)
+            .map(PairingChannel)
+            .map_err(js_err)
     }
 }
 

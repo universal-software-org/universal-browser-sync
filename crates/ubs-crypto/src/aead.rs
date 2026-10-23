@@ -34,7 +34,13 @@ pub(crate) fn seal_with_nonce(
     plaintext: &[u8],
 ) -> Vec<u8> {
     let ct = XChaCha20Poly1305::new(key.into())
-        .encrypt(XNonce::from_slice(nonce), Payload { msg: plaintext, aad })
+        .encrypt(
+            XNonce::from_slice(nonce),
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
         .expect("XChaCha20-Poly1305 encryption cannot fail for in-memory buffers");
     let mut out = Vec::with_capacity(1 + NONCE_LEN + ct.len());
     out.push(ENVELOPE_V1);
@@ -46,7 +52,11 @@ pub(crate) fn seal_with_nonce(
 /// Size of the framed, padded plaintext for `data_len` bytes of data.
 pub(crate) fn padded_len(data_len: usize) -> usize {
     let framed = LEN_PREFIX + data_len;
-    let step = if framed <= COARSE_FROM { FINE_STEP } else { COARSE_STEP };
+    let step = if framed <= COARSE_FROM {
+        FINE_STEP
+    } else {
+        COARSE_STEP
+    };
     framed.div_ceil(step) * step
 }
 
@@ -59,7 +69,13 @@ pub(crate) fn seal_padded(key: &[u8; KEY_LEN], aad: &[u8], plaintext: &[u8]) -> 
     let mut nonce = [0u8; NONCE_LEN];
     OsRng.fill_bytes(&mut nonce);
     let ct = XChaCha20Poly1305::new(key.into())
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: &framed, aad: &v2_aad(aad) })
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: &framed,
+                aad: &v2_aad(aad),
+            },
+        )
         .expect("XChaCha20-Poly1305 encryption cannot fail for in-memory buffers");
     framed.fill(0);
     let mut out = Vec::with_capacity(1 + NONCE_LEN + ct.len());
@@ -88,10 +104,18 @@ pub(crate) fn open(key: &[u8; KEY_LEN], aad: &[u8], envelope: &[u8]) -> Result<V
     let (nonce, ct) = rest.split_at(NONCE_LEN);
     let cipher = XChaCha20Poly1305::new(key.into());
     if version == ENVELOPE_V1 {
-        return cipher.decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad }).map_err(|_| Error::Decrypt);
+        return cipher
+            .decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad })
+            .map_err(|_| Error::Decrypt);
     }
     let framed = cipher
-        .decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad: &v2_aad(aad) })
+        .decrypt(
+            XNonce::from_slice(nonce),
+            Payload {
+                msg: ct,
+                aad: &v2_aad(aad),
+            },
+        )
         .map_err(|_| Error::Decrypt)?;
     let len = framed
         .get(..LEN_PREFIX)
@@ -108,7 +132,8 @@ pub(crate) fn open(key: &[u8; KEY_LEN], aad: &[u8], envelope: &[u8]) -> Result<V
 /// Builds associated data as a domain label followed by length-prefixed fields,
 /// so that no two distinct field lists can produce the same bytes.
 pub(crate) fn aad(label: &str, fields: &[&[u8]]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(label.len() + 1 + fields.iter().map(|f| 4 + f.len()).sum::<usize>());
+    let mut out =
+        Vec::with_capacity(label.len() + 1 + fields.iter().map(|f| 4 + f.len()).sum::<usize>());
     out.extend_from_slice(label.as_bytes());
     out.push(0);
     for field in fields {
@@ -138,7 +163,9 @@ mod tests {
 
     #[test]
     fn padded_roundtrip_at_boundaries() {
-        for n in [0usize, 1, 251, 252, 253, 255, 256, 4091, 4092, 4093, 4096, 4097, 100_000] {
+        for n in [
+            0usize, 1, 251, 252, 253, 255, 256, 4091, 4092, 4093, 4096, 4097, 100_000,
+        ] {
             let data: Vec<u8> = (0..n).map(|i| i as u8).collect();
             let env = seal_padded(&KEY, b"aad", &data);
             assert_eq!(env[0], ENVELOPE_V2);

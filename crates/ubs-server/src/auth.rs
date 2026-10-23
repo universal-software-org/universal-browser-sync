@@ -51,9 +51,15 @@ pub async fn authenticate(db: &PgPool, token: &str) -> Result<DeviceAuth, ApiErr
     .ok_or(ApiError::Unauthorized)?;
     // Only write last_seen occasionally so reads stay read-only.
     if stale {
-        sqlx::query("UPDATE devices SET last_seen = now() WHERE id = $1").bind(device_id).execute(db).await?;
+        sqlx::query("UPDATE devices SET last_seen = now() WHERE id = $1")
+            .bind(device_id)
+            .execute(db)
+            .await?;
     }
-    Ok(DeviceAuth { account_id, device_id })
+    Ok(DeviceAuth {
+        account_id,
+        device_id,
+    })
 }
 
 /// A fresh 256-bit bearer token and the hash stored in place of it. The token
@@ -73,7 +79,11 @@ fn token_hash(token: &str) -> [u8; 32] {
 fn argon2() -> Argon2<'static> {
     // The client already ran a strong Argon2id over the passphrase; this second
     // hash only stops a DB leak from yielding a usable auth key, so it can be cheap.
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::new(19 * 1024, 2, 1, None).expect("valid params"))
+    Argon2::new(
+        Algorithm::Argon2id,
+        Version::V0x13,
+        Params::new(19 * 1024, 2, 1, None).expect("valid params"),
+    )
 }
 
 /// Each hash holds ~19 MiB, so the number running at once is capped; past the
@@ -85,7 +95,9 @@ fn hash_permit() -> Result<OwnedSemaphorePermit, ApiError> {
         let cpus = std::thread::available_parallelism().map_or(2, usize::from);
         Arc::new(Semaphore::new(cpus * 2))
     });
-    Arc::clone(slots).try_acquire_owned().map_err(|_| ApiError::Busy)
+    Arc::clone(slots)
+        .try_acquire_owned()
+        .map_err(|_| ApiError::Busy)
 }
 
 pub async fn hash_auth_key(auth_key: Vec<u8>) -> Result<String, ApiError> {
@@ -93,7 +105,10 @@ pub async fn hash_auth_key(auth_key: Vec<u8>) -> Result<String, ApiError> {
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let salt = SaltString::generate(&mut OsRng);
-        Ok(argon2().hash_password(&auth_key, &salt).map_err(|e| anyhow::anyhow!(e))?.to_string())
+        Ok(argon2()
+            .hash_password(&auth_key, &salt)
+            .map_err(|e| anyhow::anyhow!(e))?
+            .to_string())
     })
     .await
     .map_err(anyhow::Error::from)?
@@ -111,7 +126,10 @@ pub async fn verify_auth_key(auth_key: Vec<u8>, stored: Option<String>) -> Resul
             DUMMY
                 .get_or_init(|| {
                     let salt = SaltString::generate(&mut OsRng);
-                    argon2().hash_password(b"dummy", &salt).expect("hashing succeeds").to_string()
+                    argon2()
+                        .hash_password(b"dummy", &salt)
+                        .expect("hashing succeeds")
+                        .to_string()
                 })
                 .clone()
         });
@@ -125,7 +143,8 @@ pub async fn verify_auth_key(auth_key: Vec<u8>, stored: Option<String>) -> Resul
 /// Deterministic salt for a login that doesn't exist, so prelogin responses
 /// don't reveal which accounts exist.
 pub fn fake_salt(server_secret: &[u8], login: &str) -> Vec<u8> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(server_secret).expect("HMAC accepts any key length");
+    let mut mac =
+        <Hmac<Sha256> as Mac>::new_from_slice(server_secret).expect("HMAC accepts any key length");
     mac.update(b"ubs/prelogin-salt\0");
     mac.update(login.as_bytes());
     mac.finalize().into_bytes()[..16].to_vec()

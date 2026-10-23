@@ -27,9 +27,23 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Create an account and save the session.
-    Signup { #[arg(long)] server: String, #[arg(long)] login: String, #[arg(long, env = "UBS_PASSPHRASE")] passphrase: String },
+    Signup {
+        #[arg(long)]
+        server: String,
+        #[arg(long)]
+        login: String,
+        #[arg(long, env = "UBS_PASSPHRASE")]
+        passphrase: String,
+    },
     /// Log in as a new device and save the session.
-    Login { #[arg(long)] server: String, #[arg(long)] login: String, #[arg(long, env = "UBS_PASSPHRASE")] passphrase: String },
+    Login {
+        #[arg(long)]
+        server: String,
+        #[arg(long)]
+        login: String,
+        #[arg(long, env = "UBS_PASSPHRASE")]
+        passphrase: String,
+    },
     /// Recover an account with its recovery key, setting a new passphrase (UBS_PASSPHRASE).
     Recover {
         #[arg(long)]
@@ -52,7 +66,10 @@ enum Command {
         revoke_others: bool,
     },
     /// Add this machine as a new device by pairing with a signed-in device.
-    PairNew { #[arg(long)] server: String },
+    PairNew {
+        #[arg(long)]
+        server: String,
+    },
     /// Approve a pairing code shown on a new device.
     PairApprove {
         code: String,
@@ -68,15 +85,33 @@ enum Command {
     Collections,
     /// Encrypt and upload a record. The record ID is derived from `natural_id`
     /// unless `--raw-id` is given (e.g. tabs records, whose ID is the device ID).
-    Put { collection: String, natural_id: String, data: String, #[arg(long)] raw_id: bool },
+    Put {
+        collection: String,
+        natural_id: String,
+        data: String,
+        #[arg(long)]
+        raw_id: bool,
+    },
     /// Print this device's ID.
     DeviceId,
     /// Send a tab to another device of the account.
-    SendTab { device: String, url: String, #[arg(long, default_value = "")] title: String },
+    SendTab {
+        device: String,
+        url: String,
+        #[arg(long, default_value = "")]
+        title: String,
+    },
     /// Show (and with --ack, acknowledge) commands sent to this device.
-    Commands { #[arg(long)] ack: bool },
+    Commands {
+        #[arg(long)]
+        ack: bool,
+    },
     /// Download and decrypt all records in a collection.
-    Get { collection: String, #[arg(long, default_value_t = 0)] since: i64 },
+    Get {
+        collection: String,
+        #[arg(long, default_value_t = 0)]
+        since: i64,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -88,7 +123,10 @@ struct SavedSession {
 }
 
 fn device() -> DeviceMeta {
-    DeviceMeta { name: format!("ubs-cli on {}", std::env::consts::OS), browser: Browser::Other }
+    DeviceMeta {
+        name: format!("ubs-cli on {}", std::env::consts::OS),
+        browser: Browser::Other,
+    }
 }
 
 fn save(path: &PathBuf, server: &str, s: &Session) -> anyhow::Result<()> {
@@ -99,12 +137,16 @@ fn save(path: &PathBuf, server: &str, s: &Session) -> anyhow::Result<()> {
         account_key: STANDARD.encode(s.account_key.as_bytes()),
     };
     std::fs::write(path, serde_json::to_vec_pretty(&saved)?)?;
-    eprintln!("session saved to {} (contains the unlocked account key)", path.display());
+    eprintln!(
+        "session saved to {} (contains the unlocked account key)",
+        path.display()
+    );
     Ok(())
 }
 
 fn load(path: &PathBuf) -> anyhow::Result<Session> {
-    let saved: SavedSession = serde_json::from_slice(&std::fs::read(path).context("no session; run signup or login")?)?;
+    let saved: SavedSession =
+        serde_json::from_slice(&std::fs::read(path).context("no session; run signup or login")?)?;
     Ok(Session {
         client: Client::new(&saved.server).with_token(&saved.device_token),
         device_id: saved.device_id,
@@ -117,22 +159,50 @@ fn load(path: &PathBuf) -> anyhow::Result<Session> {
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        Command::Signup { server, login, passphrase } => {
-            let (session, recovery) = Session::signup(Client::new(&server), &login, &passphrase, device()).await?;
+        Command::Signup {
+            server,
+            login,
+            passphrase,
+        } => {
+            let (session, recovery) =
+                Session::signup(Client::new(&server), &login, &passphrase, device()).await?;
             println!("Recovery key (store it somewhere safe, it is shown once):\n{recovery}");
             save(&cli.session, &server, &session)?;
         }
-        Command::Login { server, login, passphrase } => {
-            let session = Session::login(Client::new(&server), &login, &passphrase, device()).await?;
+        Command::Login {
+            server,
+            login,
+            passphrase,
+        } => {
+            let session =
+                Session::login(Client::new(&server), &login, &passphrase, device()).await?;
             save(&cli.session, &server, &session)?;
         }
-        Command::Recover { server, login, recovery_key, passphrase } => {
-            let session = Session::recover(Client::new(&server), &login, &recovery_key, &passphrase, device()).await?;
+        Command::Recover {
+            server,
+            login,
+            recovery_key,
+            passphrase,
+        } => {
+            let session = Session::recover(
+                Client::new(&server),
+                &login,
+                &recovery_key,
+                &passphrase,
+                device(),
+            )
+            .await?;
             println!("Recovered; the passphrase is now the one you gave.");
             save(&cli.session, &server, &session)?;
         }
-        Command::ChangePassphrase { current, new, revoke_others } => {
-            load(&cli.session)?.change_passphrase(&current, &new, revoke_others).await?;
+        Command::ChangePassphrase {
+            current,
+            new,
+            revoke_others,
+        } => {
+            load(&cli.session)?
+                .change_passphrase(&current, &new, revoke_others)
+                .await?;
             println!("Passphrase changed.");
         }
         Command::PairNew { server } => {
@@ -159,7 +229,10 @@ async fn main() -> anyhow::Result<()> {
         Command::PairApprove { code, yes } => {
             let session = load(&cli.session)?;
             let approval = session.join_pairing(&code).await?;
-            let name = approval.new_device.as_ref().map_or("Unnamed device", |d| d.name.as_str());
+            let name = approval
+                .new_device
+                .as_ref()
+                .map_or("Unnamed device", |d| d.name.as_str());
             println!("New device: {name}\nCode: {}", approval.sas());
             if !yes {
                 eprint!("Does the new device show the same code? [y/N] ");
@@ -172,8 +245,19 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Devices => {
             for d in load(&cli.session)?.devices().await? {
-                let (browser, name) = d.meta.as_ref().map_or(("?".to_string(), "Unnamed device"), |m| (format!("{:?}", m.browser), m.name.as_str()));
-                println!("{}{}  {}  {}", if d.current { "* " } else { "  " }, d.id, browser, name);
+                let (browser, name) = d
+                    .meta
+                    .as_ref()
+                    .map_or(("?".to_string(), "Unnamed device"), |m| {
+                        (format!("{:?}", m.browser), m.name.as_str())
+                    });
+                println!(
+                    "{}{}  {}  {}",
+                    if d.current { "* " } else { "  " },
+                    d.id,
+                    browser,
+                    name
+                );
             }
         }
         Command::DeviceId => println!("{}", load(&cli.session)?.device_id),
@@ -186,7 +270,10 @@ async fn main() -> anyhow::Result<()> {
             let s = load(&cli.session)?;
             for (command, opened) in s.receive_commands().await? {
                 match opened {
-                    Ok(tab) => println!("{}\t{}\t{}\t{}", command.id, tab.sender_name, tab.url, tab.title),
+                    Ok(tab) => println!(
+                        "{}\t{}\t{}\t{}",
+                        command.id, tab.sender_name, tab.url, tab.title
+                    ),
                     Err(e) => println!("{}\t<unreadable: {e}>", command.id),
                 }
                 if ack {
@@ -200,16 +287,33 @@ async fn main() -> anyhow::Result<()> {
                 println!("{}\t{}", c.name, c.last_modified);
             }
         }
-        Command::Put { collection, natural_id, data, raw_id } => {
+        Command::Put {
+            collection,
+            natural_id,
+            data,
+            raw_id,
+        } => {
             let s = load(&cli.session)?;
-            let id = if raw_id { natural_id } else { s.account_key.collection_keys(&collection).record_id(&natural_id) };
-            let result = s.push(&collection, &[(id.clone(), Some(data.into_bytes()))], None).await?;
+            let id = if raw_id {
+                natural_id
+            } else {
+                s.account_key
+                    .collection_keys(&collection)
+                    .record_id(&natural_id)
+            };
+            let result = s
+                .push(&collection, &[(id.clone(), Some(data.into_bytes()))], None)
+                .await?;
             println!("{id}\t{}", result.modified);
         }
         Command::Get { collection, since } => {
             let pulled = load(&cli.session)?.pull(&collection, since, None).await?;
             for r in pulled.records {
-                let data = if r.deleted { "<deleted>".into() } else { String::from_utf8_lossy(&r.data).into_owned() };
+                let data = if r.deleted {
+                    "<deleted>".into()
+                } else {
+                    String::from_utf8_lossy(&r.data).into_owned()
+                };
                 println!("{}\t{}\t{data}", r.id, r.modified);
             }
         }

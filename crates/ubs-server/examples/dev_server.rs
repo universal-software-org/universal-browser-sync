@@ -16,8 +16,13 @@ use ubs_server::{AppState, MIGRATOR, Settings};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt().with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into())).init();
-    let port: u16 = std::env::var("UBS_DEV_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8080);
+    tracing_subscriber::fmt()
+        .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()))
+        .init();
+    let port: u16 = std::env::var("UBS_DEV_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(8080);
     let ephemeral = std::env::var("UBS_DEV_EPHEMERAL").is_ok_and(|v| v == "1");
 
     let mut settings = PgSettings::default();
@@ -43,7 +48,11 @@ async fn main() -> anyhow::Result<()> {
         server_secret: b"dev-only-secret-dev-only-secret-dev".to_vec(),
         registration: Registration::Open,
         // Tests sign up many accounts quickly from one address.
-        limits: Limits { auth_requests_per_minute: 100_000, requests_per_minute: 1_000_000, ..Limits::default() },
+        limits: Limits {
+            auth_requests_per_minute: 100_000,
+            requests_per_minute: 1_000_000,
+            ..Limits::default()
+        },
         trust_proxy: false,
     };
     let (router, _) = ubs_server::app(AppState::new(db, settings));
@@ -51,12 +60,16 @@ async fn main() -> anyhow::Result<()> {
     println!("UBS_DEV_SERVER_READY http://{}", listener.local_addr()?);
 
     let shutdown = async {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("SIGTERM handler");
         tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
     };
-    axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
-        .with_graceful_shutdown(shutdown)
-        .await?;
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await?;
     pg.stop().await?;
     Ok(())
 }

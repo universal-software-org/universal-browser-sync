@@ -3,40 +3,70 @@ use std::collections::HashSet;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use ubs_proto::{CollectionInfo, PageCursor, PushMessage, Record, RecordPage, RecordQuery, RecordUpload, UploadResult};
+use ubs_proto::{
+    CollectionInfo, PageCursor, PushMessage, Record, RecordPage, RecordQuery, RecordUpload,
+    UploadResult,
+};
 use uuid::Uuid;
 
 use super::now_ms;
-use crate::{AppState, RECORD_OVERHEAD_BYTES};
 use crate::auth::DeviceAuth;
 use crate::cbor::Cbor;
 use crate::error::{ApiError, ApiResult, ErrorBody};
 use crate::push::{self, Event};
+use crate::{AppState, RECORD_OVERHEAD_BYTES};
 
 pub const IF_UNMODIFIED_SINCE: &str = "x-if-unmodified-since";
 
 fn validate_collection(name: &str) -> ApiResult<()> {
     let ok = (1..=32).contains(&name.len())
-        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
-    if ok { Ok(()) } else { Err(ApiError::bad_request("collection names are 1-32 chars of [a-z0-9_-]")) }
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+    if ok {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request(
+            "collection names are 1-32 chars of [a-z0-9_-]",
+        ))
+    }
 }
 
 fn validate_record_id(id: &str) -> ApiResult<()> {
     let ok = (1..=64).contains(&id.len())
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.'));
-    if ok { Ok(()) } else { Err(ApiError::bad_request("record IDs are 1-64 chars of [A-Za-z0-9_-:.]")) }
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.'));
+    if ok {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request(
+            "record IDs are 1-64 chars of [A-Za-z0-9_-:.]",
+        ))
+    }
 }
 
 /// Lists the account's collections with their last-modified times.
 #[utoipa::path(get, path = "/collections", tag = "records", security(("device_token" = [])),
     responses((status = 200, body = Vec<CollectionInfo>)))]
-pub async fn list_collections(State(state): State<AppState>, auth: DeviceAuth) -> ApiResult<Json<Vec<CollectionInfo>>> {
-    let rows: Vec<(String, i64)> =
-        sqlx::query_as("SELECT name, last_modified FROM collections WHERE account_id = $1 ORDER BY name")
-            .bind(auth.account_id)
-            .fetch_all(&state.db)
-            .await?;
-    Ok(Json(rows.into_iter().map(|(name, last_modified)| CollectionInfo { name, last_modified }).collect()))
+pub async fn list_collections(
+    State(state): State<AppState>,
+    auth: DeviceAuth,
+) -> ApiResult<Json<Vec<CollectionInfo>>> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT name, last_modified FROM collections WHERE account_id = $1 ORDER BY name",
+    )
+    .bind(auth.account_id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|(name, last_modified)| CollectionInfo {
+                name,
+                last_modified,
+            })
+            .collect(),
+    ))
 }
 
 /// Returns records changed after a cursor, oldest first, one page at a time.
@@ -51,18 +81,24 @@ pub async fn get_records(
 ) -> ApiResult<Cbor<RecordPage>> {
     validate_collection(&name)?;
     let limits = &state.settings.limits;
-    let limit = query.limit.unwrap_or(limits.default_page_size).clamp(1, limits.max_page_size);
+    let limit = query
+        .limit
+        .unwrap_or(limits.default_page_size)
+        .clamp(1, limits.max_page_size);
 
     let mut tx = state.db.begin().await?;
     // Read the collection timestamp and records in one snapshot so they agree.
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY").execute(&mut *tx).await?;
-    let last_modified: i64 =
-        sqlx::query_scalar("SELECT last_modified FROM collections WHERE account_id = $1 AND name = $2")
-            .bind(auth.account_id)
-            .bind(&name)
-            .fetch_optional(&mut *tx)
-            .await?
-            .unwrap_or(0);
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let last_modified: i64 = sqlx::query_scalar(
+        "SELECT last_modified FROM collections WHERE account_id = $1 AND name = $2",
+    )
+    .bind(auth.account_id)
+    .bind(&name)
+    .fetch_optional(&mut *tx)
+    .await?
+    .unwrap_or(0);
     let mut rows: Vec<(String, i64, i16, bool, Vec<u8>)> = sqlx::query_as(
         "SELECT id, modified, schema, deleted, payload FROM records
          WHERE account_id = $1 AND collection = $2
@@ -83,13 +119,28 @@ pub async fn get_records(
     let has_more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
     let next = has_more
-        .then(|| rows.last().map(|(id, modified, ..)| PageCursor { since: *modified, after_id: id.clone() }))
+        .then(|| {
+            rows.last().map(|(id, modified, ..)| PageCursor {
+                since: *modified,
+                after_id: id.clone(),
+            })
+        })
         .flatten();
     let records = rows
         .into_iter()
-        .map(|(id, modified, schema, deleted, payload)| Record { id, modified, schema: schema as u16, deleted, payload })
+        .map(|(id, modified, schema, deleted, payload)| Record {
+            id,
+            modified,
+            schema: schema as u16,
+            deleted,
+            payload,
+        })
         .collect();
-    Ok(Cbor(RecordPage { records, last_modified, next }))
+    Ok(Cbor(RecordPage {
+        records,
+        last_modified,
+        next,
+    }))
 }
 
 /// Upserts a batch of records and tombstones. Every record in the batch gets
@@ -125,18 +176,20 @@ pub async fn upload_records(
     let mut tx = state.db.begin().await?;
     // Locking the account row serializes writers per account, which keeps
     // timestamps monotonic and makes the precondition check race-free.
-    let (account_last, used, quota): (i64, i64, Option<i64>) =
-        sqlx::query_as("SELECT last_modified, used_bytes, quota_bytes FROM accounts WHERE id = $1 FOR UPDATE")
-            .bind(auth.account_id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let (account_last, used, quota): (i64, i64, Option<i64>) = sqlx::query_as(
+        "SELECT last_modified, used_bytes, quota_bytes FROM accounts WHERE id = $1 FOR UPDATE",
+    )
+    .bind(auth.account_id)
+    .fetch_one(&mut *tx)
+    .await?;
     if let Some(since) = if_unmodified_since {
-        let collection_last: Option<i64> =
-            sqlx::query_scalar("SELECT last_modified FROM collections WHERE account_id = $1 AND name = $2")
-                .bind(auth.account_id)
-                .bind(&name)
-                .fetch_optional(&mut *tx)
-                .await?;
+        let collection_last: Option<i64> = sqlx::query_scalar(
+            "SELECT last_modified FROM collections WHERE account_id = $1 AND name = $2",
+        )
+        .bind(auth.account_id)
+        .bind(&name)
+        .fetch_optional(&mut *tx)
+        .await?;
         if collection_last.is_some_and(|last| last > since) {
             return Err(ApiError::PreconditionFailed);
         }
@@ -163,12 +216,14 @@ pub async fn upload_records(
     }
 
     let modified = now_ms().max(account_last + 1);
-    sqlx::query("UPDATE accounts SET last_modified = $2, used_bytes = greatest($3, 0) WHERE id = $1")
-        .bind(auth.account_id)
-        .bind(modified)
-        .bind(used_after)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE accounts SET last_modified = $2, used_bytes = greatest($3, 0) WHERE id = $1",
+    )
+    .bind(auth.account_id)
+    .bind(modified)
+    .bind(used_after)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "INSERT INTO collections (account_id, name, last_modified) VALUES ($1, $2, $3)
          ON CONFLICT (account_id, name) DO UPDATE SET last_modified = EXCLUDED.last_modified",
@@ -193,16 +248,25 @@ fn validate_batch(state: &AppState, batch: &[RecordUpload]) -> ApiResult<()> {
         return Err(ApiError::bad_request("batch is empty"));
     }
     if batch.len() > limits.max_records_per_batch {
-        return Err(ApiError::PayloadTooLarge(format!("at most {} records per batch", limits.max_records_per_batch)));
+        return Err(ApiError::PayloadTooLarge(format!(
+            "at most {} records per batch",
+            limits.max_records_per_batch
+        )));
     }
     let mut seen = HashSet::with_capacity(batch.len());
     for record in batch {
         validate_record_id(&record.id)?;
         if !seen.insert(record.id.as_str()) {
-            return Err(ApiError::bad_request(format!("record {} appears twice in the batch", record.id)));
+            return Err(ApiError::bad_request(format!(
+                "record {} appears twice in the batch",
+                record.id
+            )));
         }
         if record.payload.len() > limits.max_record_bytes {
-            return Err(ApiError::PayloadTooLarge(format!("record {} exceeds {} bytes", record.id, limits.max_record_bytes)));
+            return Err(ApiError::PayloadTooLarge(format!(
+                "record {} exceeds {} bytes",
+                record.id, limits.max_record_bytes
+            )));
         }
         if record
             .ttl_secs
@@ -214,7 +278,10 @@ fn validate_batch(state: &AppState, batch: &[RecordUpload]) -> ApiResult<()> {
             )));
         }
         if !record.deleted && record.payload.is_empty() {
-            return Err(ApiError::bad_request(format!("record {} has an empty payload", record.id)));
+            return Err(ApiError::bad_request(format!(
+                "record {} has an empty payload",
+                record.id
+            )));
         }
     }
     Ok(())
@@ -271,7 +338,10 @@ pub async fn delete_collection(
 ) -> ApiResult<StatusCode> {
     validate_collection(&name)?;
     let mut tx = state.db.begin().await?;
-    sqlx::query("SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE").bind(auth.account_id).execute(&mut *tx).await?;
+    sqlx::query("SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE")
+        .bind(auth.account_id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         "UPDATE accounts SET used_bytes = greatest(used_bytes - (
              SELECT coalesce(sum(octet_length(payload) + $3), 0)::bigint FROM records WHERE account_id = $1 AND collection = $2
@@ -293,7 +363,22 @@ pub async fn delete_collection(
 }
 
 /// Tells the account's other devices that `collection` changed.
-async fn notify_changed(tx: &mut sqlx::PgConnection, auth: DeviceAuth, collection: &str) -> ApiResult<()> {
-    let message = PushMessage::Changed { collections: vec![collection.to_owned()] };
-    push::notify(tx, &Event { account: auth.account_id, target: None, exclude: Some(auth.device_id), message }).await
+async fn notify_changed(
+    tx: &mut sqlx::PgConnection,
+    auth: DeviceAuth,
+    collection: &str,
+) -> ApiResult<()> {
+    let message = PushMessage::Changed {
+        collections: vec![collection.to_owned()],
+    };
+    push::notify(
+        tx,
+        &Event {
+            account: auth.account_id,
+            target: None,
+            exclude: Some(auth.device_id),
+            message,
+        },
+    )
+    .await
 }

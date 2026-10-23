@@ -25,20 +25,39 @@ fn login_keys_are_deterministic_and_separated() {
 #[test]
 fn weak_or_absurd_kdf_params_are_rejected() {
     let weak = [
-        KdfParams { m_cost: 1024, ..KdfParams::MIN },
-        KdfParams { t_cost: 1, ..KdfParams::MIN },
-        KdfParams { p_cost: 0, ..KdfParams::MIN },
-        KdfParams { m_cost: 4 * 1024 * 1024, ..KdfParams::MIN },
+        KdfParams {
+            m_cost: 1024,
+            ..KdfParams::MIN
+        },
+        KdfParams {
+            t_cost: 1,
+            ..KdfParams::MIN
+        },
+        KdfParams {
+            p_cost: 0,
+            ..KdfParams::MIN
+        },
+        KdfParams {
+            m_cost: 4 * 1024 * 1024,
+            ..KdfParams::MIN
+        },
     ];
     for params in weak {
-        assert_eq!(derive_login_keys(b"pw", &SALT, &params).err(), Some(Error::WeakKdfParams), "{params:?}");
+        assert_eq!(
+            derive_login_keys(b"pw", &SALT, &params).err(),
+            Some(Error::WeakKdfParams),
+            "{params:?}"
+        );
     }
     assert!(KdfParams::default().validate().is_ok());
 }
 
 #[test]
 fn rejects_wrong_salt_length() {
-    assert_eq!(derive_login_keys(b"pw", &SALT[..8], &fast_params()).err(), Some(Error::InvalidSalt));
+    assert_eq!(
+        derive_login_keys(b"pw", &SALT[..8], &fast_params()).err(),
+        Some(Error::InvalidSalt)
+    );
 }
 
 #[test]
@@ -52,7 +71,10 @@ fn recovery_key_roundtrip_and_wrap() {
 
     let ak = AccountKey::generate();
     let wrapped = rk.kek().wrap(&ak);
-    assert_eq!(parsed.kek().unwrap(&wrapped).unwrap().as_bytes(), ak.as_bytes());
+    assert_eq!(
+        parsed.kek().unwrap(&wrapped).unwrap().as_bytes(),
+        ak.as_bytes()
+    );
     assert!(RecoveryKey::parse("not-a-key").is_err());
 
     // The auth key is stable, and independent of the wrapping key.
@@ -66,7 +88,10 @@ fn record_roundtrip() {
     let keys = ak.collection_keys("history");
     let id = keys.record_id("https://example.com/");
     let ct = keys.encrypt(&id, 1, b"{\"title\":\"Example\"}");
-    assert_eq!(keys.decrypt(&id, 1, &ct).unwrap(), b"{\"title\":\"Example\"}");
+    assert_eq!(
+        keys.decrypt(&id, 1, &ct).unwrap(),
+        b"{\"title\":\"Example\"}"
+    );
     // Random nonces: encrypting twice gives different ciphertexts.
     assert_ne!(ct, keys.encrypt(&id, 1, b"{\"title\":\"Example\"}"));
 }
@@ -77,12 +102,28 @@ fn record_ciphertext_is_bound_to_its_slot() {
     let history = ak.collection_keys("history");
     let ct = history.encrypt("rec-a", 1, b"secret");
 
-    assert_eq!(history.decrypt("rec-b", 1, &ct).unwrap_err(), Error::Decrypt, "moved to other record");
-    assert_eq!(history.decrypt("rec-a", 2, &ct).unwrap_err(), Error::Decrypt, "schema version changed");
+    assert_eq!(
+        history.decrypt("rec-b", 1, &ct).unwrap_err(),
+        Error::Decrypt,
+        "moved to other record"
+    );
+    assert_eq!(
+        history.decrypt("rec-a", 2, &ct).unwrap_err(),
+        Error::Decrypt,
+        "schema version changed"
+    );
     let tabs = ak.collection_keys("tabs");
-    assert_eq!(tabs.decrypt("rec-a", 1, &ct).unwrap_err(), Error::Decrypt, "moved to other collection");
+    assert_eq!(
+        tabs.decrypt("rec-a", 1, &ct).unwrap_err(),
+        Error::Decrypt,
+        "moved to other collection"
+    );
     let other = AccountKey::generate().collection_keys("history");
-    assert_eq!(other.decrypt("rec-a", 1, &ct).unwrap_err(), Error::Decrypt, "other account");
+    assert_eq!(
+        other.decrypt("rec-a", 1, &ct).unwrap_err(),
+        Error::Decrypt,
+        "other account"
+    );
 }
 
 #[test]
@@ -93,24 +134,49 @@ fn tampered_envelopes_are_rejected() {
     for i in [1, 10, 25, ct.len() - 1] {
         let mut bad = ct.clone();
         bad[i] ^= 0x01;
-        assert_eq!(keys.decrypt("id", 1, &bad).unwrap_err(), Error::Decrypt, "flipped byte {i}");
+        assert_eq!(
+            keys.decrypt("id", 1, &bad).unwrap_err(),
+            Error::Decrypt,
+            "flipped byte {i}"
+        );
     }
     let mut bad_version = ct.clone();
     bad_version[0] = 9;
-    assert_eq!(keys.decrypt("id", 1, &bad_version).unwrap_err(), Error::UnsupportedVersion(9));
+    assert_eq!(
+        keys.decrypt("id", 1, &bad_version).unwrap_err(),
+        Error::UnsupportedVersion(9)
+    );
     bad_version[0] = 1; // a padded envelope relabelled as unpadded
-    assert_eq!(keys.decrypt("id", 1, &bad_version).unwrap_err(), Error::Decrypt);
-    assert_eq!(keys.decrypt("id", 1, &ct[..20]).unwrap_err(), Error::MalformedEnvelope);
-    assert_eq!(keys.decrypt("id", 1, &[]).unwrap_err(), Error::MalformedEnvelope);
+    assert_eq!(
+        keys.decrypt("id", 1, &bad_version).unwrap_err(),
+        Error::Decrypt
+    );
+    assert_eq!(
+        keys.decrypt("id", 1, &ct[..20]).unwrap_err(),
+        Error::MalformedEnvelope
+    );
+    assert_eq!(
+        keys.decrypt("id", 1, &[]).unwrap_err(),
+        Error::MalformedEnvelope
+    );
 }
 
 #[test]
 fn record_ids_are_stable_per_account_and_collection() {
     let ak = AccountKey::from_bytes([7; 32]);
     let h = ak.collection_keys("history");
-    assert_eq!(h.record_id("https://a.example/"), h.record_id("https://a.example/"));
-    assert_ne!(h.record_id("https://a.example/"), h.record_id("https://b.example/"));
-    assert_ne!(h.record_id("https://a.example/"), ak.collection_keys("tabs").record_id("https://a.example/"));
+    assert_eq!(
+        h.record_id("https://a.example/"),
+        h.record_id("https://a.example/")
+    );
+    assert_ne!(
+        h.record_id("https://a.example/"),
+        h.record_id("https://b.example/")
+    );
+    assert_ne!(
+        h.record_id("https://a.example/"),
+        ak.collection_keys("tabs").record_id("https://a.example/")
+    );
     assert_eq!(h.record_id("x").len(), 22);
 }
 
@@ -124,8 +190,12 @@ fn pairing_transfers_account_key() {
     let existing = PairingKeypair::generate();
     let (new_pub, existing_pub) = (new_dev.public_bytes(), existing.public_bytes());
 
-    let new_chan = new_dev.finish(Role::NewDevice, &code, &existing_pub).unwrap();
-    let existing_chan = existing.finish(Role::ExistingDevice, &scanned, &new_pub).unwrap();
+    let new_chan = new_dev
+        .finish(Role::NewDevice, &code, &existing_pub)
+        .unwrap();
+    let existing_chan = existing
+        .finish(Role::ExistingDevice, &scanned, &new_pub)
+        .unwrap();
     assert_eq!(new_chan.sas(), existing_chan.sas());
     assert_eq!(new_chan.sas().len(), 6);
 
@@ -148,10 +218,14 @@ fn pairing_resists_server_key_substitution() {
     let mitm = PairingKeypair::generate();
     let mitm_pub = mitm.public_bytes();
     let mitm_guess = PairingCode::parse(&format!("chan.{}", "A".repeat(26))).unwrap();
-    let mitm_chan = mitm.finish(Role::ExistingDevice, &mitm_guess, &new_pub).unwrap();
+    let mitm_chan = mitm
+        .finish(Role::ExistingDevice, &mitm_guess, &new_pub)
+        .unwrap();
 
     let new_chan = new_dev.finish(Role::NewDevice, &code, &mitm_pub).unwrap();
-    let existing_chan = existing.finish(Role::ExistingDevice, &code, &new_pub).unwrap();
+    let existing_chan = existing
+        .finish(Role::ExistingDevice, &code, &new_pub)
+        .unwrap();
 
     let forged = mitm_chan.seal(&[0u8; 32]);
     assert_eq!(new_chan.open(&forged).unwrap_err(), Error::Decrypt);
@@ -180,7 +254,8 @@ pub mod vectors {
     pub const PASSPHRASE: &[u8] = b"correct horse battery staple";
     pub const SALT: [u8; 16] = *b"0123456789abcdef";
     pub const ACCOUNT_KEY: [u8; 32] = [0x42; 32];
-    pub const AUTH_KEY_HEX: &str = "c420c48d662134a25e90873c3622c3245ec2f0f63ff6807a4677060f5a3292e1";
+    pub const AUTH_KEY_HEX: &str =
+        "c420c48d662134a25e90873c3622c3245ec2f0f63ff6807a4677060f5a3292e1";
     pub const HISTORY_RECORD_ID: &str = "hXSO3QCYOkpQR2CxIBfD67";
 }
 
@@ -188,7 +263,9 @@ pub mod vectors {
 fn known_answer_vectors() {
     let keys = derive_login_keys(vectors::PASSPHRASE, &vectors::SALT, &KdfParams::MIN).unwrap();
     let ak = AccountKey::from_bytes(vectors::ACCOUNT_KEY);
-    let id = ak.collection_keys("history").record_id("https://example.com/");
+    let id = ak
+        .collection_keys("history")
+        .record_id("https://example.com/");
     assert_eq!(hex::encode(*keys.auth_key), vectors::AUTH_KEY_HEX);
     assert_eq!(id, vectors::HISTORY_RECORD_ID);
 }
@@ -202,7 +279,10 @@ fn records_written_by_older_clients_still_decrypt() {
         "0183c83504a1a3e90eebd8040d0b08758fbdcc1c7c60ac7e43bb5d6fd2fe105cd690b62145f3d7938e46e53bc54898997e50c4bf7765375b3a7bb5dbcd9f4c10e0fa",
     )
     .unwrap();
-    assert_eq!(keys.decrypt("rec-1", 1, &v1).unwrap(), b"v1 envelope compatibility");
+    assert_eq!(
+        keys.decrypt("rec-1", 1, &v1).unwrap(),
+        b"v1 envelope compatibility"
+    );
 }
 
 #[test]
@@ -211,7 +291,11 @@ fn new_records_are_padded_to_a_bucket() {
     let short = keys.encrypt("a", 1, b"https://a.example/");
     let longer = keys.encrypt("a", 1, &[b'x'; 200]);
     assert_eq!(short[0], 2);
-    assert_eq!(short.len(), longer.len(), "different lengths, same bucket, same size");
+    assert_eq!(
+        short.len(),
+        longer.len(),
+        "different lengths, same bucket, same size"
+    );
     assert_eq!(short.len(), 1 + 24 + 256 + 16);
 }
 
@@ -220,16 +304,26 @@ fn device_info_travels_under_the_pairing_code() {
     let code = PairingCode::new("CHANNEL").unwrap();
     let typed = PairingCode::parse(&code.to_string()).unwrap();
     let sealed = code.seal_device_info(b"{\"name\":\"Work laptop\",\"browser\":\"firefox\"}");
-    assert_eq!(typed.open_device_info(&sealed).unwrap(), b"{\"name\":\"Work laptop\",\"browser\":\"firefox\"}");
+    assert_eq!(
+        typed.open_device_info(&sealed).unwrap(),
+        b"{\"name\":\"Work laptop\",\"browser\":\"firefox\"}"
+    );
     assert_eq!(sealed.len(), 1 + 24 + 256 + 16, "padded");
 
     // The server knows the channel but not the secret.
     let guess = PairingCode::new("CHANNEL").unwrap();
     assert_eq!(guess.open_device_info(&sealed).unwrap_err(), Error::Decrypt);
     // A sealed blob cannot be replayed on another channel, even with the same secret.
-    let other_channel = PairingCode::parse(&code.to_string().replacen("CHANNEL", "OTHER", 1)).unwrap();
-    assert_eq!(other_channel.open_device_info(&sealed).unwrap_err(), Error::Decrypt);
+    let other_channel =
+        PairingCode::parse(&code.to_string().replacen("CHANNEL", "OTHER", 1)).unwrap();
+    assert_eq!(
+        other_channel.open_device_info(&sealed).unwrap_err(),
+        Error::Decrypt
+    );
     let mut tampered = sealed.clone();
     *tampered.last_mut().unwrap() ^= 1;
-    assert_eq!(typed.open_device_info(&tampered).unwrap_err(), Error::Decrypt);
+    assert_eq!(
+        typed.open_device_info(&tampered).unwrap_err(),
+        Error::Decrypt
+    );
 }
