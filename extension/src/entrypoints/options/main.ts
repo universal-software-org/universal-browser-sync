@@ -2,7 +2,7 @@ import '@/lib/ui.css';
 import qrcode from 'qrcode-generator';
 import { browser } from 'wxt/browser';
 
-import { busy, h, render } from '@/lib/dom';
+import { busy, h, render, timeAgo } from '@/lib/dom';
 import { type Credentials, type SignedInStatus, send } from '@/lib/messages';
 
 const root = document.querySelector<HTMLElement>('#app')!;
@@ -38,6 +38,7 @@ async function renderSignedIn(status: SignedInStatus): Promise<void> {
       renderStaySignedIn(status, unlocked),
       await renderCollectionToggles(),
       unlocked ? renderAddDevice() : null,
+      unlocked ? await renderDevices() : null,
       unlocked ? renderChangePassphrase() : null,
       unlocked ? await renderUsage() : null,
       unlocked ? renderDeleteAccount(status.login) : null,
@@ -85,6 +86,49 @@ function renderStaySignedIn(status: SignedInStatus, unlocked: boolean): HTMLElem
   );
 }
 
+/** Other devices on the account, each removable. */
+async function renderDevices(): Promise<HTMLElement> {
+  const section = h('fieldset', { className: 'stack' }, h('legend', { textContent: 'Devices' }));
+  const error = h('div', { className: 'error' });
+  const draw = async () => {
+    const devices = await send('listDevices', {});
+    const rows = devices.map((d) => {
+      const remove = h('button', { className: 'danger', textContent: 'Remove' });
+      remove.onclick = async () => {
+        if (!confirm(`Remove ${d.name}? It is signed out and stops syncing.`)) return;
+        remove.disabled = true;
+        error.textContent = '';
+        try {
+          await send('removeDevice', { deviceId: d.id });
+          await draw();
+        } catch (err) {
+          error.textContent = message(err);
+          remove.disabled = false;
+        }
+      };
+      return h(
+        'div',
+        { className: 'row' },
+        h(
+          'div',
+          {},
+          h('div', { textContent: d.current ? `${d.name} (this device)` : d.name }),
+          h('div', { className: 'muted', textContent: `${d.browser} · last seen ${timeAgo(d.last_seen)}` }),
+        ),
+        d.current ? null : remove,
+      );
+    });
+    section.replaceChildren(h('legend', { textContent: 'Devices' }), ...rows, error);
+  };
+  try {
+    await draw();
+  } catch (err) {
+    error.textContent = message(err);
+    section.append(error);
+  }
+  return section;
+}
+
 async function renderCollectionToggles(): Promise<HTMLElement> {
   let settings = await send('getSettings', {});
   const error = h('div', { className: 'error' });
@@ -101,7 +145,15 @@ async function renderCollectionToggles(): Promise<HTMLElement> {
     };
     return h('label', { className: 'check' }, box, COLLECTION_LABELS[name]);
   });
-  return h('fieldset', { className: 'stack' }, h('legend', { textContent: 'Sync on this device' }), ...boxes, error);
+  const none = !settings.tabs && !settings.history && !settings.bookmarks;
+  return h(
+    'fieldset',
+    { className: 'stack' },
+    h('legend', { textContent: 'Sync on this device' }),
+    none ? h('div', { className: 'muted', textContent: 'Nothing syncs on this device yet. Choose what to sync.' }) : null,
+    ...boxes,
+    error,
+  );
 }
 
 /** Existing device: approve a new one by its pairing code. */

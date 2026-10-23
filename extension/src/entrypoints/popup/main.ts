@@ -7,6 +7,44 @@ import { type SignedInStatus, send } from '@/lib/messages';
 
 const root = document.querySelector<HTMLElement>('#app')!;
 
+const settingsButton = () =>
+  h('button', {
+    textContent: 'Settings',
+    onclick: () => void browser.runtime.openOptionsPage().then(() => window.close()),
+  });
+
+/** Devices whose tab list the user folded; remembered between popup openings. */
+const COLLAPSED_KEY = 'collapsedDevices';
+function loadCollapsed(): Set<string> {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? '[]') as string[]);
+  } catch {
+    return new Set();
+  }
+}
+function saveCollapsed(ids: Set<string>): void {
+  try {
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...ids]));
+  } catch {
+    // Not remembered; the list still works.
+  }
+}
+
+/** A site's icon, or a letter badge when it has none or cannot be loaded. */
+function siteIcon(url: string, favIconUrl?: string): HTMLElement {
+  let host = '';
+  try {
+    host = new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    // Keep the empty host.
+  }
+  const badge = h('span', { className: 'badge', textContent: (host[0] ?? '•').toUpperCase() });
+  if (!favIconUrl) return badge;
+  const img = h('img', { src: favIconUrl, alt: '', referrerPolicy: 'no-referrer' });
+  img.onerror = () => img.replaceWith(badge);
+  return img;
+}
+
 async function refresh(): Promise<void> {
   const status = await send('getStatus', {});
   if (status.state === 'signedOut') return renderSignedOut();
@@ -44,7 +82,13 @@ function renderLocked(status: SignedInStatus): void {
       await refresh();
     });
   };
-  render(root, h('h1', { textContent: 'Sync is locked' }), h('p', { className: 'muted', textContent: status.login }), form);
+  render(
+    root,
+    h('h1', { textContent: 'Sync is locked' }),
+    h('p', { className: 'muted', textContent: status.login }),
+    form,
+    h('div', { className: 'row' }, settingsButton()),
+  );
 }
 
 async function renderUnlocked(status: SignedInStatus): Promise<void> {
@@ -70,7 +114,7 @@ async function renderUnlocked(status: SignedInStatus): Promise<void> {
 
   render(
     root,
-    h('div', { className: 'row' }, h('h1', { textContent: 'Universal Browser Sync' }), lockButton),
+    h('div', { className: 'row' }, h('h1', { textContent: 'Universal Browser Sync' }), h('div', { className: 'row' }, settingsButton(), lockButton)),
     h('div', { className: 'row' }, syncLine, syncButton),
     sendSection,
     h('h2', { textContent: 'Tabs on other devices' }),
@@ -114,35 +158,47 @@ async function renderTabs(section: HTMLElement): Promise<void> {
     render(section, h('p', { className: 'muted', textContent: 'No other devices have synced tabs yet.' }));
     return;
   }
+  const collapsed = loadCollapsed();
   render(
     section,
-    ...devices.flatMap((d) => [
-      h('h3', { textContent: `${d.deviceName} · ${timeAgo(d.updated)}` }),
-      h(
-        'ul',
-        { className: 'tabs' },
-        ...d.windows.flat().map((t) =>
-          h(
-            'li',
-            {},
+    ...devices.map((d) => {
+      const details = h(
+        'details',
+        { open: !collapsed.has(d.deviceId) },
+        h('summary', { textContent: `${d.deviceName} · ${timeAgo(d.updated)} · ${d.windows.flat().length} tabs` }),
+        h(
+          'ul',
+          { className: 'tabs' },
+          ...d.windows.flat().map((t) =>
             h(
-              'a',
-              {
-                href: t.url,
-                title: t.url,
-                onclick: (e: MouseEvent) => {
-                  e.preventDefault();
-                  // Re-checked here: only plain web pages are opened.
-                  if (isSyncableUrl(t.url)) void browser.tabs.create({ url: t.url });
+              'li',
+              {},
+              h(
+                'a',
+                {
+                  href: t.url,
+                  title: t.url,
+                  onclick: (e: MouseEvent) => {
+                    e.preventDefault();
+                    // Re-checked here: only plain web pages are opened.
+                    if (isSyncableUrl(t.url)) void browser.tabs.create({ url: t.url });
+                  },
                 },
-              },
-              t.favIconUrl ? h('img', { src: t.favIconUrl, alt: '', referrerPolicy: 'no-referrer' }) : null,
-              t.title,
+                siteIcon(t.url, t.favIconUrl),
+                t.title,
+              ),
             ),
           ),
         ),
-      ),
-    ]),
+      );
+      details.ontoggle = () => {
+        const ids = loadCollapsed();
+        if (details.open) ids.delete(d.deviceId);
+        else ids.add(d.deviceId);
+        saveCollapsed(ids);
+      };
+      return details;
+    }),
   );
 }
 

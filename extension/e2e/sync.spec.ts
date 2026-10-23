@@ -74,6 +74,11 @@ async function signUpInBrowser(server: string, login: string): Promise<string> {
   await expect(options.locator('.recovery')).toHaveText(/^([A-Z2-7]{4}-){12}[A-Z2-7]{4}$/, { timeout: 30_000 });
   await options.getByRole('button', { name: 'I saved it' }).click();
   await expect(options.getByText(`Signed in as ${login}`)).toBeVisible();
+  // A new device syncs nothing until the user opts in.
+  for (const name of ['Open tabs', 'History (last 90 days)', 'Bookmarks']) {
+    await expect(options.getByLabel(name)).not.toBeChecked();
+    await options.getByLabel(name).check();
+  }
   await options.close();
   return extensionUrl;
 }
@@ -116,7 +121,7 @@ test('sign up in the browser and exchange tabs with a CLI device', async () => {
   await popup.goto(`${extensionUrl}/popup.html`);
   await popup.getByRole('button', { name: 'Sync now' }).click();
   await expect(popup.getByText('Synced just now')).toBeVisible();
-  await expect(popup.getByRole('heading', { name: /^CLI laptop/ })).toBeVisible();
+  await expect(popup.locator('summary', { hasText: /^CLI laptop/ })).toBeVisible();
   await expect(popup.getByRole('link', { name: 'From the CLI' })).toHaveAttribute('href', 'https://example.org/from-cli');
 
   // 4. The CLI decrypts the browser's snapshot.

@@ -6,7 +6,7 @@ import { AccountManager } from '@/background/account';
 import { Syncer } from '@/background/sync';
 import { LoginKeys } from '@/crypto';
 import { persistedKeyItem } from '@/lib/keystore';
-import { accountItem, accountKeyItem } from '@/lib/storage';
+import { accountItem, accountKeyItem, collectionSettingsItem } from '@/lib/storage';
 
 import { FakeBookmarks } from './fake-bookmarks';
 import { PASSPHRASE, addDevice, serverUrl, uniqueLogin } from './helpers';
@@ -152,10 +152,16 @@ describe('Syncer', () => {
     expect(outcome.error).toBeUndefined();
   });
 
+  it('starts a new device with nothing syncing', async () => {
+    await new AccountManager('firefox').signup(creds(uniqueLogin()));
+    expect(await collectionSettingsItem.getValue()).toEqual({ tabs: false, history: false, bookmarks: false });
+  });
+
   it('signs out locally when another device revokes this one', async () => {
     const login = uniqueLogin();
     const account = new AccountManager('firefox');
     await account.signup(creds(login));
+    await collectionSettingsItem.setValue({ tabs: true, history: false, bookmarks: false });
     const { deviceId, deviceToken } = (await accountItem.getValue())!;
     // Revoke ourselves through the API, as another device's UI would.
     await new SyncClient(serverUrl(), deviceToken).revokeDevice(deviceId);

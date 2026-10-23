@@ -87,6 +87,19 @@ export class Controller {
       },
       getRemoteTabs: async () => Object.values(await remoteTabsItem.getValue()).sort((a, b) => b.updated - a.updated),
       getDevices: async () => (await devicesItem.getValue()).filter((d) => !d.current),
+      listDevices: async () => {
+        await this.refreshDevices();
+        return devicesItem.getValue();
+      },
+      removeDevice: async ({ deviceId }) => {
+        const { client } = await this.account.requireUnlocked();
+        if ((await devicesItem.getValue()).some((d) => d.id === deviceId && d.current)) {
+          throw new Error('Use "Sign out of this device" to remove this device');
+        }
+        await client.revokeDevice(deviceId);
+        await this.refreshDevices();
+        return {};
+      },
       getSettings: () => collectionSettingsItem.getValue(),
       recover: async (req) => {
         await this.account.recover(req);

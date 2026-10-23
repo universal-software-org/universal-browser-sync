@@ -39,6 +39,10 @@ interface Protocol {
   getRemoteTabs: { req: object; res: TabsRecord[] };
   /** Other devices on the account (excluding this one). */
   getDevices: { req: object; res: Device[] };
+  /** Every device on the account, this one included (refreshed from the server). */
+  listDevices: { req: object; res: Device[] };
+  /** Signs another device out of the account. */
+  removeDevice: { req: { deviceId: string }; res: object };
   sendTab: { req: { deviceId: string; url: string; title: string }; res: object };
   getSettings: { req: object; res: CollectionSettings };
   recover: { req: Credentials & { recoveryKey: string }; res: object };

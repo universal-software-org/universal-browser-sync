@@ -15,6 +15,7 @@ import {
   accountItem,
   accountKeyItem,
   clearAccountData,
+  collectionSettingsItem,
   lastSyncItem,
 } from '@/lib/storage';
 
@@ -354,6 +355,8 @@ export class AccountManager {
       kdf: s.kdf,
       wrappedAk: s.session.wrapped_ak,
     });
+    // A new device starts with nothing syncing; the user opts in from the options page.
+    await collectionSettingsItem.setValue({ tabs: false, history: false, bookmarks: false });
     this.setKey(accountKey);
     await this.saveKey();
   }
