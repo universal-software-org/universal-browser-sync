@@ -26,7 +26,7 @@ Check it is up: `curl http://127.0.0.1:8080/healthz` prints `ok`.
 
 The extension accepts `http://` for `localhost`, private IP ranges
 (`10/8`, `172.16/12`, `192.168/16`), link-local addresses, bare names such as
-`tower`, and `.local`, `.lan` and `.home.arpa` names. Anything else must use
+`tower`, and `.local` names. Anything else must use
 `https://`. Your records stay end-to-end encrypted, but over http the device
 token and login are visible to the network and replies can be altered, so the
 extension shows a warning whenever the server is not `localhost` or https. Use

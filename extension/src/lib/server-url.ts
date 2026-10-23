@@ -10,7 +10,7 @@ export function isLoopbackHost(hostname: string): boolean {
   return h === 'localhost' || h === '[::1]' || /^127(\.\d{1,3}){3}$/.test(h);
 }
 
-/** Loopback, private ranges (RFC 1918, link-local, IPv6 ULA) and local-only names. Not proof the address is private, only a guard against mistakes. */
+/** Loopback, private ranges (RFC 1918, link-local, IPv6 ULA) and local-only names (no dot, or `.local`). Not proof the address is private, only a guard against mistakes. */
 export function isPrivateHost(hostname: string): boolean {
   const h = hostname.toLowerCase();
   if (isLoopbackHost(h)) return true;
@@ -22,7 +22,7 @@ export function isPrivateHost(hostname: string): boolean {
   }
   if (h.startsWith('[')) return /^\[(f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(h);
   // A bare name such as "tower" can only be resolved on the local network.
-  return !h.includes('.') || /\.(local|lan|home\.arpa|internal)$/.test(h);
+  return !h.includes('.') || h.endsWith('.local');
 }
 
 /** Plain http to something other than this machine: allowed, but worth a warning. */

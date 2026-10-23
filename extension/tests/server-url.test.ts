@@ -16,8 +16,6 @@ describe('isPrivateHost', () => {
     '[fe80::1]',
     'tower',
     'nas.local',
-    'box.lan',
-    'x.home.arpa',
   ])('allows %s', (host) => expect(isPrivateHost(host)).toBe(true));
 
   it.each([
