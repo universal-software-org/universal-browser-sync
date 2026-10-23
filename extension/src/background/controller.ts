@@ -201,6 +201,8 @@ export class Controller {
   private async afterSync(): Promise<void> {
     if (!(await accountItem.getValue())) return this.afterSignOut();
     await this.refreshDevices();
+    // Without a working push channel, the periodic sync is also how send-tab commands arrive.
+    await this.processCommands();
   }
 
   private async afterSignOut(): Promise<void> {
