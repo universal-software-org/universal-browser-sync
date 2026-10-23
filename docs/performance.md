@@ -38,6 +38,9 @@ commit after `a7faefd`.
 
 ### Users at normal activity (`ramp`)
 
+Measured before the WebSocket buffer fix described below; latency and
+throughput are unchanged by it, memory is not.
+
 | users | browsers | req/s | upload p99 | pull p99 | push p99 | server CPU | server memory |
 |---|---|---|---|---|---|---|---|
 | 1,000 | 2,000 | 123 | 17 ms | 9 ms | 17 ms | 0.06 cores | 275 MiB |
@@ -86,13 +89,19 @@ affected.
 
 ## What limits one server
 
-1. **Memory per push channel: about 130 KiB.** This is the first wall: about
-   80,000 open channels (40,000 two-browser users) fill 10 GB. Nearly all of
-   it is the WebSocket library's default buffers (tungstenite allocates a
-   128 KiB read buffer per connection up front), while push messages are a
-   few dozen bytes and capped at 4 KiB. Setting a smaller `read_buffer_size`
-   and `write_buffer_size` on the `WebSocketUpgrade` in `push::ws` should cut
-   this by more than 10×; not changed yet.
+1. **Memory per push channel: was about 130 KiB, now about 8.6 KiB.** The
+   WebSocket library allocated a 128 KiB read buffer per connection up front,
+   while push messages are a few dozen bytes. `push::ws` now asks for a 4 KiB
+   read buffer and unbuffered writes. Measured again:
+
+   | browsers connected | server memory before | after |
+   |---|---|---|
+   | 2,000 | 275 MiB | 30 MiB |
+   | 10,000 | 1.3 GB | 97 MiB |
+   | 20,000 | 2.6 GB | 181 MiB |
+
+   Latency was unchanged. At this rate 100,000 open channels need under 1 GB,
+   so memory no longer limits a server before the database does.
 2. **Database round trips, at about 4,000 req/s.** With a pool of 20, past
    about 3,000–4,000 req/s, requests wait 2–3 s for a database connection
    while the server uses only 2 CPU cores. A pool of 60 gave 34% more
@@ -104,14 +113,13 @@ affected.
    the excess cleanly.
 
 At the modelled activity, a user makes about 0.12 requests per second, so
-4,000 req/s corresponds to roughly 30,000 active users per server, and memory
-caps it near 40,000. Idle browsers sync every 5 minutes, about a tenth of
-that load, which leaves memory per connection as the binding limit.
+4,000 req/s corresponds to roughly 30,000 active users per server. Idle
+browsers sync every 5 minutes, about a tenth of that load. Since the buffer
+fix, database throughput, not memory, is the binding limit.
 
 ## Scaling past one server
 
-- **Tune first.** Shrink the WebSocket buffers (point 1). Raise
-  `UBS_DB_MAX_CONNECTIONS` to what Postgres can take. Tune Postgres itself:
+- **Tune first.** Raise `UBS_DB_MAX_CONNECTIONS` to what Postgres can take. Tune Postgres itself:
   `shared_buffers`, `synchronous_commit`, faster storage.
 - **Then add replicas.** Replicas share Postgres and spread connections and
   CPU. They don't add database throughput, because every write still goes

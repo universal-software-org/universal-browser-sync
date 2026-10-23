@@ -147,8 +147,16 @@ impl Drop for Subscription {
 
 /// `GET /v1/ws`: push channel. See [`ClientMessage`] for the handshake.
 pub async fn ws(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+    // Push traffic is a few small messages, but a server holds one channel per
+    // browser. The library's defaults (a 128 KiB read buffer allocated up front)
+    // made each idle channel cost ~130 KiB.
     upgrade
         .max_message_size(4096)
+        .read_buffer_size(4096)
+        // Messages are written as they're sent; nothing is worth batching.
+        .write_buffer_size(0)
+        // Writes only pile up while the socket is failing; don't let them grow without bound.
+        .max_write_buffer_size(64 * 1024)
         .on_upgrade(move |socket| session(state, socket))
 }
 
