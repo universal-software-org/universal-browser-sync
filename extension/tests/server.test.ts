@@ -32,3 +32,28 @@ describe('probeServer', () => {
     expect((await probeServer('https://x', reply(502))).message).toContain('HTTP 502');
   });
 });
+
+describe('probeServer version handshake', () => {
+  /** Answers /healthz with ok and /v1/info with `info` (a status, or a JSON body). */
+  const serverWith = (info: number | object) =>
+    (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/healthz')) return { status: 200, ok: true, type: 'basic', text: async () => 'ok' } as Response;
+      return typeof info === 'number'
+        ? ({ status: info, ok: false, type: 'basic', text: async () => '' } as Response)
+        : ({ status: 200, ok: true, type: 'basic', text: async () => JSON.stringify(info) } as Response);
+    }) as typeof fetch;
+
+  it('accepts a server speaking the same API, or one that predates /v1/info', async () => {
+    expect((await probeServer('https://x', serverWith({ api: 1, server: '0.1.0', min_client: '0.1.0' }))).state).toBe(
+      'ok',
+    );
+    expect((await probeServer('https://x', serverWith(404))).state).toBe('ok');
+    expect((await probeServer('https://x', serverWith({ nonsense: true }))).state).toBe('ok');
+  });
+
+  it('says which side to update', async () => {
+    expect((await probeServer('https://x', serverWith({ api: 2 }))).message).toContain('Update the extension');
+    expect((await probeServer('https://x', serverWith({ api: 0 }))).message).toContain('Update the server');
+  });
+});

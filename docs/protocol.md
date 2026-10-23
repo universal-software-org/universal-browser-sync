@@ -8,6 +8,31 @@ as raw bytes. Errors are JSON `{ "error": code, "message": text }`.
 
 Authenticated endpoints take `Authorization: Bearer <device token>`.
 
+## Versioning
+
+- Every path starts with `/v1`. `GET /v1/info` (no authentication) returns
+  `{ "api": 1, "server": "<release>", "min_client": "<version>" }`: the protocol
+  generation, the server's release and the oldest client it accepts.
+- Clients send `X-UBS-Client: extension/<version>` (or `cli/<version>`). A client
+  older than `min_client` gets `426` with the error code `client_too_old`. A
+  missing or unreadable header is always allowed, so curl, scripts and clients
+  that predate the header keep working.
+- The extension compares `api` with the generation it supports and says whether
+  the extension or the server needs updating. A server without `/v1/info` is
+  treated as older, and works until a call actually fails.
+
+Rules that keep mismatches harmless:
+
+1. Changes within `/v1` are additive: new endpoints, new optional fields and
+   new error codes.
+2. A breaking change adds `/v2`. The server serves both until `min_client` is
+   raised past the last client that needs `/v1`.
+3. Database migrations are additive for one release, so an older replica or a
+   rollback of the server binary keeps working.
+4. A new record schema or envelope version is written only once every supported
+   client can read it. Clients skip records they cannot read rather than
+   failing.
+
 ## Accounts and devices
 
 | | |

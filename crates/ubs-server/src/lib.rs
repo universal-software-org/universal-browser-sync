@@ -13,6 +13,7 @@ pub mod maintenance;
 pub mod metrics;
 pub mod push;
 pub mod routes;
+pub mod version;
 
 use std::sync::Arc;
 
@@ -90,6 +91,7 @@ pub fn app(state: AppState) -> (Router, utoipa::openapi::OpenApi) {
         .split_for_parts();
     let router = router
         .route("/healthz", get(healthz))
+        .layer(middleware::from_fn(version::check_client))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             limits::rate_limit,

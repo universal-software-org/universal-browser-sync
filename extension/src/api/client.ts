@@ -4,6 +4,10 @@
 import { Decoder, Encoder } from 'cbor-x';
 import createClient from 'openapi-fetch';
 
+import { browser } from 'wxt/browser';
+
+import { parseVersion } from '@/lib/version';
+
 import type { components, paths } from './schema';
 
 type Schemas = components['schemas'];
@@ -35,6 +39,19 @@ export type PairingCreated = Schemas['PairingCreated'];
 const cborOptions = { useRecords: false, tagUint8Array: false, mapsAsObjects: true, int64AsNumber: true } as const;
 const encoder = new Encoder(cborOptions);
 const decoder = new Decoder(cborOptions);
+
+/** The protocol generation (`/v1`) this client speaks. The server reports its own at `/v1/info`. */
+export const SUPPORTED_API = 1;
+
+/** Sent with every request so a server that has outgrown this client can say so (426). */
+export function clientHeader(): string | null {
+  try {
+    const version = browser.runtime.getManifest().version;
+    return parseVersion(version) ? `extension/${version}` : null;
+  } catch {
+    return null;
+  }
+}
 
 /** A request that gets no answer in this long is abandoned, so a half-dead connection can't hang a sync. */
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -90,14 +107,14 @@ export class SyncClient {
       baseUrl: baseUrl.replace(/\/+$/, ''),
       fetch: (request) => withTimeout(fetch, REQUEST_TIMEOUT_MS)(request),
     });
-    if (token) {
-      this.json.use({
-        onRequest: ({ request }) => {
-          request.headers.set('Authorization', `Bearer ${token}`);
-          return request;
-        },
-      });
-    }
+    this.json.use({
+      onRequest: ({ request }) => {
+        const client = clientHeader();
+        if (client) request.headers.set('X-UBS-Client', client);
+        if (token) request.headers.set('Authorization', `Bearer ${token}`);
+        return request;
+      },
+    });
   }
 
   withToken(token: string): SyncClient {
@@ -112,6 +129,10 @@ export class SyncClient {
       throw new ApiError(response.status, body.error ?? '', body.message ?? '');
     }
     return data as T;
+  }
+
+  info(): Promise<Schemas['ServerInfo']> {
+    return this.unwrap(this.json.GET('/v1/info'));
   }
 
   prelogin(login: string): Promise<PreloginResponse> {
@@ -205,6 +226,8 @@ export class SyncClient {
   private async raw(path: string, init: RequestInit = {}): Promise<Response> {
     const headers = new Headers(init.headers);
     if (this.token) headers.set('Authorization', `Bearer ${this.token}`);
+    const client = clientHeader();
+    if (client) headers.set('X-UBS-Client', client);
     const timeout = init.body ? UPLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
     const resp = await withTimeout(fetch, timeout)(`${this.baseUrl.replace(/\/+$/, '')}/v1${path}`, {
       ...init,

@@ -793,6 +793,27 @@
         ]
       }
     },
+    "/v1/info": {
+      "get": {
+        "tags": [
+          "meta"
+        ],
+        "summary": "Server version and the client versions it supports.",
+        "operationId": "info",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerInfo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/pairing": {
       "post": {
         "tags": [
@@ -1644,6 +1665,31 @@
           "wrapped_ak_recovery": {
             "type": "string",
             "format": "byte"
+          }
+        }
+      },
+      "ServerInfo": {
+        "type": "object",
+        "description": "What a client needs to know about this server before it signs in.",
+        "required": [
+          "api",
+          "server",
+          "min_client"
+        ],
+        "properties": {
+          "api": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Protocol generation; the `/v1` in every path.",
+            "minimum": 0
+          },
+          "min_client": {
+            "type": "string",
+            "description": "The oldest client version this server accepts."
+          },
+          "server": {
+            "type": "string",
+            "description": "This server's release version."
           }
         }
       },

@@ -29,6 +29,8 @@ pub enum ApiError {
     RateLimited,
     #[error("server is busy; retry shortly")]
     Busy,
+    #[error("{0}")]
+    ClientTooOld(String),
     #[error("not found")]
     NotFound,
     #[error("{1}")]
@@ -58,6 +60,7 @@ impl ApiError {
             ApiError::QuotaExceeded => (StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"),
             ApiError::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             ApiError::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
+            ApiError::ClientTooOld(_) => (StatusCode::UPGRADE_REQUIRED, "client_too_old"),
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             ApiError::Conflict(code, _) => (StatusCode::CONFLICT, code),
             ApiError::PreconditionFailed => (StatusCode::PRECONDITION_FAILED, "modified_since"),

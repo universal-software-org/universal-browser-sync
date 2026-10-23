@@ -80,7 +80,11 @@ impl Client {
     }
 
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
-        let req = self.http.request(method, format!("{}/v1{path}", self.base));
+        let req = self
+            .http
+            .request(method, format!("{}/v1{path}", self.base))
+            // Lets a server that has outgrown this client say so (426) instead of failing obscurely.
+            .header("X-UBS-Client", concat!("cli/", env!("CARGO_PKG_VERSION")));
         match &self.token {
             Some(token) => req.bearer_auth(token),
             None => req,

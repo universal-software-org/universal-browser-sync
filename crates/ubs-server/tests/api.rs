@@ -242,6 +242,7 @@ async fn api() {
         revoked_sender_commands_dropped(&pg),
     )
     .await;
+    scenario("version handshake", version_handshake(&pg)).await;
     scenario("rate limiting", rate_limits(&pg)).await;
     scenario("push connection cap", push_connection_cap(&pg)).await;
     scenario("purge of expired data", purge(&pg)).await;
@@ -511,6 +512,41 @@ async fn revoked_sender_commands_dropped(pg: &Postgres) {
     let inbox = b.client.commands().await.unwrap();
     assert_eq!(inbox.len(), 1);
     assert_eq!(inbox[0].payload, b"open fine");
+}
+
+async fn version_handshake(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let http = reqwest::Client::new();
+
+    // The server describes itself without any credentials.
+    let info: serde_json::Value = http
+        .get(format!("{}/v1/info", srv.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(info["api"], 1);
+    assert_eq!(info["server"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(info["min_client"], ubs_server::version::MIN_CLIENT_VERSION);
+
+    let get = |client: Option<&'static str>| {
+        let mut req = http.get(format!("{}/v1/info", srv.url));
+        if let Some(c) = client {
+            req = req.header("X-UBS-Client", c);
+        }
+        async move { req.send().await.unwrap() }
+    };
+    // Old clients are told to update; current, newer and header-less clients are not.
+    let old = get(Some("extension/0.0.1")).await;
+    assert_eq!(old.status(), 426);
+    let body: serde_json::Value = old.json().await.unwrap();
+    assert_eq!(body["error"], "client_too_old");
+    assert_eq!(get(Some("extension/0.1.0")).await.status(), 200);
+    assert_eq!(get(Some("extension/99.0.0")).await.status(), 200);
+    assert_eq!(get(Some("something-else")).await.status(), 200);
+    assert_eq!(get(None).await.status(), 200);
 }
 
 async fn rate_limits(pg: &Postgres) {

@@ -294,6 +294,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Server version and the client versions it supports. */
+        get: operations["info"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/pairing": {
         parameters: {
             query?: never;
@@ -608,6 +625,18 @@ export interface components {
         RecoverStartResponse: {
             /** Format: byte */
             wrapped_ak_recovery: string;
+        };
+        /** @description What a client needs to know about this server before it signs in. */
+        ServerInfo: {
+            /**
+             * Format: int32
+             * @description Protocol generation; the `/v1` in every path.
+             */
+            api: number;
+            /** @description The oldest client version this server accepts. */
+            min_client: string;
+            /** @description This server's release version. */
+            server: string;
         };
         /** @description Returned by signup and login: everything a device needs to unlock and sync. */
         SessionResponse: {
@@ -1180,6 +1209,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    info: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerInfo"];
                 };
             };
         };

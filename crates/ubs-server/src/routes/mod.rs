@@ -12,8 +12,30 @@ use utoipa_axum::routes;
 
 use crate::{AppState, push};
 
+/// What a client needs to know about this server before it signs in.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct ServerInfo {
+    /// Protocol generation; the `/v1` in every path.
+    api: u32,
+    /// This server's release version.
+    server: &'static str,
+    /// The oldest client version this server accepts.
+    min_client: &'static str,
+}
+
+/// Server version and the client versions it supports.
+#[utoipa::path(get, path = "/info", tag = "meta", responses((status = 200, body = ServerInfo)))]
+pub async fn info() -> axum::Json<ServerInfo> {
+    axum::Json(ServerInfo {
+        api: crate::version::API_VERSION,
+        server: env!("CARGO_PKG_VERSION"),
+        min_client: crate::version::MIN_CLIENT_VERSION,
+    })
+}
+
 pub fn v1() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
+        .routes(routes!(info))
         .routes(routes!(accounts::prelogin))
         .routes(routes!(accounts::signup, accounts::delete_account))
         .routes(routes!(accounts::login))

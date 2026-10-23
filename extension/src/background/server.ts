@@ -1,6 +1,8 @@
 // Is the sync server reachable? Backs the check mark next to the server address.
 import { browser } from 'wxt/browser';
 
+import { SUPPORTED_API } from '@/api/client';
+
 import { normalizeServerUrl } from './account';
 
 export interface ServerCheck {
@@ -35,13 +37,37 @@ export async function probeServer(origin: string, fetchImpl: typeof fetch = fetc
     if (!resp.ok) return { state: 'error', message: `The server answered HTTP ${resp.status}.` };
     if ((await resp.text()).trim() !== 'ok')
       return { state: 'error', message: 'Reached a web server, but it is not a sync server.' };
-    return { state: 'ok', message: 'Server reachable.' };
+    const mismatch = await apiMismatch(origin, fetchImpl, controller.signal);
+    return mismatch ?? { state: 'ok', message: 'Server reachable.' };
   } catch (err) {
     const timedOut = err instanceof DOMException && err.name === 'AbortError';
     return { state: 'error', message: timedOut ? 'The server did not answer in time.' : 'Cannot reach the server.' };
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Compares the server's protocol generation with ours. A server without `/v1/info`
+ * predates the handshake, and anything unreadable is not worth blocking sign-in over,
+ * so only a clear answer from the server counts.
+ */
+async function apiMismatch(origin: string, fetchImpl: typeof fetch, signal: AbortSignal): Promise<ServerCheck | null> {
+  try {
+    const resp = await fetchImpl(`${origin}/v1/info`, { cache: 'no-store', redirect: 'manual', signal });
+    if (!resp.ok) return null;
+    const info = JSON.parse(await resp.text()) as { api?: unknown };
+    if (typeof info.api !== 'number') return null;
+    if (info.api > SUPPORTED_API) {
+      return { state: 'error', message: 'This server is newer than this extension. Update the extension.' };
+    }
+    if (info.api < SUPPORTED_API) {
+      return { state: 'error', message: 'This server is older than this extension. Update the server.' };
+    }
+  } catch {
+    // Not reporting a version is not an error.
+  }
+  return null;
 }
 
 /** Checks `serverUrl`. Needs the browser's permission for the origin first. */
