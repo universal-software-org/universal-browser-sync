@@ -2,6 +2,7 @@ import '@/lib/ui.css';
 import qrcode from 'qrcode-generator';
 import { browser } from 'wxt/browser';
 
+import { INSECURE_WARNING, isInsecureServer } from '@/lib/server-url';
 import { brandTitle, busy, h, render, timeAgo } from '@/lib/dom';
 import { knownServers } from '@/lib/known-servers';
 import { scanQr } from '@/lib/qr-scan';
@@ -474,6 +475,7 @@ interface ServerBlock {
 function serverBlock(serverUrl: HTMLInputElement): ServerBlock {
   const mark = h('span', { className: 'status', textContent: '○', title: 'Not checked yet' });
   const note = h('div', { className: 'muted' });
+  const insecure = h('div', { className: 'error', hidden: true, textContent: INSECURE_WARNING });
   const checkButton = h('button', { type: 'button', textContent: 'Check' });
   const text = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -506,6 +508,11 @@ function serverBlock(serverUrl: HTMLInputElement): ServerBlock {
     });
     void access.then((granted) => (granted ? check() : undefined));
   };
+  const warn = () => {
+    insecure.hidden = !isInsecureServer(serverUrl.value);
+  };
+  warn();
+  serverUrl.addEventListener('input', warn);
   serverUrl.addEventListener('change', () => void check());
   void check(); // silent: reports "press Check" if the browser has not granted access yet
 
@@ -514,6 +521,7 @@ function serverBlock(serverUrl: HTMLInputElement): ServerBlock {
     { className: 'stack' },
     h('label', {}, 'Server', h('div', { className: 'server-row' }, serverUrl, mark, checkButton)),
     note,
+    insecure,
   );
   return { element };
 }

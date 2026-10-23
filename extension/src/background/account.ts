@@ -4,6 +4,7 @@
 //   store the wrapped account key plus KDF inputs locally.
 // - unlock: re-derive the KEK locally and unwrap; works offline.
 // - lock: forget the account key. logout: also revoke this device.
+import { isPrivateHost } from '@/lib/server-url';
 import { type AccountKeys, ApiError, type NewPassphrase, type SessionResponse, SyncClient } from '@/api/client';
 import {
   AccountKey,
@@ -46,9 +47,8 @@ function deriveKeys(passphrase: string, salt: Uint8Array, kdf: KdfParams): Login
 
 function normalizeServerUrl(url: string): string {
   const parsed = new URL(url.trim());
-  const local = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
-  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && local)) {
-    throw new Error('The server must use https:// (http:// is allowed only for localhost)');
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isPrivateHost(parsed.hostname))) {
+    throw new Error('The server must use https:// (http:// is allowed only on your local network)');
   }
   return parsed.origin;
 }

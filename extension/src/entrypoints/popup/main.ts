@@ -4,6 +4,7 @@ import { browser } from 'wxt/browser';
 import { isSyncableUrl } from '@/collections/tabs';
 import { brandTitle, busy, h, render, timeAgo } from '@/lib/dom';
 import { type SignedInStatus, send } from '@/lib/messages';
+import { isInsecureServer } from '@/lib/server-url';
 
 const root = document.querySelector<HTMLElement>('#app')!;
 
@@ -139,6 +140,11 @@ async function renderUnlocked(status: SignedInStatus): Promise<void> {
       h('div', { className: 'row' }, settingsButton(), lockButton),
     ),
     h('div', { className: 'sync-line' }, syncLine, syncButton),
+    h('div', {
+      className: 'error',
+      hidden: !isInsecureServer(status.serverUrl),
+      textContent: 'Not encrypted in transit: this server uses http://.',
+    }),
     sendSection,
     h('h2', { textContent: 'Tabs on other devices' }),
     tabsSection,

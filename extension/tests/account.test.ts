@@ -129,7 +129,7 @@ describe('AccountManager', () => {
     expect((await account.status()).state).toBe('unlocked');
   });
 
-  it('refuses plain http for anything but localhost', async () => {
+  it('refuses plain http to a public address', async () => {
     const account = new AccountManager('firefox');
     await expect(account.signup({ ...creds(uniqueLogin()), serverUrl: 'http://sync.example.com' })).rejects.toThrow(
       /https/,

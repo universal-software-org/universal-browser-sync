@@ -15,12 +15,22 @@ compose file builds from the folder it sits in. Postgres keeps its data in
 `./pgdata` there.
 
 This runs Postgres and the server, with the API on `127.0.0.1:8080` and
-metrics on `127.0.0.1:9100`. Browsers require HTTPS for any server except
-`localhost`. Either put your own reverse proxy in front of port 8080, or add
+metrics on `127.0.0.1:9100`. The extension requires HTTPS for any server except
+`localhost` and local-network addresses (see below). Either put your own reverse proxy in front of port 8080, or add
 `--profile tls` to also run Caddy, which obtains a certificate for
 `UBS_DOMAIN` automatically (ports 80 and 443 must reach it).
 
 Check it is up: `curl http://127.0.0.1:8080/healthz` prints `ok`.
+
+### Plain http on a local network
+
+The extension accepts `http://` for `localhost`, private IP ranges
+(`10/8`, `172.16/12`, `192.168/16`), link-local addresses, bare names such as
+`tower`, and `.local`, `.lan` and `.home.arpa` names. Anything else must use
+`https://`. Your records stay end-to-end encrypted, but over http the device
+token and login are visible to the network and replies can be altered, so the
+extension shows a warning whenever the server is not `localhost` or https. Use
+http only on a network you trust, and a tunnel or TLS proxy everywhere else.
 
 ### Unraid (Compose Manager)
 

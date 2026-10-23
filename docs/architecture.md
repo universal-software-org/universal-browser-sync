@@ -191,7 +191,7 @@ limitations in the [README](../README.md#known-limitations).
 ## Deployment
 
 One server binary and Postgres, typically behind a reverse proxy that
-terminates TLS. Browsers require HTTPS for any server except `localhost`.
+terminates TLS. The extension requires HTTPS except for `localhost` and local-network addresses, which get a warning.
 Registration can be open, invite-only or closed, which is what allows the same
 code to serve a private instance or a hosted one. Configuration, operations
 and scaling notes are in [self-hosting.md](self-hosting.md).

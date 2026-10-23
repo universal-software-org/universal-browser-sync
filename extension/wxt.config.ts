@@ -12,7 +12,11 @@ export default defineConfig({
     // prompt (headless browsers cannot click it). Release builds request the
     // chosen server's origin at runtime from the options page.
     host_permissions: mode === 'production' ? [] : ['http://localhost/*', 'http://127.0.0.1/*'],
-    optional_host_permissions: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*'],
+    // Match patterns cannot express private IP ranges, so plain http is declared
+    // broadly here and restricted to local-network addresses in the code
+    // (`lib/server-url.ts`). Nothing is granted until the user approves the
+    // prompt for one server's origin.
+    optional_host_permissions: ['https://*/*', 'http://*/*'],
     content_security_policy: {
       extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
     },
