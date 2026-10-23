@@ -26,6 +26,10 @@
     --hover: #2a2c31;
   }
 }
+/* Author display rules (e.g. label { display: flex }) would otherwise beat the built-in hidden style. */
+[hidden] {
+  display: none !important;
+}
 body {
   margin: 0;
   background: var(--bg);
