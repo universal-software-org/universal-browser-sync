@@ -148,9 +148,9 @@ export class HistoryCollection implements Collection {
       }
       const record: HistoryRecord = { url: entry.url, title: (entry.title || entry.url).slice(0, MAX_TITLE), visits };
       this.pending.set(id, { entry, visits });
-      // Expires 90 days after the newest visit, unless refreshed by a new one.
-      const ttlSecs = Math.max(60, Math.ceil((visits[0]! + HISTORY_WINDOW_MS - this.now()) / 1000));
-      out.push({ id, data: record, ttlSecs });
+      // A flat window from upload time. Tying it to the newest visit would let the server
+      // read each page's last-visit time off the (plaintext) expiry.
+      out.push({ id, data: record, ttlSecs: HISTORY_WINDOW_MS / 1000 });
     }
     await this.deps.store.clearDirty(nothingToSend);
     return out;

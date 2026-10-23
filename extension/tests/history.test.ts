@@ -75,6 +75,7 @@ function browserDevice(device: TestDevice, kind: 'firefox' | 'chrome', name: str
     history,
     store,
     tracker,
+    collection,
     async visit(url: string, time: number, title = url) {
       history.visit(url, time, title);
       return tracker.visited({ url, title });
@@ -88,6 +89,18 @@ async function twoDevices(kindA: 'firefox' | 'chrome', kindB: 'firefox' | 'chrom
   const b = await addDevice(a);
   return { a: browserDevice(a, kindA, 'a'), b: browserDevice(b, kindB, 'b') };
 }
+
+describe('history expiry', () => {
+  it('does not depend on when a page was last visited', async () => {
+    const { a } = await twoDevices('firefox', 'chrome');
+    await a.visit('https://old.example/', NOW - 80 * 24 * 60 * MIN);
+    await a.visit('https://new.example/', NOW - MIN);
+    const out = await a.collection.collectOutgoing();
+    expect(out).toHaveLength(2);
+    // The server stores the expiry in plaintext, so it must not encode the visit time.
+    expect(out.map((o) => o.ttlSecs)).toEqual([HISTORY_WINDOW_MS / 1000, HISTORY_WINDOW_MS / 1000]);
+  });
+});
 
 describe('history sync through the real server', () => {
   it('replays visits at their real times on Firefox', async () => {
