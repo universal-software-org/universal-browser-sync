@@ -175,7 +175,19 @@ async function renderCollectionToggles(): Promise<HTMLElement> {
         error.textContent = message(err);
       }
     };
-    return h('label', { className: 'check' }, box, COLLECTION_LABELS[name]);
+    const label = h('label', { className: 'check' }, box, COLLECTION_LABELS[name]);
+    if (name !== 'history' || import.meta.env.BROWSER === 'firefox') return label;
+    // Chromium's history API cannot set a visit time, so imported visits are dated when they arrive.
+    return h(
+      'div',
+      {},
+      label,
+      h('div', {
+        className: 'muted',
+        textContent:
+          'This browser cannot set past visit dates, so history from other devices shows as visited today. It still helps address-bar suggestions.',
+      }),
+    );
   });
   const none = !settings.tabs && !settings.history && !settings.bookmarks;
   return h(
