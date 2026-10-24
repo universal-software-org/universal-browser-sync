@@ -7,7 +7,7 @@
 import { hasPermission } from '@/lib/optional-permissions';
 import { browser } from 'wxt/browser';
 
-import { ApiError, isNetworkError } from '@/api/client';
+import { ApiError, isNetworkError, isRevoked } from '@/api/client';
 import { type BookmarkNode, BookmarksCollection, type BookmarksApi } from '@/collections/bookmarks';
 import { EchoGuard, HistoryCollection, type HistoryApi, HistoryTracker } from '@/collections/history';
 import { TabsCollection, type RawTab } from '@/collections/tabs';
@@ -223,8 +223,10 @@ export class Syncer {
   ): Promise<LastSync> {
     let outcome: LastSync;
     const freeLater: Array<{ free(): void }> = [];
+    let token: string | undefined;
     try {
       const { account, key, client } = await this.account.requireUnlocked();
+      token = account.deviceToken;
       const settings = await collectionSettingsItem.getValue();
       const engine = new SyncEngine(client, key, storageCursorStore(cursorsItem));
       const collections: Collection[] = [];
@@ -283,7 +285,7 @@ export class Syncer {
         try {
           await engine.sync(c, { uploadFirst: options.uploadFirst || unchanged(c.name) });
         } catch (err) {
-          if (err instanceof ApiError && err.status === 401) throw err;
+          if (isRevoked(err)) throw err;
           if (err instanceof Error && !(err instanceof ApiError)) err.message = `${c.name}: ${err.message}`;
           console.error('[ubs] collection sync failed', c.name, err);
           failure ??= err;
@@ -297,9 +299,9 @@ export class Syncer {
       }
     } catch (err) {
       if (err instanceof NotUnlockedError) return (await lastSyncItem.getValue()) ?? { at: 0 };
-      if (err instanceof ApiError && err.status === 401) {
+      if (isRevoked(err)) {
         // This device was revoked from another device (or the account deleted).
-        await this.account.forget();
+        if (token) await this.account.revoked(token);
         return { at: Date.now(), error: 'This device was signed out' };
       }
       if (isNetworkError(err)) {

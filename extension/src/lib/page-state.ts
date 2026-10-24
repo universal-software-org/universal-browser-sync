@@ -5,6 +5,39 @@ import { storage } from 'wxt/utils/storage';
 import type { DeviceInfo } from './device-meta';
 import type { TabsRecord } from '@/collections/tabs';
 
+export interface KdfParams {
+  m_cost: number;
+  t_cost: number;
+  p_cost: number;
+}
+
+/** A signed-in device. Holds no plaintext key material. */
+export interface AccountState {
+  serverUrl: string;
+  login: string;
+  accountId: string;
+  deviceId: string;
+  deviceName: string;
+  deviceToken: string;
+  /** base64; with the passphrase, unlocks offline. */
+  salt: string;
+  kdf: KdfParams;
+  /** base64 account key wrapped by the passphrase KEK. */
+  wrappedAk: string;
+}
+
+/** The signed-in account; null when signed out. Open pages watch it to notice a sign-out. */
+export const accountItem = storage.defineItem<AccountState | null>('local:account', { fallback: null });
+
+/** Why this device was signed out without the user doing it here. Cleared at the next sign-in. */
+export interface SignOutNotice {
+  /** Removed from the account on another device, or the account was deleted there. */
+  reason: 'revoked';
+  at: number;
+}
+
+export const signOutNoticeItem = storage.defineItem<SignOutNotice | null>('local:signOutNotice', { fallback: null });
+
 export interface LastSync {
   at: number;
   error?: string;

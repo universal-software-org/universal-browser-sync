@@ -29,6 +29,7 @@ import {
   collectionSettingsItem,
   devicesItem,
   lastSyncItem,
+  signOutNoticeItem,
 } from '@/lib/storage';
 
 export type BrowserName = 'firefox' | 'chrome' | 'other';
@@ -82,6 +83,17 @@ export { normalizeServerUrl };
 export class AccountManager {
   private key: AccountKey | undefined;
   private loading: Promise<AccountKey | undefined> | undefined;
+  /**
+   * Every write of the stored account, one at a time. A write that read the account before
+   * a network call can't then bring back an account that was forgotten meanwhile.
+   */
+  private accountWrites: Promise<unknown> = Promise.resolve();
+  /** The sign-out in progress after the server rejected a token, shared by every request that saw it. */
+  private revoking: Promise<void> | undefined;
+  /** Set while the user signs out or deletes the account here, which then isn't news to show them. */
+  private signingOut = false;
+  /** Runs after the server signed this device out (see `revoked`). */
+  onRevoked: () => Promise<void> = async () => undefined;
 
   constructor(private readonly browserName: BrowserName) {}
 
@@ -206,8 +218,7 @@ export class AccountManager {
           throw new Error('Current passphrase is wrong');
         throw err;
       });
-      await accountItem.setValue({
-        ...account,
+      await this.updateAccount(account.deviceToken, {
         salt: material.salt,
         kdf: material.kdf,
         wrappedAk: material.wrapped_ak,
@@ -222,7 +233,7 @@ export class AccountManager {
     const account = await accountItem.getValue();
     if (!account) return;
     if (account.salt === keys.salt && account.wrappedAk === keys.wrapped_ak) return;
-    await accountItem.setValue({ ...account, salt: keys.salt, kdf: keys.kdf, wrappedAk: keys.wrapped_ak });
+    await this.updateAccount(account.deviceToken, { salt: keys.salt, kdf: keys.kdf, wrappedAk: keys.wrapped_ak });
   }
 
   /** Stores the session a pairing produced. */
@@ -300,18 +311,19 @@ export class AccountManager {
     const known = (await devicesItem.getValue()).find((d) => d.id === deviceId);
     const browser = current ? this.browserName : (known?.browser ?? 'other');
     await client.setDeviceMeta(deviceId, sealDeviceMeta(key, deviceId, { name: trimmed, browser }));
-    if (current) await accountItem.setValue({ ...account, deviceName: trimmed });
+    if (current) await this.updateAccount(account.deviceToken, { deviceName: trimmed });
   }
 
   /** Revokes this device on the server (best effort) and forgets the account. */
   async logout(): Promise<void> {
-    const account = await accountItem.getValue();
-    if (account) {
-      await this.client(account)
-        .revokeDevice(account.deviceId)
-        .catch((err: unknown) => console.warn('[ubs] could not revoke device on logout', err));
-    }
-    await this.forget();
+    await this.signOutHere(async () => {
+      const account = await accountItem.getValue();
+      if (account) {
+        await this.client(account)
+          .revokeDevice(account.deviceId)
+          .catch((err: unknown) => console.warn('[ubs] could not revoke device on logout', err));
+      }
+    });
   }
 
   /** Deletes the account on the server, then everything local. Needs the passphrase, not just this device's session. */
@@ -320,20 +332,73 @@ export class AccountManager {
     if (confirmLogin.trim().toLowerCase() !== account.login) throw new Error('Type your login to confirm');
     const keys = deriveKeys(passphrase, fromBase64(account.salt), account.kdf);
     try {
-      await client.deleteAccount(toBase64(keys.authKey())).catch((err: unknown) => {
-        if (err instanceof ApiError && err.code === 'invalid_credentials') throw new Error('Wrong passphrase');
-        throw err;
-      });
+      await this.signOutHere(() =>
+        client.deleteAccount(toBase64(keys.authKey())).catch((err: unknown) => {
+          if (err instanceof ApiError && err.code === 'invalid_credentials') throw new Error('Wrong passphrase');
+          throw err;
+        }),
+      );
     } finally {
       keys.free();
     }
-    await this.forget();
   }
 
-  /** Drops all local account state, e.g. after the server says this device was revoked. */
+  /**
+   * Runs `fn`, which ends this device's session on the server, then forgets the account. Requests
+   * already in flight get 401s meanwhile; those don't count as being signed out from elsewhere.
+   */
+  private async signOutHere(fn: () => Promise<unknown>): Promise<void> {
+    this.signingOut = true;
+    try {
+      await fn();
+      await this.forget();
+    } finally {
+      this.signingOut = false;
+    }
+  }
+
+  /** Drops all local account state. */
   async forget(): Promise<void> {
-    this.setKey(undefined);
-    await clearAccountData();
+    await this.writeAccount(async () => {
+      this.setKey(undefined);
+      await clearAccountData();
+    });
+  }
+
+  /**
+   * The server rejected `token`: this device was removed on another device, or the account
+   * deleted. Signs out, unless that token is no longer the one signed in, and keeps a notice
+   * for the pages to show. Every request that sees the rejection may call this; they share one
+   * sign-out.
+   */
+  revoked(token: string): Promise<void> {
+    this.revoking ??= this.signOutRevoked(token).finally(() => (this.revoking = undefined));
+    return this.revoking;
+  }
+
+  private async signOutRevoked(token: string): Promise<void> {
+    const signedOut = await this.writeAccount(async () => {
+      if (this.signingOut || (await accountItem.getValue())?.deviceToken !== token) return false;
+      this.setKey(undefined);
+      await clearAccountData();
+      await signOutNoticeItem.setValue({ reason: 'revoked', at: Date.now() });
+      return true;
+    });
+    if (signedOut) await this.onRevoked();
+  }
+
+  /** Changes fields of the stored account, if `token` is still the one signed in. */
+  private updateAccount(token: string, changes: Partial<AccountState>): Promise<void> {
+    return this.writeAccount(async () => {
+      const account = await accountItem.getValue();
+      if (account?.deviceToken === token) await accountItem.setValue({ ...account, ...changes });
+    });
+  }
+
+  private writeAccount<T>(fn: () => Promise<T>): Promise<T> {
+    const result = this.accountWrites.then(fn);
+    this.accountWrites = result.catch(() => undefined);
+    return result;
   }
 
   /** The unlocked account key, restored from session storage after a background restart. */
@@ -371,7 +436,8 @@ export class AccountManager {
   }
 
   private client(account: AccountState): SyncClient {
-    return new SyncClient(account.serverUrl, account.deviceToken);
+    const token = account.deviceToken;
+    return new SyncClient(account.serverUrl, token, () => void this.revoked(token));
   }
 
   private setKey(key: AccountKey | undefined): void {
@@ -390,24 +456,27 @@ export class AccountManager {
     },
     accountKey: AccountKey,
   ): Promise<void> {
-    // A different account may have been signed in before; start clean.
-    await clearAccountData();
-    await rememberServer(s.serverUrl);
-    await accountItem.setValue({
-      serverUrl: s.serverUrl,
-      login: s.login.trim().toLowerCase(),
-      accountId: s.session.account_id,
-      deviceId: s.session.device_id,
-      deviceName: s.deviceName,
-      deviceToken: s.session.device_token,
-      salt: toBase64(s.salt),
-      kdf: s.kdf,
-      wrappedAk: s.session.wrapped_ak,
+    await this.writeAccount(async () => {
+      // A different account may have been signed in before; start clean.
+      await clearAccountData();
+      await signOutNoticeItem.setValue(null);
+      await accountItem.setValue({
+        serverUrl: s.serverUrl,
+        login: s.login.trim().toLowerCase(),
+        accountId: s.session.account_id,
+        deviceId: s.session.device_id,
+        deviceName: s.deviceName,
+        deviceToken: s.session.device_token,
+        salt: toBase64(s.salt),
+        kdf: s.kdf,
+        wrappedAk: s.session.wrapped_ak,
+      });
+      // A new device starts with nothing syncing; the user opts in from the options page.
+      await collectionSettingsItem.setValue({ tabs: false, history: false, bookmarks: false });
+      this.setKey(accountKey);
+      await this.saveKey();
     });
-    // A new device starts with nothing syncing; the user opts in from the options page.
-    await collectionSettingsItem.setValue({ tabs: false, history: false, bookmarks: false });
-    this.setKey(accountKey);
-    await this.saveKey();
+    await rememberServer(s.serverUrl);
     // The server issued the device ID only now, and never sees the name in the clear.
     await this.uploadOwnDeviceMeta().catch((err: unknown) => console.warn('[ubs] could not set the device name', err));
   }

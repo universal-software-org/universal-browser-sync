@@ -7,34 +7,21 @@ import { storage } from 'wxt/utils/storage';
 
 import { clearUbsDb } from './db';
 import { clearPersistedKey, persistedKeyItem, staySignedInItem } from './keystore';
-import { devicesItem, lastSyncItem, remoteTabsItem } from './page-state';
+import { accountItem, devicesItem, lastSyncItem, remoteTabsItem } from './page-state';
 
 import type { Cursor } from '@/sync/engine';
 
-export { type LastSync, devicesItem, lastSyncItem, remoteTabsItem } from './page-state';
-
-export interface KdfParams {
-  m_cost: number;
-  t_cost: number;
-  p_cost: number;
-}
-
-/** A signed-in device. Holds no plaintext key material. */
-export interface AccountState {
-  serverUrl: string;
-  login: string;
-  accountId: string;
-  deviceId: string;
-  deviceName: string;
-  deviceToken: string;
-  /** base64; with the passphrase, unlocks offline. */
-  salt: string;
-  kdf: KdfParams;
-  /** base64 account key wrapped by the passphrase KEK. */
-  wrappedAk: string;
-}
-
-export const accountItem = storage.defineItem<AccountState | null>('local:account', { fallback: null });
+export {
+  type AccountState,
+  type KdfParams,
+  type LastSync,
+  type SignOutNotice,
+  accountItem,
+  devicesItem,
+  lastSyncItem,
+  remoteTabsItem,
+  signOutNoticeItem,
+} from './page-state';
 
 /** base64 account key while unlocked. */
 export const accountKeyItem = storage.defineItem<string | null>('session:accountKey', { fallback: null });

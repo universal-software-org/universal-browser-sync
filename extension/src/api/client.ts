@@ -95,6 +95,16 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * The server no longer accepts this device's token: the device was removed, or its account
+ * deleted. Only the server's own `unauthorized` code counts; a proxy in front of it may answer
+ * 401 too (an expired Cloudflare Access session, say), and a wrong passphrase is
+ * `invalid_credentials`.
+ */
+export function isRevoked(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 401 && err.code === 'unauthorized';
+}
+
 async function toApiError(resp: Response): Promise<ApiError> {
   const body = (await resp.json().catch(() => ({}))) as { error?: string; message?: string };
   return new ApiError(resp.status, body.error ?? '', body.message ?? '');
@@ -103,9 +113,11 @@ async function toApiError(resp: Response): Promise<ApiError> {
 export class SyncClient {
   private readonly json;
 
+  /** `onUnauthorized` runs when the server rejects `token` (see `isRevoked`). */
   constructor(
     readonly baseUrl: string,
     readonly token?: string,
+    private readonly onUnauthorized?: () => void,
   ) {
     this.json = createClient<paths>({
       baseUrl: baseUrl.replace(/\/+$/, ''),
@@ -130,9 +142,14 @@ export class SyncClient {
     const { data, error, response } = await call;
     if (!response.ok) {
       const body = (error ?? {}) as { error?: string; message?: string };
-      throw new ApiError(response.status, body.error ?? '', body.message ?? '');
+      throw this.failed(new ApiError(response.status, body.error ?? '', body.message ?? ''));
     }
     return data as T;
+  }
+
+  private failed(err: ApiError): ApiError {
+    if (this.token && isRevoked(err)) this.onUnauthorized?.();
+    return err;
   }
 
   info(): Promise<Schemas['ServerInfo']> {
@@ -248,7 +265,7 @@ export class SyncClient {
       ...init,
       headers,
     });
-    if (!resp.ok) throw await toApiError(resp);
+    if (!resp.ok) throw this.failed(await toApiError(resp));
     return resp;
   }
 

@@ -188,6 +188,12 @@ button:disabled {
   font-size: 10px;
   font-weight: 600;
 }
+.notice {
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--error);
+  border-radius: 6px;
+}
 .recovery {
   font:
     13px/1.6 ui-monospace,

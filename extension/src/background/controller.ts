@@ -55,6 +55,7 @@ export class Controller {
 
   constructor(private readonly browserName: BrowserName) {
     this.account = new AccountManager(browserName);
+    this.account.onRevoked = () => this.afterSignOut();
     this.syncer = new Syncer(this.account, browserName);
   }
 
@@ -350,6 +351,7 @@ export class Controller {
 
   private async afterSignOut(): Promise<void> {
     this.browse.clear();
+    this.endOffer();
     await this.refreshPush();
     await this.updateBadge();
     await this.rebuildMenus([]);
@@ -388,7 +390,7 @@ export class Controller {
         }, CHANGE_DEBOUNCE_MS);
       },
       onCommand: () => void this.processCommands(),
-      onRevoked: () => void this.account.forget().then(() => this.afterSignOut()),
+      onRevoked: () => void this.account.revoked(account.deviceToken),
     });
     this.push.start();
   }

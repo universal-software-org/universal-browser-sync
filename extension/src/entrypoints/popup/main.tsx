@@ -1,14 +1,14 @@
 import '@/lib/ui.css';
 import { render } from 'preact';
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { browser, type Browser } from 'wxt/browser';
 
 import { isSyncableUrl } from '@/collections/tabs';
 import type { DeviceInfo } from '@/lib/device-meta';
 import { type SignedInStatus, type Status, send } from '@/lib/messages';
 import { isInsecureServer } from '@/lib/server-url';
-import { devicesItem, type LastSync, lastSyncItem } from '@/lib/page-state';
-import { BrandTitle, Form } from '@/ui/components';
+import { accountItem, devicesItem, type LastSync, lastSyncItem } from '@/lib/page-state';
+import { BrandTitle, Form, SignOutNotice } from '@/ui/components';
 import { DataViews } from '@/ui/data-views';
 import { errorMessage, useAsync, useBusy, useStorageItem } from '@/ui/hooks';
 import { timeAgo, useNow } from '@/ui/time';
@@ -46,6 +46,14 @@ async function load(): Promise<{ status: Status; active?: Browser.tabs.Tab; devi
 
 function Popup() {
   const { value, error, reload } = useAsync(load);
+  // Signed out (or in) while open, e.g. removed from another device: show where things stand now.
+  useEffect(
+    () =>
+      accountItem.watch((next, previous) => {
+        if (next?.deviceToken !== previous?.deviceToken) reload();
+      }),
+    [reload],
+  );
   if (error) return <p class="error">{error}</p>;
   if (!value) return null;
   const { status } = value;
@@ -58,6 +66,7 @@ function SignedOut() {
   return (
     <>
       <BrandTitle />
+      <SignOutNotice />
       <p class="muted">Sync tabs, history and bookmarks, end-to-end encrypted.</p>
       <button class="primary" onClick={openSettings}>
         Sign in or create account

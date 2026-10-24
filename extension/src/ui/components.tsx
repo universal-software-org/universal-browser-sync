@@ -3,6 +3,10 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 
+import { signOutNoticeItem } from '@/lib/page-state';
+
+import { useStorageItem } from './hooks';
+
 /** The extension's name with its icon on the left. */
 export function BrandTitle() {
   // The 32px file is shown at 20px so it stays sharp on high-density screens.
@@ -11,6 +15,18 @@ export function BrandTitle() {
       <img src="/icon/32.png" alt="" width={20} height={20} />
       Universal Browser Sync
     </h1>
+  );
+}
+
+/** Says why this device is signed out, when that happened elsewhere; cleared at the next sign-in. */
+export function SignOutNotice() {
+  const notice = useStorageItem(signOutNoticeItem);
+  if (!notice) return null;
+  return (
+    <p class="notice" role="status">
+      This device was signed out because it was removed from the account on another device, or the account was deleted.
+      Sign in again to keep syncing.
+    </p>
   );
 }
 

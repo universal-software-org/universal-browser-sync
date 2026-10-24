@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks';
 
 import type { Registration } from '@/background/server';
 import { WRONG_LOGIN, send } from '@/lib/messages';
-import { Form, Tabs } from '@/ui/components';
+import { Form, SignOutNotice, Tabs } from '@/ui/components';
 import { useBusy } from '@/ui/hooks';
 
 import { useApp } from '../context';
@@ -75,6 +75,7 @@ export function SignIn() {
   return (
     <>
       <h1>Set up sync</h1>
+      <SignOutNotice />
       <Form busy={busy} onSubmit={submit}>
         <Tabs tabs={MODES} selected={mode} onSelect={switchMode} />
         <ServerField

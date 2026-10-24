@@ -345,6 +345,34 @@ test('the options page shows the account bookmarks and history', async () => {
   await expect(popup.getByRole('tab', { name: 'History' })).toHaveAttribute('aria-selected', 'true');
 });
 
+test('open pages follow along when another device removes this one', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-removed-${Date.now()}@example.com`;
+  const extensionUrl = await signUpInBrowser(server, login);
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'login', '--server', server, '--login', login);
+  const browserDevice = ubs(session, 'devices')
+    .split('\n')
+    .find((line) => line.includes('E2E Chromium'))!
+    .trim()
+    .split(/\s+/)[0]!;
+
+  const options = await context.newPage();
+  await options.goto(`${extensionUrl}/options.html`);
+  await expect(options.getByText(`Signed in as ${login}`)).toBeVisible();
+  const popup = await context.newPage();
+  await popup.goto(`${extensionUrl}/popup.html`);
+  await expect(popup.getByRole('button', { name: 'Sync now' })).toBeVisible();
+
+  // The push channel tells the background at once; both pages switch without a reload.
+  ubs(session, 'revoke', browserDevice);
+  const notice = /removed from the account on another device/;
+  await expect(options.getByText(notice)).toBeVisible({ timeout: 15_000 });
+  await expect(options.getByRole('heading', { name: 'Set up sync' })).toBeVisible();
+  await expect(popup.getByText(notice)).toBeVisible();
+  await expect(popup.getByRole('button', { name: 'Sign in or create account' })).toBeVisible();
+});
+
 test('pairing: Chromium shows a code, the CLI joins with its link', async () => {
   const server = process.env.UBS_E2E_SERVER!;
   const login = `e2e-pair-offer-${Date.now()}@example.com`;

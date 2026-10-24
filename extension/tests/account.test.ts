@@ -7,7 +7,7 @@ import { Syncer } from '@/background/sync';
 import { LoginKeys } from '@/crypto';
 import { openDevices } from '@/lib/device-meta';
 import { persistedKeyItem } from '@/lib/keystore';
-import { accountItem, accountKeyItem, collectionSettingsItem } from '@/lib/storage';
+import { accountItem, accountKeyItem, collectionSettingsItem, signOutNoticeItem } from '@/lib/storage';
 
 import { FakeBookmarks } from './fake-bookmarks';
 import { PASSPHRASE, addDevice, serverUrl, uniqueLogin } from './helpers';
@@ -216,6 +216,104 @@ describe('Syncer', () => {
 
     const outcome = await new Syncer(account, 'firefox').syncAll();
     expect(outcome.error).toBe('This device was signed out');
+    expect((await account.status()).state).toBe('signedOut');
+    expect(await signOutNoticeItem.getValue()).toMatchObject({ reason: 'revoked' });
+  });
+
+  it("stays signed in when a proxy refuses the request or the server can't be reached", async () => {
+    const account = new AccountManager('firefox');
+    const onRevoked = vi.fn(async () => undefined);
+    account.onRevoked = onRevoked;
+    await account.signup(creds(uniqueLogin()));
+    await collectionSettingsItem.setValue({ tabs: true, history: false, bookmarks: false });
+    const syncer = new Syncer(account, 'firefox');
+
+    // A proxy in front of the server (e.g. Cloudflare Access) answers 401 in its own words.
+    const proxy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('<html>Sign in to continue</html>', { status: 401 }));
+    try {
+      expect((await syncer.syncAll()).error).toBeTruthy();
+    } finally {
+      proxy.mockRestore();
+    }
+    const offline = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
+    try {
+      expect(await syncer.syncAll()).toMatchObject({ offline: true });
+    } finally {
+      offline.mockRestore();
+    }
+
+    expect((await account.status()).state).toBe('unlocked');
+    expect(await signOutNoticeItem.getValue()).toBeNull();
+    expect(onRevoked).not.toHaveBeenCalled();
+    expect((await syncer.syncAll()).error).toBeUndefined();
+  });
+
+  it('signs out when any request finds this device removed, once', async () => {
+    const account = new AccountManager('firefox');
+    const onRevoked = vi.fn(async () => undefined);
+    account.onRevoked = onRevoked;
+    await account.signup(creds(uniqueLogin()));
+    const { client, account: state } = await account.requireUnlocked();
+    await client.revokeDevice(state.deviceId);
+
+    // What the settings page might be doing when it happens: several requests at once.
+    const results = await Promise.allSettled([client.devices(), client.me(), client.usage()]);
+    expect(results.every((r) => r.status === 'rejected')).toBe(true);
+    await vi.waitFor(() => expect(onRevoked).toHaveBeenCalled());
+    expect((await account.status()).state).toBe('signedOut');
+    expect(onRevoked).toHaveBeenCalledTimes(1);
+    expect(await signOutNoticeItem.getValue()).toMatchObject({ reason: 'revoked' });
+
+    // Signing in again clears the notice.
+    await account.signup(creds(uniqueLogin()));
+    expect(await signOutNoticeItem.getValue()).toBeNull();
+  });
+
+  it('stays signed in after a wrong passphrase, which is also a 401', async () => {
+    const login = uniqueLogin();
+    const account = new AccountManager('firefox');
+    await account.signup(creds(login));
+    await expect(account.deleteAccount(login, 'wrong passphrase')).rejects.toThrow('Wrong passphrase');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect((await account.status()).state).toBe('unlocked');
+    expect(await signOutNoticeItem.getValue()).toBeNull();
+  });
+
+  it('shows no notice for a sign-out started here', async () => {
+    const account = new AccountManager('firefox');
+    const onRevoked = vi.fn(async () => undefined);
+    account.onRevoked = onRevoked;
+    await account.signup(creds(uniqueLogin()));
+    const { client, account: state } = await account.requireUnlocked();
+    // Removed elsewhere just before; signing out here then gets a 401 for the revoke.
+    await client.withToken(state.deviceToken).revokeDevice(state.deviceId);
+    await account.logout();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect((await account.status()).state).toBe('signedOut');
+    expect(await signOutNoticeItem.getValue()).toBeNull();
+    expect(onRevoked).not.toHaveBeenCalled();
+  });
+
+  it("doesn't bring back an account forgotten while a change was in flight", async () => {
+    const account = new AccountManager('firefox');
+    await account.signup(creds(uniqueLogin()));
+    const { deviceToken } = (await accountItem.getValue())!;
+    // The server signs this device out while the passphrase change is on its way.
+    const realFetch = globalThis.fetch;
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (input instanceof Request && input.url.endsWith('/v1/accounts/passphrase')) {
+        await account.revoked(deviceToken);
+      }
+      return realFetch(input, init);
+    });
+    try {
+      await account.changePassphrase(PASSPHRASE, 'another long passphrase here');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await accountItem.getValue()).toBeNull();
     expect((await account.status()).state).toBe('signedOut');
   });
 });

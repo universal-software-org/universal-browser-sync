@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'preact/hooks';
 
 import { knownServers } from '@/lib/known-servers';
 import { type Status, send } from '@/lib/messages';
+import { accountItem } from '@/lib/page-state';
 import { type OptionalPermission, availableCollections } from '@/lib/optional-permissions';
 import { errorMessage, useAsync } from '@/ui/hooks';
 
@@ -30,6 +31,19 @@ export function App() {
     );
   }, []);
   const refresh = useCallback(async () => setScreen(screenFor(await send('getStatus', {}))), []);
+
+  // Signed out or into another account elsewhere (another device removed this one, or another
+  // settings page): leave whatever this page shows for that account. A sign-in on this page
+  // moves through its own screens instead.
+  useEffect(
+    () =>
+      accountItem.watch((next, previous) => {
+        if (!previous || next?.deviceToken === previous.deviceToken) return;
+        if (next) void refresh();
+        else setScreen({ name: 'signIn' });
+      }),
+    [refresh],
+  );
 
   if (error) return <p class="error">{error}</p>;
   if (!screen) return null;
