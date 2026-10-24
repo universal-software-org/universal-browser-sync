@@ -49,6 +49,8 @@ export default defineConfig({
         // Bookmarks are opt-in, like their permission.
         data_collection_permissions: { required: ['browsingActivity'], optional: ['bookmarksInfo'] },
       },
+      // Firefox for Android: tabs and send-tab only, as it has no history or bookmarks API.
+      gecko_android: { strict_min_version: '140.0' },
     },
   }),
 });

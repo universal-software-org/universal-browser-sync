@@ -31,10 +31,13 @@ export async function wipeBookmarks(api: Pick<BookmarksApi, 'getTree' | 'removeT
   return removed;
 }
 
+/** Mobile browsers may lack either API; there is then nothing of ours to clear. */
 export async function wipeLocalData(): Promise<void> {
-  await wipeBookmarks({
-    getTree: () => browser.bookmarks.getTree() as Promise<BookmarkNode[]>,
-    removeTree: (id) => browser.bookmarks.removeTree(id),
-  });
-  await browser.history.deleteAll();
+  if (browser.bookmarks) {
+    await wipeBookmarks({
+      getTree: () => browser.bookmarks.getTree() as Promise<BookmarkNode[]>,
+      removeTree: (id) => browser.bookmarks.removeTree(id),
+    });
+  }
+  if (browser.history) await browser.history.deleteAll();
 }

@@ -85,8 +85,9 @@ export class Syncer {
     const tabsChanged = () => this.schedule(TAB_CHANGE_DEBOUNCE_MS, 'tabs');
     browser.tabs.onCreated.addListener(tabsChanged);
     browser.tabs.onRemoved.addListener(tabsChanged);
-    browser.tabs.onMoved.addListener(tabsChanged);
-    browser.tabs.onAttached.addListener(tabsChanged);
+    // Not every mobile browser has these.
+    browser.tabs.onMoved?.addListener(tabsChanged);
+    browser.tabs.onAttached?.addListener(tabsChanged);
     browser.tabs.onUpdated.addListener((_id, change) => {
       if (change.url !== undefined || change.title !== undefined || change.pinned !== undefined) tabsChanged();
     });

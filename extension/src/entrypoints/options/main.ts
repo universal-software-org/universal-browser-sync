@@ -5,6 +5,7 @@ import { browser } from 'wxt/browser';
 import { INSECURE_WARNING, isInsecureServer } from '@/lib/server-url';
 import { brandTitle, busy, h, render, timeAgo } from '@/lib/dom';
 import { knownServers } from '@/lib/known-servers';
+import { OPTIONAL_PERMISSIONS, type OptionalPermission, availableCollections } from '@/lib/optional-permissions';
 import { scanQr } from '@/lib/qr-scan';
 import type { Registration, ServerCheck } from '@/background/server';
 import { type Credentials, type SignedInStatus, WRONG_LOGIN, send } from '@/lib/messages';
@@ -15,9 +16,15 @@ const MIN_PASSPHRASE = 10;
 const POLL_MS = 1_000;
 
 let stopPolling: (() => void) | undefined;
+/**
+ * History and bookmarks, where this browser can sync them. Known before the first render, since
+ * permission prompts must be requested synchronously inside a click.
+ */
+let optionalCollections: ReadonlySet<OptionalPermission> = new Set(OPTIONAL_PERMISSIONS);
 
 async function refresh(): Promise<void> {
   stopPolling?.();
+  optionalCollections = await availableCollections();
   const status = await send('getStatus', {});
   if (status.state === 'signedOut') return renderSignIn();
   return renderSignedIn(status);
@@ -166,7 +173,10 @@ async function renderDevices(): Promise<{ element: HTMLElement; redraw: () => Pr
 async function renderCollectionToggles(): Promise<HTMLElement> {
   let settings = await send('getSettings', {});
   const error = h('div', { className: 'error' });
-  const boxes = (Object.keys(COLLECTION_LABELS) as Array<keyof typeof COLLECTION_LABELS>).map((name) => {
+  const shown = (Object.keys(COLLECTION_LABELS) as Array<keyof typeof COLLECTION_LABELS>).filter(
+    (name) => name === 'tabs' || optionalCollections.has(name),
+  );
+  const boxes = shown.map((name) => {
     const box = h('input', { type: 'checkbox', checked: settings[name] });
     box.onchange = async () => {
       error.textContent = '';
@@ -199,7 +209,7 @@ async function renderCollectionToggles(): Promise<HTMLElement> {
       }),
     );
   });
-  const none = !settings.tabs && !settings.history && !settings.bookmarks;
+  const none = !shown.some((name) => settings[name]);
   return h(
     'fieldset',
     { className: 'stack' },
@@ -208,6 +218,9 @@ async function renderCollectionToggles(): Promise<HTMLElement> {
       ? h('div', { className: 'muted', textContent: 'Nothing syncs on this device yet. Choose what to sync.' })
       : null,
     ...boxes,
+    shown.length < Object.keys(COLLECTION_LABELS).length
+      ? h('div', { className: 'muted', textContent: "History and bookmarks can't sync in this browser." })
+      : null,
     error,
   );
 }
@@ -383,9 +396,13 @@ function renderDeleteAccount(login: string): HTMLElement {
 
 // ---------------------------------------------------------------- signed out
 
-/** Asks for access to the server's origin; needs the click that submitted the form. */
-async function requestServerAccess(serverUrl: string, permissions: Array<'history' | 'bookmarks'> = []): Promise<true> {
+/**
+ * Asks for access to the server's origin, plus history and bookmarks when `wipes` (replacing local
+ * data clears them), where this browser has them. Needs the click that submitted the form.
+ */
+async function requestServerAccess(serverUrl: string, wipes = false): Promise<true> {
   const url = new URL(serverUrl);
+  const permissions = wipes ? [...optionalCollections] : [];
   // Match patterns ignore the port.
   const origins = [`${url.protocol}//${url.hostname}/*`];
   // No `contains` check first: awaiting anything before `request` makes Firefox
@@ -420,6 +437,22 @@ function defaultDeviceName(): string {
   return deviceNameFor(import.meta.env.BROWSER === 'firefox' ? 'Firefox' : chromiumBrand(nav));
 }
 
+const PLATFORM_NAMES: Record<string, string> = {
+  android: 'Android',
+  mac: 'macOS',
+  win: 'Windows',
+  linux: 'Linux',
+  cros: 'ChromeOS',
+};
+
+async function platformName(): Promise<string | undefined> {
+  try {
+    return PLATFORM_NAMES[(await browser.runtime.getPlatformInfo()).os];
+  } catch {
+    return undefined;
+  }
+}
+
 /** Brave hides itself from the user agent and brands; only an async call reveals it. */
 async function isBrave(): Promise<boolean> {
   try {
@@ -452,7 +485,8 @@ function replaceLocalField() {
   const checkbox = h('input', { type: 'checkbox' });
   const label = h('label', { className: 'check' }, checkbox, ' Replace all data on this device');
   const note = h('p', { className: 'muted', textContent: REPLACE_WARNING });
-  const element = h('div', {}, label, note);
+  // Nothing to replace in a browser that can't sync history or bookmarks.
+  const element = h('div', { hidden: optionalCollections.size === 0 }, label, note);
   // Asked at submit time, so it can still be unticked after reading the warning.
   const confirmed = () => !checkbox.checked || confirm(`${REPLACE_WARNING}\n\nContinue?`);
   return { element, checkbox, confirmed };
@@ -543,10 +577,16 @@ function serverBlock(serverUrl: HTMLInputElement, onCheck?: (check: ServerCheck 
 function deviceNameField() {
   const guess = defaultDeviceName();
   const input = h('input', { type: 'text', value: guess, required: true, maxLength: 64 });
+  // Only replace the guess if the user hasn't typed over it in the meantime.
   if (import.meta.env.BROWSER !== 'firefox' && guess.startsWith('Chrome')) {
-    // Only replace the guess if the user hasn't typed over it in the meantime.
     void isBrave().then((brave) => {
       if (brave && input.value === guess) input.value = deviceNameFor('Brave');
+    });
+  }
+  // Firefox has no userAgentData, so the platform comes from the extension API instead.
+  if (!(navigator as NavigatorExtras).userAgentData?.platform) {
+    void platformName().then((platform) => {
+      if (platform && input.value === guess) input.value = `${guess} on ${platform}`;
     });
   }
   return input;
@@ -657,7 +697,7 @@ function renderSignIn(): void {
     // permissions.request must run synchronously inside the click's user gesture.
     // Replacing local data clears bookmarks and history, which needs those permissions too.
     const wipes = mode === 'login' && replace.checkbox.checked;
-    const access = requestServerAccess(serverUrl.value, wipes ? ['history', 'bookmarks'] : []);
+    const access = requestServerAccess(serverUrl.value, wipes);
     void busy(form, error, async () => {
       if (mode === 'signup') checkNewPassphrase(passphrase.value, confirmField.value);
       await access;
@@ -749,7 +789,7 @@ function renderPairNew(): void {
   form.onsubmit = (e) => {
     e.preventDefault();
     if (!replace.confirmed()) return;
-    const access = requestServerAccess(serverUrl.value, replace.checkbox.checked ? ['history', 'bookmarks'] : []);
+    const access = requestServerAccess(serverUrl.value, replace.checkbox.checked);
     void busy(form, error, async () => {
       await access;
       const request = {

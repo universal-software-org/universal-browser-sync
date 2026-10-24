@@ -54,6 +54,12 @@ What syncs, per device (each can be switched off in settings):
 - Bookmarks with `file:`, `place:` or `about:` URLs are not synced.
 - Tombstones of deleted bookmarks are kept for a year. A device offline for
   longer may bring a deleted bookmark back.
+- **Firefox for Android** syncs open tabs and send tab only: it has no history
+  or bookmarks API for extensions. Use the popup to send a tab, as there is no
+  right-click menu. Android pauses the browser in the background, so a tab sent
+  to the phone arrives when the browser is next active. The Chrome build should
+  run the same way on Chromium-based Android browsers with extension support
+  (Brave, Vivaldi, Edge), but this is untested.
 - Firefox's handling of long-lived WebSockets in MV3 background scripts has
   not been verified; if the push channel is suspended, the five-minute
   background sync still catches up.

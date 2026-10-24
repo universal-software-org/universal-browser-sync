@@ -59,8 +59,9 @@ export class Controller {
       afterPartialSync: () => this.afterPartialSync(),
       pushConnected: () => this.push?.connected ?? false,
     });
-    browser.contextMenus.onClicked.addListener((info, tab) => void this.onMenuClick(info, tab));
-    browser.notifications.onClicked.addListener((id) => void this.onNotificationClick(id));
+    // Mobile browsers have no context menus, and some no notifications.
+    browser.contextMenus?.onClicked.addListener((info, tab) => void this.onMenuClick(info, tab));
+    browser.notifications?.onClicked.addListener((id) => void this.onNotificationClick(id));
     this.watchPowerAndWindows();
     browser.permissions.onRemoved.addListener((removed) => void this.onPermissionsRemoved(removed.permissions ?? []));
     void this.refreshPush();
@@ -85,19 +86,22 @@ export class Controller {
    * Sleep, lock and close are when a debounced change could be stranded, and wake is when the
    * push connection is probably dead. Browsers give no reliable "about to quit" event, so these are
    * best effort: a change made in the last few seconds can still wait for the next start.
+   * Mobile browsers have neither `idle` nor `windows`; there the network and suspend events remain.
    */
   private watchPowerAndWindows(): void {
     const flush = () => this.syncer.flush();
-    browser.idle.setDetectionInterval(60);
-    browser.idle.onStateChanged.addListener((state) => {
-      if (state === 'active') {
-        // The reconnect's `ready` syncs; without a push channel (locked) there is nothing to do.
-        this.push?.reconnectNow();
-      } else {
-        flush();
-      }
-    });
-    browser.windows.onRemoved.addListener(flush);
+    if (browser.idle) {
+      browser.idle.setDetectionInterval(60);
+      browser.idle.onStateChanged.addListener((state) => {
+        if (state === 'active') {
+          // The reconnect's `ready` syncs; without a push channel (locked) there is nothing to do.
+          this.push?.reconnectNow();
+        } else {
+          flush();
+        }
+      });
+    }
+    browser.windows?.onRemoved.addListener(flush);
     // The network coming back: don't wait out the push channel's retry delay. Not every
     // browser delivers this to a background worker; the retry timer and alarm still cover it.
     globalThis.addEventListener?.('online', () => {
@@ -366,6 +370,11 @@ export class Controller {
   }
 
   private async openReceivedTab(command: OpenTabCommand): Promise<void> {
+    // Without notifications nothing would point at a background tab, so show it.
+    if (!browser.notifications) {
+      await browser.tabs.create({ url: command.url, active: true });
+      return;
+    }
     const tab = await browser.tabs.create({ url: command.url, active: false });
     await browser.notifications.create(`${NOTIFICATION_PREFIX}${tab.id}`, {
       type: 'basic',
@@ -379,7 +388,7 @@ export class Controller {
     if (!id.startsWith(NOTIFICATION_PREFIX)) return;
     const tabId = Number(id.slice(NOTIFICATION_PREFIX.length));
     const tab = await browser.tabs.update(tabId, { active: true }).catch(() => undefined);
-    if (tab?.windowId !== undefined) await browser.windows.update(tab.windowId, { focused: true });
+    if (tab?.windowId !== undefined) await browser.windows?.update(tab.windowId, { focused: true });
     await browser.notifications.clear(id);
   }
 
@@ -408,6 +417,8 @@ export class Controller {
   }
 
   private async rebuildMenus(devices: DeviceInfo[]): Promise<void> {
+    // Mobile browsers have no context menus; the popup sends tabs there.
+    if (!browser.contextMenus) return;
     await browser.contextMenus.removeAll();
     const targets = devices.filter((d) => !d.current);
     if (targets.length === 0) return;
