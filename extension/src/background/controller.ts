@@ -51,8 +51,7 @@ export class Controller {
   private changed: Set<string> | undefined;
   private offer: OfferFlow | undefined;
   private joining:
-    | { flow: JoinFlow; serverUrl: string; deviceName: string; replaceLocal: boolean; accepted: boolean }
-    | undefined;
+    { flow: JoinFlow; serverUrl: string; deviceName: string; replaceLocal: boolean; accepted: boolean } | undefined;
 
   constructor(private readonly browserName: BrowserName) {
     this.account = new AccountManager(browserName);

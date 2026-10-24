@@ -2,7 +2,14 @@ import { describe, expect, it } from 'vitest';
 
 import { AccountManager } from '@/background/account';
 import { AccountKey, PairingCode } from '@/crypto';
-import { UNNAMED_DEVICE, openDevices, openOfferMeta, openPairingMeta, sealDeviceMeta, sealPairingMeta } from '@/lib/device-meta';
+import {
+  UNNAMED_DEVICE,
+  openDevices,
+  openOfferMeta,
+  openPairingMeta,
+  sealDeviceMeta,
+  sealPairingMeta,
+} from '@/lib/device-meta';
 import { accountItem } from '@/lib/storage';
 
 import { addDevice, serverUrl, signupDevice, uniqueLogin } from './helpers';

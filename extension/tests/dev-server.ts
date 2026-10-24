@@ -11,10 +11,14 @@ export interface DevServer {
 }
 
 export async function startDevServer(): Promise<DevServer> {
-  execFileSync('cargo', ['build', '--release', '-q', '-p', 'ubs-server', '--example', 'dev_server', '-p', 'ubs-cli', '--bin', 'ubs'], {
-    cwd: repoRoot,
-    stdio: 'inherit',
-  });
+  execFileSync(
+    'cargo',
+    ['build', '--release', '-q', '-p', 'ubs-server', '--example', 'dev_server', '-p', 'ubs-cli', '--bin', 'ubs'],
+    {
+      cwd: repoRoot,
+      stdio: 'inherit',
+    },
+  );
   const server: ChildProcess = spawn(path.join(repoRoot, 'target/release/examples/dev_server'), {
     env: { ...process.env, UBS_DEV_PORT: '0', UBS_DEV_EPHEMERAL: '1', RUST_LOG: 'warn' },
     stdio: ['ignore', 'pipe', 'inherit'],
