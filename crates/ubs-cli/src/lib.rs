@@ -830,17 +830,21 @@ impl JoinedPairing {
     /// Joins the offer behind `code` (the text code, or the link without its server).
     pub async fn join(client: Client, code: &str, device: DeviceMeta) -> Result<JoinedPairing> {
         let code = PairingCode::parse(code)?;
+        // The device lives in the cell that opened the channel; its token says so.
+        let cell = ubs_proto::cell::channel_cell(code.channel_id())
+            .ok_or(ClientError::Protocol("pairing code names no cell"))?;
         let keypair = PairingKeypair::generate();
         let mut raw = [0u8; 32];
         getrandom::fill(&mut raw).expect("system random number generator");
-        let token = URL_SAFE_NO_PAD.encode(raw);
+        let secret = URL_SAFE_NO_PAD.encode(raw);
+        let token = ubs_proto::cell::token(&cell, &secret);
         let joined = client
             .pairing_join(
                 code.channel_id(),
                 &code.join_token(),
                 &PairingJoin {
                     public_key: keypair.public_bytes().to_vec(),
-                    token_hash: Sha256::digest(token.as_bytes()).to_vec(),
+                    token_hash: Sha256::digest(secret.as_bytes()).to_vec(),
                     meta: code.seal_device_info(
                         Role::NewDevice,
                         &serde_json::to_vec(&device).expect("DeviceMeta serializes"),

@@ -41,21 +41,26 @@ impl FromRequestParts<AppState> for DeviceAuth {
 
 /// Resolves a bearer token to its device.
 pub async fn authenticate(store: &Store, token: &str) -> Result<DeviceAuth, ApiError> {
-    store.authenticate(&token_hash(token)).await
+    let hash = token_hash(token).ok_or(ApiError::Unauthorized)?;
+    store.authenticate(&hash).await
 }
 
-/// A fresh 256-bit bearer token and the hash stored in place of it. The token
-/// is high-entropy, so a plain SHA-256 is enough to make a DB leak useless.
-pub fn new_device_token() -> (String, [u8; 32]) {
+/// A fresh bearer token for a device in `cell`, `<cell>.<256-bit secret>`, and
+/// the hash stored in place of it. The secret is high-entropy, so a plain
+/// SHA-256 is enough to make a DB leak useless.
+pub fn new_device_token(cell: &str) -> (String, [u8; 32]) {
     let mut raw = [0u8; 32];
     getrandom::fill(&mut raw).expect("system random number generator");
-    let token = URL_SAFE_NO_PAD.encode(raw);
-    let hash = token_hash(&token);
+    let token = ubs_proto::cell::token(cell, &URL_SAFE_NO_PAD.encode(raw));
+    let hash = token_hash(&token).expect("a token made for a valid cell");
     (token, hash)
 }
 
-fn token_hash(token: &str) -> [u8; 32] {
-    Sha256::digest(token.as_bytes()).into()
+/// The hash a token is stored under: of its secret only, so the cell in front
+/// can change when the account moves. `None` for a token without a cell.
+pub fn token_hash(token: &str) -> Option<[u8; 32]> {
+    let (_, secret) = ubs_proto::cell::split_token(token)?;
+    Some(Sha256::digest(secret.as_bytes()).into())
 }
 
 fn argon2() -> Argon2<'static> {

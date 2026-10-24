@@ -6,7 +6,12 @@ All endpoints live under `/v1`. The full machine-readable description is
 Record and command bodies use CBOR (`application/cbor`), so ciphertext travels
 as raw bytes. Errors are JSON `{ "error": code, "message": text }`.
 
-Authenticated endpoints take `Authorization: Bearer <device token>`.
+Authenticated endpoints take `Authorization: Bearer <device token>`. A device
+token is `<cell>.<secret>`: the cell the account lives on (`c1` to `c1023`;
+a single server is `c1`, set with `UBS_CELL_ID`), a dot, and 32 random bytes
+in base64url. The server stores the SHA-256 of the secret only, so the cell is
+a routing hint for a router in front of several servers, and an account moved
+to another cell keeps its tokens with the new cell in front.
 
 ## Versioning
 
@@ -130,7 +135,7 @@ codes: 4401 unauthorized, 4403 revoked, 4429 too many connections.
 See [crypto.md](crypto.md#device-pairing) for the cryptography.
 
 1. Existing device (signed in): `POST /pairing {public_key, meta, join_hash}` → `{channel_id, expires}`. `meta` is its name, browser and the account's login, sealed under the pairing code's secret; `join_hash` is the SHA-256 of the code's join token.
-2. New device: makes a device token, then `POST /pairing/{id}/join {public_key, token_hash, meta}` with `X-Pairing-Join: <join token>` → `{existing_public_key, existing_meta}`. A wrong or missing join token is a 404; a second joiner is a 409.
+2. New device: makes a device token in the channel's cell (the first two characters of the channel ID number it, see [crypto.md](crypto.md#device-pairing)), then `POST /pairing/{id}/join {public_key, token_hash, meta}` with `X-Pairing-Join: <join token>` → `{existing_public_key, existing_meta}`. `token_hash` is the SHA-256 of the token's secret. A wrong or missing join token is a 404; a second joiner is a 409.
 3. Existing device: `GET /pairing/{id}` until it returns `new_public_key` and `new_meta`. Only the device that opened the channel can read it.
 4. Existing device: once the user has typed the new device's short code, `POST /pairing/{id}/complete {sealed}`; the server registers the new device under the token hash it was given. Or `DELETE /pairing/{id}` to withdraw the offer.
 5. New device: `GET /pairing/{id}/result` with `X-Pairing-Token: <its device token>` until it receives

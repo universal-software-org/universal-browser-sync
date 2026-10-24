@@ -32,12 +32,14 @@ const SEALED_LEN: usize = 73;
 pub const JOIN_HEADER: &str = "x-pairing-join";
 pub const TOKEN_HEADER: &str = "x-pairing-token";
 
-/// 80-bit channel IDs in unpadded base32: short enough to type, long enough
-/// that guessing one inside its two-minute life is hopeless.
-fn new_channel_id() -> String {
+/// The cell's two characters (so a router can send the new device's requests
+/// to it), then 80 random bits in unpadded base32: short enough to type, long
+/// enough that guessing one inside its two-minute life is hopeless.
+fn new_channel_id(cell: &str) -> String {
     let mut bytes = [0u8; 10];
     getrandom::fill(&mut bytes).expect("system random number generator");
-    BASE32_NOPAD.encode(&bytes)
+    let prefix = ubs_proto::cell::channel_prefix(cell).expect("the server's cell is valid");
+    prefix + &BASE32_NOPAD.encode(&bytes)
 }
 
 /// SHA-256 of a header's value, or not found if it is missing: the caller
@@ -79,7 +81,7 @@ pub async fn offer(
     if req.join_hash.len() != HASH_LEN {
         return Err(ApiError::bad_request("join_hash must be 32 bytes"));
     }
-    let id = new_channel_id();
+    let id = new_channel_id(&state.settings.cell);
     let expires = state
         .store
         .offer_pairing(
@@ -206,7 +208,11 @@ pub async fn result(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> ApiResult<Json<PairingResult>> {
-    let token_hash = header_hash(&headers, TOKEN_HEADER)?;
+    let token_hash = headers
+        .get(TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(crate::auth::token_hash)
+        .ok_or(ApiError::NotFound)?;
     state
         .store
         .pairing_result(&id, &token_hash)

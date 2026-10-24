@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod cell;
+
 pub mod collections {
     pub const BOOKMARKS: &str = "bookmarks";
     pub const HISTORY: &str = "history";

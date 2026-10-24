@@ -20,7 +20,8 @@ export async function startDevServer(): Promise<DevServer> {
     },
   );
   const server: ChildProcess = spawn(path.join(repoRoot, 'target/release/examples/dev_server'), {
-    env: { ...process.env, UBS_DEV_PORT: '0', UBS_DEV_EPHEMERAL: '1', RUST_LOG: 'warn' },
+    // Not the default c1, so nothing passes by assuming it.
+    env: { ...process.env, UBS_DEV_PORT: '0', UBS_DEV_EPHEMERAL: '1', UBS_DEV_CELL: 'c7', RUST_LOG: 'warn' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   let timer: ReturnType<typeof setTimeout> | undefined;

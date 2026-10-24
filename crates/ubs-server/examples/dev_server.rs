@@ -9,6 +9,7 @@
 //! - `UBS_DEV_DATA_DIR` keeps the database there instead (the default for an
 //!   ephemeral database is the system temp directory).
 //! - `UBS_DB_READERS` (default 8, as in production)
+//! - `UBS_DEV_CELL` (default `c1`), the cell named in the tokens it makes.
 //! - `UBS_DEV_METRICS_PORT` also serves `/metrics` on this port (0 picks one).
 //! - `UBS_DEV_EXTRA_LISTENERS=N` serves the API on N more free ports, printed
 //!   as `UBS_DEV_SERVER_ALSO <url>`. Load tests spread connections over them:
@@ -49,6 +50,7 @@ async fn main() -> anyhow::Result<()> {
     println!("UBS_DEV_DATABASE {}", database.display());
 
     let settings = Settings {
+        cell: std::env::var("UBS_DEV_CELL").unwrap_or_else(|_| ubs_proto::cell::DEFAULT.into()),
         server_secret: b"dev-only-secret-dev-only-secret-dev".to_vec(),
         registration: Registration::Open,
         // Tests sign up many accounts quickly from one address.

@@ -77,10 +77,12 @@ does:
    secret. It opens a channel with its public key, its name and the account's
    login sealed under the secret, and the SHA-256 of a **join token**
    (`HKDF(secret, "ubs/v1/pair/join")`). It shows the code
-   `CHANNELID.SECRET` (an 80-bit channel ID from the server and the secret,
-   both base32), and as a QR code the link `<server>/pair#CHANNELID.SECRET`:
+   `CHANNELID.SECRET` (a channel ID from the server and the secret, both
+   base32), and as a QR code the link `<server>/pair#CHANNELID.SECRET`:
    the fragment never reaches a server, and it tells the new device which
-   server to use.
+   server to use. The channel ID is two characters naming the server's cell
+   (its number in base32: `AB` is `c1`), so a router can send the new
+   device's requests there, then 80 random bits.
 2. The new device enters the code, presents the join token (so a channel ID
    alone can't join), and sends its own public key and name. Only one device
    can join a channel.
@@ -163,8 +165,8 @@ associated data so one side's blob can't pass for the other's). Each device can
 show the other's name, and the new device the account's login; the server reads
 neither.
 
-The new device also makes its own device token and sends only its SHA-256 hash, so
-the server never holds a token for it, not even briefly.
+The new device also makes its own device token and sends only the SHA-256 of
+its secret, so the server never holds a token for it, not even briefly.
 
 ## What the server knows
 

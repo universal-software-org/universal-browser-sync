@@ -154,7 +154,7 @@ pub async fn signup(
         auth::hash_auth_key(req.auth_key),
         auth::hash_auth_key(req.recovery_auth_key)
     )?;
-    let (token, token_hash) = auth::new_device_token();
+    let (token, token_hash) = auth::new_device_token(&state.settings.cell);
     let account = NewAccount {
         id: account_id,
         login: &login,
@@ -209,7 +209,7 @@ pub async fn login(
         auth_hash,
         wrapped_ak,
     } = row.ok_or(ApiError::InvalidCredentials)?;
-    let (token, token_hash) = auth::new_device_token();
+    let (token, token_hash) = auth::new_device_token(&state.settings.cell);
     let device_id = state
         .store
         .login_add_device(
@@ -363,7 +363,7 @@ pub async fn recover_finish(
     let (account_id, _) = verify_recovery(&state, &login, req.recovery_auth_key).await?;
     let wrapped_ak = req.new.wrapped_ak.clone();
     let auth_hash = auth::hash_auth_key(req.new.auth_key.clone()).await?;
-    let (token, token_hash) = auth::new_device_token();
+    let (token, token_hash) = auth::new_device_token(&state.settings.cell);
     let committed = state
         .store
         .recover(

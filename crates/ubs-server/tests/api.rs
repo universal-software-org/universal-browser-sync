@@ -8,6 +8,7 @@ use std::future::Future;
 use std::path::PathBuf;
 
 use futures_util::{SinkExt, StreamExt};
+use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -129,8 +130,12 @@ impl TestServer {
     }
 }
 
+/// Not the default `c1`, so nothing passes by assuming it.
+const CELL: &str = "c7";
+
 fn test_settings(limits: Limits) -> Settings {
     Settings {
+        cell: CELL.into(),
         server_secret: SECRET.to_vec(),
         registration: Registration::Open,
         limits,
@@ -174,6 +179,7 @@ async fn scenario<F: Future<Output = ()>>(name: &str, f: F) {
 async fn api() {
     let dbs = Databases::new();
     scenario("signup, login and unlock", signup_login_and_unlock(&dbs)).await;
+    scenario("tokens name the cell", tokens_name_the_cell(&dbs)).await;
     scenario(
         "prelogin hides account existence",
         prelogin_hides_account_existence(&dbs),
@@ -884,6 +890,7 @@ async fn health_metrics_admin(dbs: &Databases) {
     let state = AppState::new(
         srv.store(),
         Settings {
+            cell: CELL.into(),
             server_secret: vec![0; 32],
             registration: Registration::Open,
             limits: test_limits(),
@@ -1111,6 +1118,11 @@ async fn pairing(dbs: &Databases) {
     .await
     .unwrap();
     assert_eq!(joined.offer.login, "pair@example.com");
+    // The channel ID says which cell opened it, so a router can send the new device there.
+    assert_eq!(
+        ubs_proto::cell::channel_cell(offer.code.channel_id()).as_deref(),
+        Some(CELL)
+    );
     assert_eq!(joined.offer.device.name, "Desktop");
     assert!(joined.poll().await.unwrap().is_none(), "not approved yet");
 
@@ -1158,7 +1170,9 @@ async fn pairing(dbs: &Databases) {
         .map(|m| m.name)
         .collect();
     assert!(names.contains(&"Paired laptop".to_owned()));
-    // The new device signs in with the token it made itself; the server only had its hash.
+    // The new device signs in with the token it made itself, in the offer's
+    // cell; the server only had the hash of its secret.
+    assert!(paired.device_token.starts_with("c7."));
     assert_eq!(paired.client.devices().await.unwrap().len(), 2);
     let stored: Vec<Vec<u8>> = sqlx::query_scalar("SELECT token_hash FROM devices WHERE id = $1")
         .bind(uuid::Uuid::parse_str(&paired.device_id).unwrap())
@@ -2361,6 +2375,36 @@ async fn last_seen_refreshes(dbs: &Databases) {
 }
 
 /// The new device picks its own token, so two pairings can name the same one.
+async fn tokens_name_the_cell(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
+    let a = srv.signup("cell@example.com").await;
+    let (cell, secret) = ubs_proto::cell::split_token(&a.device_token).expect("token has a cell");
+    assert_eq!(cell, CELL);
+    // Only the secret is hashed, so the account can move to another cell's
+    // name without its devices signing in again.
+    let stored: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM devices")
+        .fetch_one(&srv.db)
+        .await
+        .unwrap();
+    assert_eq!(stored, Sha256::digest(secret.as_bytes()).to_vec());
+    let elsewhere = srv
+        .client()
+        .with_token(ubs_proto::cell::token("c3", secret));
+    assert_eq!(elsewhere.devices().await.unwrap().len(), 1);
+    for bad in [
+        secret.to_owned(),
+        format!("c0.{secret}"),
+        format!("{CELL}."),
+    ] {
+        let refused = srv.client().with_token(bad).devices().await;
+        assert_eq!(rejection(refused), (Some(401), "unauthorized".into()));
+    }
+    // Logging in again makes a new token in the same cell.
+    let b = srv.login("cell@example.com").await;
+    assert!(b.device_token.starts_with("c7."));
+    assert_ne!(b.device_token, a.device_token);
+}
+
 async fn pairing_token_reuse(dbs: &Databases) {
     let srv = TestServer::new(dbs).await;
     let a = srv.signup("pair-reuse@example.com").await;

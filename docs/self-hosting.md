@@ -85,6 +85,7 @@ backups are in the `backups` folder beside it.
 | `UBS_DATABASE` | `/data/ubs.db` | The SQLite database file, created if missing. Its directory must be writable: SQLite keeps a write-ahead log beside it. Migrations run on start. |
 | `UBS_SERVER_SECRET` | (required) | At least 32 random characters. Keep it stable: it keys the fake salts that stop login enumeration. |
 | `UBS_BIND` | `0.0.0.0:8080` | API listen address. |
+| `UBS_CELL_ID` | `c1` | Which cell this server is, `c1` to `c1023`. Leave it alone unless several servers sit behind a router; every device token starts with it. |
 | `UBS_REGISTRATION` | `open` (`invite` with compose) | `open`, `invite` (needs a code) or `closed` (existing accounts only). With `open`, a taken login is reported at sign-up, so account existence can't be hidden. The extension asks for an invite code only when the server is invite-only. |
 | `UBS_INVITE_CODES` | none | Reusable invite codes, comma-separated, accepted besides single-use ones when `UBS_REGISTRATION=invite`. At least 12 characters each; see [Invite codes](#invite-codes). |
 | `UBS_INVITE_FAILURES_PER_MIN` | `60` | Wrong invite codes per minute across the whole server, from any address. Past it, sign-ups wait for the rest of the minute. |

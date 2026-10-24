@@ -53,6 +53,9 @@ struct Cli {
     /// The server's process ID, to sample its CPU and memory.
     #[arg(long, env = "UBS_LOADTEST_SERVER_PID")]
     server_pid: Option<u32>,
+    /// The server's cell (its UBS_CELL_ID), named in the tokens of seeded devices.
+    #[arg(long, env = "UBS_LOADTEST_CELL", default_value = ubs_proto::cell::DEFAULT)]
+    cell: String,
     #[arg(long, global = true, default_value_t = 2)]
     devices_per_user: usize,
     /// History records each user already has.
@@ -608,6 +611,7 @@ async fn main() -> anyhow::Result<()> {
         shards: shards(&urls, cli.source_ips)?,
         seed: SeedConfig {
             run: run_id,
+            cell: cli.cell.clone(),
             devices_per_user: cli.devices_per_user,
             history: cli.history,
             bookmarks: cli.bookmarks,

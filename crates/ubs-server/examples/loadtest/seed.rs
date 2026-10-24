@@ -18,6 +18,7 @@ const TABS_BYTES: usize = 1024;
 
 pub struct SeedConfig {
     pub run: String,
+    pub cell: String,
     pub devices_per_user: usize,
     pub history: usize,
     pub bookmarks: usize,
@@ -60,7 +61,8 @@ pub fn login(run: &str, index: usize) -> String {
     format!("lt-{run}-{index}@example.com")
 }
 
-fn token(run: &str, index: usize, device: usize) -> String {
+/// A seeded device's token secret; the token is `<cell>.<secret>`.
+fn secret(run: &str, index: usize, device: usize) -> String {
     format!("lt-{run}-{index}-{device}")
 }
 
@@ -137,11 +139,12 @@ async fn seed_batch(
         let mut tabs = 0;
         for d in 0..cfg.devices_per_user {
             let id = Uuid::new_v4();
-            let token = token(&cfg.run, index, d);
+            let secret = secret(&cfg.run, index, d);
+            let token = ubs_proto::cell::token(&cfg.cell, &secret);
             tabs = add("tabs", id.to_string(), payloads.get(index + d, TABS_BYTES));
             dev_ids.push(id);
             dev_accounts.push(account_id);
-            dev_hashes.push(Sha256::digest(token.as_bytes()).to_vec());
+            dev_hashes.push(Sha256::digest(secret.as_bytes()).to_vec());
             devices.push(SeededDevice { id, token });
         }
         for (name, at) in [

@@ -7,6 +7,7 @@
 import { ApiError, type AccountKeys, type SessionResponse, SyncClient } from '@/api/client';
 import { AccountKey, PairingChannel, PairingCode, PairingKeypair, initCrypto } from '@/crypto';
 import { fromBase64, toBase64 } from '@/lib/bytes';
+import { channelCell, joinToken } from '@/lib/cell';
 import {
   type DeviceMetaData,
   type OfferMetaData,
@@ -155,12 +156,16 @@ export class JoinFlow {
     const keypair = PairingKeypair.generate();
     try {
       const client = new SyncClient(serverUrl);
-      // Same shape as the tokens the server makes: 32 random bytes, base64url, hashed as the string.
-      const token = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+      // Same shape as the tokens the server makes: the cell that opened the channel, then 32 random
+      // bytes in base64url. Only the secret after the cell is hashed.
+      const cell = channelCell(pairingCode.channelId());
+      if (!cell) throw new Error('That is not a valid pairing code');
+      const secret = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+      const token = joinToken(cell, secret);
       const joined = await client
         .pairingJoin(pairingCode.channelId(), pairingCode.joinToken(), {
           public_key: toBase64(keypair.publicKey()),
-          token_hash: toBase64(await sha256(token)),
+          token_hash: toBase64(await sha256(secret)),
           meta: sealPairingMeta(pairingCode, true, device),
         })
         .catch((err: unknown) => {

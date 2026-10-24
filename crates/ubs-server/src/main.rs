@@ -91,6 +91,10 @@ struct ServeArgs {
     server_secret: String,
     #[arg(long, env = "UBS_REGISTRATION", value_enum, default_value = "open")]
     registration: Registration,
+    /// Which cell this server is, `c1` to `c1023`. Only matters with several
+    /// servers behind a router; every token it makes starts with it.
+    #[arg(long, env = "UBS_CELL_ID", default_value = ubs_proto::cell::DEFAULT)]
+    cell_id: String,
     /// Reusable invite codes, comma-separated, accepted with UBS_REGISTRATION=invite
     /// besides single-use ones. At least 12 characters each.
     #[arg(
@@ -222,6 +226,12 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         tracing_subscriber::fmt().with_env_filter(filter).init();
     }
     check_server_secret(&args.server_secret)?;
+    anyhow::ensure!(
+        ubs_proto::cell::is_valid(&args.cell_id),
+        "UBS_CELL_ID must be c1 to c{}, not {:?}",
+        ubs_proto::cell::MAX,
+        args.cell_id
+    );
 
     let invite_codes = args
         .invite_codes
@@ -247,6 +257,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
 
     let db = Store::connect(&args.database, args.db_readers).await?;
     let settings = Settings {
+        cell: args.cell_id,
         server_secret: args.server_secret.into_bytes(),
         registration: args.registration,
         limits: Limits {

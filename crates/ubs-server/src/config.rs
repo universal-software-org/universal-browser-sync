@@ -86,6 +86,8 @@ impl Default for Limits {
 /// Runtime settings shared by all handlers.
 #[derive(Debug, Clone)]
 pub struct Settings {
+    /// The cell this server is (see `ubs_proto::cell`), named in every token it makes.
+    pub cell: String,
     /// Keys the fake prelogin salts handed out for unknown logins.
     pub server_secret: Vec<u8>,
     pub registration: Registration,
