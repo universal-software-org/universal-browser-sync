@@ -1,0 +1,161 @@
+import { describe, expect, it } from 'vitest';
+import { fakeBrowser } from 'wxt/testing/fake-browser';
+
+import { BrowseCache, HISTORY_PAGE, UNSORTED_LABEL, bookmarkTree } from '@/background/browse';
+import { Controller } from '@/background/controller';
+import type { BookmarkRecord } from '@/collections/bookmarks';
+import { accountItem } from '@/lib/storage';
+import { type Outgoing, SyncEngine } from '@/sync/engine';
+
+import {
+  MemoryCollection,
+  PASSPHRASE,
+  type TestDevice,
+  memoryCursors,
+  serverUrl,
+  signupDevice,
+  uniqueLogin,
+} from './helpers';
+
+async function upload(device: TestDevice, name: string, records: Outgoing[]): Promise<void> {
+  const collection = new MemoryCollection(name);
+  collection.pending = records;
+  await new SyncEngine(device.client, device.key, memoryCursors(), {}, device.deviceId).sync(collection);
+}
+
+const visit = (url: string, title: string, at: number) => ({ url, title, visits: [at, at - 1000] });
+
+describe('bookmarkTree', () => {
+  it('orders children, labels roots, keeps separators and collects orphans', () => {
+    const records = new Map<string, BookmarkRecord>([
+      ['toolbar', { type: 'folder', parentId: 'places', title: '', children: ['b', 'sep', 'a'] }],
+      ['a', { type: 'bookmark', parentId: 'toolbar', title: 'A', url: 'https://a.example/' }],
+      ['b', { type: 'folder', parentId: 'toolbar', title: 'Folder B', children: ['b1'] }],
+      ['b1', { type: 'bookmark', parentId: 'b', title: '', url: 'https://b1.example/' }],
+      ['sep', { type: 'separator', parentId: 'toolbar' }],
+      // Names the toolbar as parent without being listed: follows the listed ones.
+      ['late', { type: 'bookmark', parentId: 'toolbar', title: 'Late', url: 'https://late.example/' }],
+      ['orphan', { type: 'bookmark', parentId: 'gone', title: 'Orphan', url: 'https://orphan.example/' }],
+      // A cycle must not loop forever, and each item appears once.
+      ['x', { type: 'folder', parentId: 'y', title: 'X', children: ['y'] }],
+      ['y', { type: 'folder', parentId: 'x', title: 'Y', children: ['x'] }],
+    ]);
+    const roots = bookmarkTree(records);
+    expect(roots.map((r) => r.kind === 'folder' && r.title)).toEqual(['Bookmarks toolbar', UNSORTED_LABEL]);
+    expect(roots[0]).toEqual({
+      kind: 'folder',
+      title: 'Bookmarks toolbar',
+      children: [
+        {
+          kind: 'folder',
+          title: 'Folder B',
+          children: [{ kind: 'bookmark', title: 'https://b1.example/', url: 'https://b1.example/' }],
+        },
+        { kind: 'separator' },
+        { kind: 'bookmark', title: 'A', url: 'https://a.example/' },
+        { kind: 'bookmark', title: 'Late', url: 'https://late.example/' },
+      ],
+    });
+    const unsorted = roots[1]!.kind === 'folder' ? roots[1]!.children : [];
+    expect(unsorted).toEqual([
+      { kind: 'bookmark', title: 'Orphan', url: 'https://orphan.example/' },
+      { kind: 'folder', title: 'X', children: [{ kind: 'folder', title: 'Y', children: [] }] },
+    ]);
+  });
+});
+
+describe('BrowseCache against the server', () => {
+  it('loads every bookmark, leaving out deleted ones', async () => {
+    const device = await signupDevice();
+    await upload(device, 'bookmarks', [
+      { id: 'other', data: { type: 'folder', parentId: 'places', title: '', children: ['kept', 'deleted'] } },
+      { id: 'kept', data: { type: 'bookmark', parentId: 'other', title: 'Kept', url: 'https://kept.example/' } },
+      { id: 'deleted', data: { type: 'bookmark', parentId: 'other', title: 'Gone', url: 'https://gone.example/' } },
+    ]);
+    await upload(device, 'bookmarks', [{ id: 'deleted', data: null }]);
+
+    const view = await new BrowseCache().bookmarks(device.client, device.key);
+    expect(view.roots).toEqual([
+      {
+        kind: 'folder',
+        title: 'Other bookmarks',
+        children: [{ kind: 'bookmark', title: 'Kept', url: 'https://kept.example/' }],
+      },
+    ]);
+  });
+
+  it('pages history newest first, and starts over on refresh', async () => {
+    const device = await signupDevice();
+    // One batch shares a timestamp, so the record id orders it: h249 comes first.
+    const older = Array.from({ length: 250 }, (_, i) => {
+      const id = `h${String(i).padStart(3, '0')}`;
+      return { id, data: visit(`https://example.com/${id}`, id, 1_000_000 + i) };
+    });
+    await upload(device, 'history', older);
+    await upload(device, 'history', [{ id: 'deleted', data: { url: 'https://example.com/x', deleted: true } }]);
+    await upload(device, 'history', [{ id: 'newest', data: visit('https://example.com/new', 'New', 2_000_000) }]);
+
+    const cache = new BrowseCache();
+    let view = await cache.history(device.client, device.key);
+    expect(view.items).toHaveLength(HISTORY_PAGE - 1); // the tombstone took a slot
+    expect(view.items.slice(0, 2).map((i) => i.title)).toEqual(['New', 'h249']);
+    expect(view.items[0]).toMatchObject({ url: 'https://example.com/new', lastVisit: 2_000_000, visitCount: 2 });
+    expect(view.hasMore).toBe(true);
+
+    // Without `more`, the cached pages come back as they are.
+    expect((await cache.history(device.client, device.key)).items).toHaveLength(HISTORY_PAGE - 1);
+
+    view = await cache.history(device.client, device.key, { more: true });
+    view = await cache.history(device.client, device.key, { more: true });
+    expect(view.hasMore).toBe(false);
+    expect(view.items).toHaveLength(251);
+    expect(view.items.at(-1)!.title).toBe('h000');
+    expect(new Set(view.items.map((i) => i.url)).size).toBe(251);
+
+    view = await cache.history(device.client, device.key, { refresh: true });
+    expect(view.items).toHaveLength(HISTORY_PAGE - 1);
+  });
+
+  it('forgets everything on clear, including a load that was running', async () => {
+    const device = await signupDevice();
+    await upload(device, 'history', [{ id: 'a', data: visit('https://example.com/a', 'A', 1_000) }]);
+    const cache = new BrowseCache();
+    const running = cache.history(device.client, device.key);
+    cache.clear();
+    await running;
+    await upload(device, 'history', [{ id: 'b', data: visit('https://example.com/b', 'B', 2_000) }]);
+    // Had the running load been cached, this would return only A.
+    expect((await cache.history(device.client, device.key)).items.map((i) => i.title)).toEqual(['B', 'A']);
+  });
+});
+
+describe('browsing through the controller', () => {
+  it('keeps decrypted data out of extension storage and drops it on lock', async () => {
+    const login = uniqueLogin();
+    const controller = new Controller('chrome');
+    await controller.account.signup({ serverUrl: serverUrl(), login, passphrase: PASSPHRASE, deviceName: 'Desk' });
+    const { key, client } = await controller.account.requireUnlocked();
+    const device = { key, client, deviceId: (await accountItem.getValue())!.deviceId };
+    await upload(device, 'history', [{ id: 'a', data: visit('https://example.com/secret', 'Secret', 1_000) }]);
+
+    const handlers = controller.handlers();
+    const before = JSON.stringify([await fakeBrowser.storage.local.get(), await fakeBrowser.storage.session.get()]);
+    expect((await handlers.browseHistory({ type: 'browseHistory' })).items).toHaveLength(1);
+    await handlers.browseBookmarks({ type: 'browseBookmarks' });
+    const after = JSON.stringify([await fakeBrowser.storage.local.get(), await fakeBrowser.storage.session.get()]);
+    expect(after).toEqual(before);
+    expect(after).not.toContain('secret');
+
+    await handlers.lock({ type: 'lock' });
+    await expect(handlers.browseHistory({ type: 'browseHistory' })).rejects.toThrow();
+    await handlers.unlock({ type: 'unlock', passphrase: PASSPHRASE });
+    // Locking freed the old key object.
+    device.key = (await controller.account.requireUnlocked()).key;
+    await upload(device, 'history', [{ id: 'b', data: visit('https://example.com/b', 'B', 2_000) }]);
+    // Fetched again after the lock, so B is there without a refresh.
+    expect((await handlers.browseHistory({ type: 'browseHistory' })).items.map((i) => i.title)).toEqual([
+      'B',
+      'Secret',
+    ]);
+  });
+});

@@ -145,6 +145,23 @@ button:disabled {
 .tabs a:hover {
   background: var(--hover);
 }
+/* A long title shrinks with an ellipsis; the host and time after it stay readable. */
+.tabs .page-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+}
+.tabs a .muted {
+  flex: none;
+}
+.bookmark-folder > .tabs {
+  padding-left: 16px;
+}
+.bookmark-separator {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 4px 6px;
+}
 .tabs img,
 .tabs .badge {
   width: 16px;

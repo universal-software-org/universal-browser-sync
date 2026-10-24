@@ -128,6 +128,12 @@ test('sign up in the browser and exchange tabs with a CLI device', async () => {
     'href',
     'https://example.org/from-cli',
   );
+  // The settings page's Open tabs view lists them the same way.
+  const settings = await context.newPage();
+  await settings.goto(`${extensionUrl}/options.html#tabs`);
+  await expect(settings.locator('summary', { hasText: /^CLI laptop/ })).toBeVisible();
+  await expect(settings.getByRole('link', { name: 'From the CLI' })).toBeVisible();
+  await settings.close();
 
   // 4. The CLI decrypts the browser's snapshot.
   const pulled = ubs(session, 'get', 'tabs');
@@ -245,6 +251,64 @@ test('bookmarks sync both ways between Chromium and a CLI device', async () => {
   await expect
     .poll(() => ubs(session, 'get', 'bookmarks'), { timeout: 20_000 })
     .toContain('https://example.org/from-chromium');
+});
+
+test('the options page shows the account bookmarks and history', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-browse-${Date.now()}@example.com`;
+  const extensionUrl = await signUpInBrowser(server, login);
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'login', '--server', server, '--login', login);
+
+  const put = (guid: string, record: object) =>
+    ubs(session, 'put', 'bookmarks', guid, JSON.stringify(record), '--raw-id');
+  put('cliFolder001', { type: 'folder', parentId: 'toolbar', title: 'Reading', children: ['cliInner0001'] });
+  put('cliInner0001', { type: 'bookmark', parentId: 'cliFolder001', title: 'Inner', url: 'https://example.org/inner' });
+  // More than one page of history; the last one written is the newest.
+  const pages = 120;
+  for (let i = 0; i < pages; i++) {
+    const url = `https://example.org/page-${i}`;
+    ubs(
+      session,
+      'put',
+      'history',
+      url,
+      JSON.stringify({ url, title: `Page ${i}`, visits: [Date.now() - (pages - i) * 60_000] }),
+    );
+  }
+
+  const options = await context.newPage();
+  await options.goto(`${extensionUrl}/options.html#bookmarks`);
+  await expect(options.getByRole('tab', { name: 'Bookmarks' })).toHaveAttribute('aria-selected', 'true');
+  await expect(options.getByText('Bookmarks toolbar')).toBeVisible();
+  await options.getByText('Reading').click();
+  await expect(options.getByRole('link', { name: 'Inner' })).toBeVisible();
+
+  await options.getByRole('tab', { name: 'History' }).click();
+  const rows = options.locator('.history li');
+  await expect(rows.first()).toContainText(`Page ${pages - 1}`);
+  await expect(rows).toHaveCount(100);
+  // Scrolling to the end loads the next page.
+  await rows.last().scrollIntoViewIfNeeded();
+  await expect(rows).toHaveCount(pages);
+  await expect(rows.last()).toContainText('Page 0');
+
+  // The tab order, and open tabs shown as in the popup (none from other devices here).
+  await expect(options.getByRole('tab')).toHaveText(['Options', 'Open tabs', 'History', 'Bookmarks']);
+  await options.getByRole('tab', { name: 'Open tabs' }).click();
+  await expect(options.getByText('No other devices have synced tabs yet.')).toBeVisible();
+
+  // The popup has the same view-only tabs, minus Options, and reopens on the one left open.
+  let popup = await context.newPage();
+  await popup.goto(`${extensionUrl}/popup.html`);
+  await expect(popup.getByRole('tab')).toHaveText(['Open tabs', 'History', 'Bookmarks']);
+  await popup.getByRole('tab', { name: 'History' }).click();
+  await expect(popup.locator('.history li').first()).toContainText(`Page ${pages - 1}`);
+  await expect(popup.getByText(/^View only · loaded/)).toBeVisible();
+  await popup.close();
+  popup = await context.newPage();
+  await popup.goto(`${extensionUrl}/popup.html`);
+  await expect(popup.getByRole('tab', { name: 'History' })).toHaveAttribute('aria-selected', 'true');
 });
 
 test('pairing: Chromium joins as a new device, approved from the CLI', async () => {

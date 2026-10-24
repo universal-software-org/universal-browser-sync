@@ -1,4 +1,4 @@
-use ubs_proto::{CollectionInfo, PushMessage, Record, RecordUpload};
+use ubs_proto::{CollectionInfo, PushMessage, Record, RecordOrder, RecordUpload};
 use uuid::Uuid;
 
 use super::{PgStore, lock_account};
@@ -7,6 +7,37 @@ use crate::push::Event;
 use crate::routes::now_ms;
 use crate::store::{Committed, RecordStore, Upload, rules};
 use crate::{RECORD_OVERHEAD_BYTES, bus};
+
+// One statement is one snapshot, so the collection's timestamp and its records
+// agree without a transaction. The outer row exists even when no records match,
+// to carry the timestamp. Both directions walk the `records_changes` index.
+const READ_ASC: &str = "SELECT c.last_modified, r.id, r.modified, r.schema, r.deleted, r.payload
+     FROM (SELECT coalesce((SELECT last_modified FROM collections
+                            WHERE account_id = $1 AND name = $2), 0) AS last_modified) c
+     LEFT JOIN LATERAL (
+         SELECT id, modified, schema, deleted, payload FROM records
+         WHERE account_id = $1 AND collection = $2
+           AND (ttl_expires IS NULL OR ttl_expires > now())
+           AND (modified > $3 OR (modified = $3 AND $4::text IS NOT NULL AND id > $4))
+         ORDER BY modified, id
+         LIMIT $5
+     ) r ON true
+     ORDER BY r.modified, r.id";
+
+/// Newest first; no cursor yet (`since` 0, no `after_id`) starts at the newest record.
+const READ_DESC: &str = "SELECT c.last_modified, r.id, r.modified, r.schema, r.deleted, r.payload
+     FROM (SELECT coalesce((SELECT last_modified FROM collections
+                            WHERE account_id = $1 AND name = $2), 0) AS last_modified) c
+     LEFT JOIN LATERAL (
+         SELECT id, modified, schema, deleted, payload FROM records
+         WHERE account_id = $1 AND collection = $2
+           AND (ttl_expires IS NULL OR ttl_expires > now())
+           AND (($3 = 0 AND $4::text IS NULL) OR modified < $3
+                OR (modified = $3 AND $4::text IS NOT NULL AND id < $4))
+         ORDER BY modified DESC, id DESC
+         LIMIT $5
+     ) r ON true
+     ORDER BY r.modified DESC, r.id DESC";
 
 impl RecordStore for PgStore {
     async fn list_collections(&self, account_id: Uuid) -> ApiResult<Vec<CollectionInfo>> {
@@ -31,11 +62,9 @@ impl RecordStore for PgStore {
         collection: &str,
         since: i64,
         after_id: Option<&str>,
+        order: RecordOrder,
         fetch: i64,
     ) -> ApiResult<(i64, Vec<Record>)> {
-        // One statement is one snapshot, so the collection's timestamp and its
-        // records agree without a transaction. The outer row exists even when
-        // no records match, to carry the timestamp.
         type Row = (
             i64,
             Option<String>,
@@ -44,27 +73,18 @@ impl RecordStore for PgStore {
             Option<bool>,
             Option<Vec<u8>>,
         );
-        let rows: Vec<Row> = sqlx::query_as(
-            "SELECT c.last_modified, r.id, r.modified, r.schema, r.deleted, r.payload
-             FROM (SELECT coalesce((SELECT last_modified FROM collections
-                                    WHERE account_id = $1 AND name = $2), 0) AS last_modified) c
-             LEFT JOIN LATERAL (
-                 SELECT id, modified, schema, deleted, payload FROM records
-                 WHERE account_id = $1 AND collection = $2
-                   AND (ttl_expires IS NULL OR ttl_expires > now())
-                   AND (modified > $3 OR (modified = $3 AND $4::text IS NOT NULL AND id > $4))
-                 ORDER BY modified, id
-                 LIMIT $5
-             ) r ON true
-             ORDER BY r.modified, r.id",
-        )
-        .bind(account_id)
-        .bind(collection)
-        .bind(since)
-        .bind(after_id)
-        .bind(fetch)
-        .fetch_all(&self.pool)
-        .await?;
+        let sql = match order {
+            RecordOrder::Asc => READ_ASC,
+            RecordOrder::Desc => READ_DESC,
+        };
+        let rows: Vec<Row> = sqlx::query_as(sql)
+            .bind(account_id)
+            .bind(collection)
+            .bind(since)
+            .bind(after_id)
+            .bind(fetch)
+            .fetch_all(&self.pool)
+            .await?;
         let last_modified = rows.first().map_or(0, |r| r.0);
         let records = rows
             .into_iter()

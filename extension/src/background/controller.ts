@@ -19,6 +19,7 @@ import { CommandProcessor, type OpenTabCommand } from '@/sync/commands';
 import { SendQueue, sendOrQueue } from '@/sync/send-queue';
 
 import { AccountManager, type BrowserName, NotUnlockedError } from './account';
+import { BrowseCache } from './browse';
 import { ApprovalFlow, NewDeviceFlow } from './pairing';
 import { PushChannel } from './push';
 import { checkServer } from './server';
@@ -41,6 +42,8 @@ export class Controller {
   readonly account: AccountManager;
   private readonly syncer: Syncer;
   private readonly sendQueue = new SendQueue(sendQueueItem);
+  /** Decrypted bookmarks and history for the options page; memory only. */
+  private readonly browse = new BrowseCache();
   private push: PushChannel | undefined;
   private changeTimer: ReturnType<typeof setTimeout> | undefined;
   /** Collections the push channel said changed, waiting for the debounce; empty means all. */
@@ -149,6 +152,7 @@ export class Controller {
         return {};
       },
       lock: async () => {
+        this.browse.clear();
         await this.account.lock();
         await this.refreshPush();
         await this.updateBadge();
@@ -159,6 +163,7 @@ export class Controller {
         return {};
       },
       logout: async () => {
+        this.browse.clear();
         await this.account.logout();
         await this.afterSignOut();
         return {};
@@ -264,6 +269,14 @@ export class Controller {
         void this.syncer.syncAll();
         return settings;
       },
+      browseBookmarks: async ({ refresh }) => {
+        const { key, client } = await this.account.requireUnlocked();
+        return this.browse.bookmarks(client, key, { refresh });
+      },
+      browseHistory: async ({ more, refresh }) => {
+        const { key, client } = await this.account.requireUnlocked();
+        return this.browse.history(client, key, { more, refresh });
+      },
       sendTab: async ({ deviceId, url, title }) => {
         const { account, key, client } = await this.account.requireUnlocked();
         const outcome = await sendOrQueue(client, this.sendQueue, key, account, deviceId, { url, title });
@@ -273,6 +286,8 @@ export class Controller {
   }
 
   private async onUnlocked(): Promise<void> {
+    // Possibly another account now.
+    this.browse.clear();
     await this.refreshPush();
     await this.updateBadge();
     void this.syncer.syncAll();
@@ -311,6 +326,7 @@ export class Controller {
   }
 
   private async afterSignOut(): Promise<void> {
+    this.browse.clear();
     await this.refreshPush();
     await this.updateBadge();
     await this.rebuildMenus([]);

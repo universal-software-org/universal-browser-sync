@@ -55,7 +55,8 @@ pub async fn list_collections(
         .map(Json)
 }
 
-/// Returns records changed after a cursor, oldest first, one page at a time.
+/// Returns records changed after a cursor, oldest first (or newest first with
+/// `order=desc`), one page at a time.
 #[utoipa::path(get, path = "/collections/{name}", tag = "records", security(("device_token" = [])),
     params(("name" = String, Path), RecordQuery),
     responses((status = 200, body = RecordPage, content_type = "application/cbor")))]
@@ -80,6 +81,7 @@ pub async fn get_records(
             &name,
             query.since,
             query.after_id.as_deref(),
+            query.order.unwrap_or_default(),
             i64::from(limit) + 1,
         )
         .await?;

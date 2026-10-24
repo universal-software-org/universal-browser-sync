@@ -3,6 +3,7 @@
 import { browser } from 'wxt/browser';
 
 import type { DeviceInfo } from '@/lib/device-meta';
+import type { BookmarksView, HistoryView } from '@/background/browse';
 import type { ServerCheck } from '@/background/server';
 import type { TabsRecord } from '@/collections/tabs';
 import type { CollectionSettings, LastSync } from '@/lib/storage';
@@ -72,6 +73,10 @@ interface Protocol {
   pairJoin: { req: { code: string }; res: { sas: string; deviceName: string } };
   pairApprove: { req: object; res: object };
   setSettings: { req: { settings: CollectionSettings }; res: CollectionSettings };
+  /** The account's bookmarks, kept in the background's memory until `refresh` or lock. */
+  browseBookmarks: { req: { refresh?: boolean }; res: BookmarksView };
+  /** History loaded so far, newest first; `more` fetches the next page. */
+  browseHistory: { req: { more?: boolean; refresh?: boolean }; res: HistoryView };
 }
 
 export type MessageType = keyof Protocol;

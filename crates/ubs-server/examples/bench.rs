@@ -90,6 +90,7 @@ async fn main() -> anyhow::Result<()> {
                             since,
                             after_id: None,
                             limit: None,
+                            ..Default::default()
                         },
                     )
                     .await?;

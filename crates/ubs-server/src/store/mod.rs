@@ -17,7 +17,7 @@ pub mod rules;
 
 use ubs_proto::{
     AccountKeys, CollectionInfo, Command, Device, KdfParams, NewPassphrase, PairingJoined,
-    PairingView, Record, RecordUpload,
+    PairingView, Record, RecordOrder, RecordUpload,
 };
 use uuid::Uuid;
 
@@ -187,13 +187,14 @@ pub trait RecordStore {
         account_id: Uuid,
     ) -> impl Future<Output = ApiResult<Vec<CollectionInfo>>> + Send;
     /// The collection's last-modified time and up to `fetch` records after the
-    /// cursor, oldest first, read from one snapshot.
+    /// cursor in `order` (see [`ubs_proto::RecordQuery`]), read from one snapshot.
     fn read_records(
         &self,
         account_id: Uuid,
         collection: &str,
         since: i64,
         after_id: Option<&str>,
+        order: RecordOrder,
         fetch: i64,
     ) -> impl Future<Output = ApiResult<(i64, Vec<Record>)>> + Send;
     /// Upserts the batch under one new timestamp, which it returns.

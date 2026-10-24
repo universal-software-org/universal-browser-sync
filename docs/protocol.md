@@ -59,6 +59,10 @@ before it, even if the server clock goes backwards.
   `last_modified`, and `next` (a cursor, or null when done). Paging is by
   `(modified, id)`, so a record updated mid-paging moves to the end and is
   still seen; offset paging would skip one.
+  With `order=desc` the pages run newest first: start with no `since` or
+  `after_id`, then pass each `next` back the same way. This is for browsing (the
+  options page's History tab), not syncing: a record updated mid-paging moves
+  above the cursor and is not seen again in that pass.
 - `POST /collections/{name}` with `X-If-Unmodified-Since: <ms>`: upsert a
   batch (records or tombstones). 412 if another device wrote since then.
 - `DELETE /collections/{name}`.

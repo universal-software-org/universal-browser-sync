@@ -648,6 +648,7 @@ impl Session {
             since,
             after_id: None,
             limit: page_size,
+            ..Default::default()
         };
         let mut out = Pulled {
             records: Vec::new(),
@@ -680,6 +681,7 @@ impl Session {
                         since: cursor.since,
                         after_id: Some(cursor.after_id),
                         limit: page_size,
+                        ..Default::default()
                     };
                 }
                 None => return Ok(out),

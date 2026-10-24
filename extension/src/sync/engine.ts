@@ -167,17 +167,8 @@ export class SyncEngine {
         limit: this.pageSize,
       });
 
-      const incoming: Incoming[] = [];
-      for (const r of page.records) {
-        try {
-          const data = r.deleted ? null : decodeJson(keys.decrypt(r.id, r.schema, r.payload));
-          incoming.push({ id: r.id, modified: r.modified, schema: r.schema, deleted: r.deleted, data });
-        } catch {
-          // A record we can't read (corrupt, or written by a newer client with
-          // another key) must not wedge the whole collection.
-          result.undecryptable += 1;
-        }
-      }
+      const { incoming, undecryptable } = decryptRecords(keys, page.records);
+      result.undecryptable += undecryptable;
       if (incoming.length > 0) await collection.applyIncoming(incoming);
       result.downloaded += incoming.length;
 
@@ -223,6 +214,27 @@ function cursorAdvanced(prev: Cursor, next: Cursor): boolean {
 }
 
 /** Cursor store backed by a single storage item holding a map. */
+/**
+ * Decrypts and parses a page of records. A record we can't read (corrupt, or written by a newer
+ * client with another key) is counted and skipped, so it can't wedge the whole collection.
+ */
+export function decryptRecords(
+  keys: CollectionKeys,
+  records: RecordPage['records'],
+): { incoming: Incoming[]; undecryptable: number } {
+  const incoming: Incoming[] = [];
+  let undecryptable = 0;
+  for (const r of records) {
+    try {
+      const data = r.deleted ? null : decodeJson(keys.decrypt(r.id, r.schema, r.payload));
+      incoming.push({ id: r.id, modified: r.modified, schema: r.schema, deleted: r.deleted, data });
+    } catch {
+      undecryptable += 1;
+    }
+  }
+  return { incoming, undecryptable };
+}
+
 export function storageCursorStore(item: {
   getValue(): Promise<Record<string, Cursor>>;
   setValue(v: Record<string, Cursor>): Promise<void>;

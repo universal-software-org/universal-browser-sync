@@ -183,7 +183,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Returns records changed after a cursor, oldest first, one page at a time. */
+        /**
+         * Returns records changed after a cursor, oldest first (or newest first with
+         *     `order=desc`), one page at a time.
+         */
         get: operations["get_records"];
         put?: never;
         /**
@@ -967,6 +970,7 @@ export interface operations {
                 since?: components["schemas"]["i64"];
                 after_id?: string;
                 limit?: number;
+                order?: "asc" | "desc";
             };
             header?: never;
             path: {

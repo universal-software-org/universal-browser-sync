@@ -18,8 +18,8 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use ubs_client::{Client, NewDevicePairing, PairingProgress, PlainRecord, Session};
 use ubs_proto::{
     Browser, ChangePassphraseRequest, ClientMessage, DeleteAccountRequest, DeviceMeta, KdfParams,
-    LoginRequest, NewPassphrase, PairingCreate, PushMessage, RecordQuery, RecordUpload,
-    RecoverStartRequest, SignupRequest,
+    LoginRequest, NewPassphrase, PairingCreate, PushMessage, RecordOrder, RecordQuery,
+    RecordUpload, RecoverStartRequest, SignupRequest,
 };
 use ubs_server::config::{Limits, Registration};
 use ubs_server::{AppState, Settings, Store};
@@ -209,6 +209,7 @@ async fn api() {
         expired_records_are_hidden(&pg),
     )
     .await;
+    scenario("newest-first paging", newest_first_paging(&pg)).await;
     scenario(
         "tombstones and collection delete",
         tombstones_and_collection_delete(&pg),
@@ -1606,6 +1607,7 @@ async fn keyset_paging_survives_updates(pg: &Postgres) {
                 since: 0,
                 after_id: None,
                 limit: Some(10),
+                ..Default::default()
             },
         )
         .await
@@ -1623,6 +1625,7 @@ async fn keyset_paging_survives_updates(pg: &Postgres) {
                     since: c.since,
                     after_id: Some(c.after_id),
                     limit: Some(10),
+                    ..Default::default()
                 },
             )
             .await
@@ -1673,6 +1676,52 @@ async fn expired_records_are_hidden(pg: &Postgres) {
     a.push("history", &[rec("next", "x")], Some(pulled.last_modified))
         .await
         .unwrap();
+}
+
+async fn newest_first_paging(pg: &Postgres) {
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("desc@example.com").await;
+    // a and b share a timestamp, as do d and e: the id breaks those ties.
+    a.push("history", &[rec("a", "1"), rec("b", "1")], None)
+        .await
+        .unwrap();
+    a.push("history", &[rec("c", "1")], None).await.unwrap();
+    a.push("history", &[rec("d", "1"), rec("e", "1")], None)
+        .await
+        .unwrap();
+    a.push("history", &[rec("expired", "1")], None)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE records SET ttl_expires = now() - interval '1 second' WHERE id = 'expired'",
+    )
+    .execute(&srv.db)
+    .await
+    .unwrap();
+
+    let mut query = RecordQuery {
+        limit: Some(2),
+        order: Some(RecordOrder::Desc),
+        ..Default::default()
+    };
+    let mut pages = Vec::new();
+    loop {
+        let page = a.client.get_records("history", &query).await.unwrap();
+        pages.push(
+            page.records
+                .iter()
+                .map(|r| r.id.clone())
+                .collect::<Vec<_>>(),
+        );
+        let Some(next) = page.next else { break };
+        query.since = next.since;
+        query.after_id = Some(next.after_id);
+    }
+    assert_eq!(pages, [vec!["e", "d"], vec!["c", "b"], vec!["a"]]);
+
+    // Oldest first is still the default.
+    let asc = a.pull("history", 0, None).await.unwrap();
+    assert_eq!(ids(&asc.records), ["a", "b", "c", "d", "e"]);
 }
 
 async fn tombstones_and_collection_delete(pg: &Postgres) {

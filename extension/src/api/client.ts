@@ -281,6 +281,7 @@ export class SyncClient {
     const params = new URLSearchParams({ since: String(query.since ?? 0) });
     if (query.after_id != null) params.set('after_id', query.after_id);
     if (query.limit != null) params.set('limit', String(query.limit));
+    if (query.order != null) params.set('order', query.order);
     return this.cbor(`/collections/${encodeURIComponent(collection)}?${params}`);
   }
 

@@ -378,7 +378,7 @@
         "tags": [
           "records"
         ],
-        "summary": "Returns records changed after a cursor, oldest first, one page at a time.",
+        "summary": "Returns records changed after a cursor, oldest first (or newest first with\n`order=desc`), one page at a time.",
         "operationId": "get_records",
         "parameters": [
           {
@@ -413,6 +413,19 @@
               "type": "integer",
               "format": "int32",
               "minimum": 0
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Paging direction for `GET /v1/collections/{name}`, by `(modified, id)`.",
+              "enum": [
+                "asc",
+                "desc"
+              ]
             }
           }
         ],

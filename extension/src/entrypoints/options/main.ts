@@ -5,6 +5,7 @@ import { browser } from 'wxt/browser';
 import { INSECURE_WARNING, isInsecureServer } from '@/lib/server-url';
 import { brandTitle, busy, h, render, timeAgo } from '@/lib/dom';
 import { knownServers } from '@/lib/known-servers';
+import { renderViews } from '@/lib/data-views';
 import { OPTIONAL_PERMISSIONS, type OptionalPermission, availableCollections } from '@/lib/optional-permissions';
 import { scanQr } from '@/lib/qr-scan';
 import type { Registration, ServerCheck } from '@/background/server';
@@ -41,6 +42,27 @@ async function renderSignedIn(status: SignedInStatus): Promise<void> {
   const redrawDevicesSoon = () => {
     for (const ms of [0, 3000, 8000]) setTimeout(() => void devices?.redraw().catch(() => undefined), ms);
   };
+  const options = h(
+    'div',
+    { className: 'stack' },
+    h('div', { className: 'muted', textContent: `This device: ${status.deviceName}` }),
+    unlocked ? null : h('div', { className: 'muted', textContent: 'Locked — unlock from the toolbar button.' }),
+    renderStaySignedIn(status, unlocked),
+    await renderCollectionToggles(),
+    unlocked ? renderAddDevice(redrawDevicesSoon) : null,
+    devices?.element ?? null,
+    unlocked ? renderChangePassphrase() : null,
+    unlocked ? await renderUsage() : null,
+    unlocked ? renderDeleteAccount(status.login) : null,
+    h('button', {
+      textContent: 'Sign out of this device',
+      onclick: () => {
+        if (confirm('Sign out? This device stops syncing and is removed from your account.')) {
+          void send('logout', {}).then(refresh);
+        }
+      },
+    }),
+  );
   render(
     root,
     brandTitle(),
@@ -49,23 +71,14 @@ async function renderSignedIn(status: SignedInStatus): Promise<void> {
       { className: 'stack' },
       h('div', {}, 'Signed in as ', h('strong', { textContent: status.login })),
       renderServerStatus(status),
-      h('div', { className: 'muted', textContent: `This device: ${status.deviceName}` }),
-      unlocked ? null : h('div', { className: 'muted', textContent: 'Locked — unlock from the toolbar button.' }),
-      renderStaySignedIn(status, unlocked),
-      await renderCollectionToggles(),
-      unlocked ? renderAddDevice(redrawDevicesSoon) : null,
-      devices?.element ?? null,
-      unlocked ? renderChangePassphrase() : null,
-      unlocked ? await renderUsage() : null,
-      unlocked ? renderDeleteAccount(status.login) : null,
-      h('button', {
-        textContent: 'Sign out of this device',
-        onclick: () => {
-          if (confirm('Sign out? This device stops syncing and is removed from your account.')) {
-            void send('logout', {}).then(refresh);
-          }
-        },
-      }),
+      renderViews({
+        options,
+        unlocked,
+        // The open tab lives in the URL hash, not in storage, so it survives re-renders and reloads.
+        initial: location.hash.slice(1),
+        onSelect: (view) => history.replaceState(null, '', view === 'options' ? location.pathname : `#${view}`),
+        syncButton: true,
+      }).element,
     ),
   );
 }

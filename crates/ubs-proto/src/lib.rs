@@ -362,8 +362,13 @@ pub struct PageCursor {
 
 /// Query parameters for `GET /v1/collections/{name}`.
 ///
-/// Without `after_id`, returns records with `modified > since`. With it, returns
-/// records with `(modified, id) > (since, after_id)`, i.e. the page after a cursor.
+/// Oldest first (the default): without `after_id`, returns records with
+/// `modified > since`; with it, records with `(modified, id) > (since, after_id)`,
+/// i.e. the page after a cursor.
+///
+/// Newest first (`order=desc`): starts at the newest record when `since` is 0
+/// and `after_id` is absent; otherwise returns records with
+/// `(modified, id) < (since, after_id)`, the page after a cursor going back.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema, utoipa::IntoParams))]
 #[cfg_attr(feature = "openapi", into_params(parameter_in = Query))]
@@ -372,6 +377,21 @@ pub struct RecordQuery {
     pub since: Timestamp,
     pub after_id: Option<String>,
     pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", param(inline))]
+    pub order: Option<RecordOrder>,
+}
+
+/// Paging direction for `GET /v1/collections/{name}`, by `(modified, id)`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum RecordOrder {
+    /// Oldest first: what syncing clients follow.
+    #[default]
+    Asc,
+    /// Newest first: for browsing a collection without downloading all of it.
+    Desc,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

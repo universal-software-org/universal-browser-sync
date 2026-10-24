@@ -4,6 +4,7 @@ import { browser } from 'wxt/browser';
 import { isSyncableUrl } from '@/collections/tabs';
 import { brandTitle, busy, h, render, timeAgo } from '@/lib/dom';
 import { type SignedInStatus, send } from '@/lib/messages';
+import { renderViews } from '@/lib/data-views';
 import { isInsecureServer } from '@/lib/server-url';
 
 const root = document.querySelector<HTMLElement>('#app')!;
@@ -14,36 +15,21 @@ const settingsButton = () =>
     onclick: () => void browser.runtime.openOptionsPage().then(() => window.close()),
   });
 
-/** Devices whose tab list the user folded; remembered between popup openings. */
-const COLLAPSED_KEY = 'collapsedDevices';
-function loadCollapsed(): Set<string> {
+/** The popup reopens on the tab it was left on. */
+const VIEW_KEY = 'popupView';
+function loadView(): string | null {
   try {
-    return new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? '[]') as string[]);
+    return localStorage.getItem(VIEW_KEY);
   } catch {
-    return new Set();
+    return null;
   }
 }
-function saveCollapsed(ids: Set<string>): void {
+function saveView(view: string): void {
   try {
-    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...ids]));
+    localStorage.setItem(VIEW_KEY, view);
   } catch {
-    // Not remembered; the list still works.
+    // Not remembered; the popup opens on Open tabs.
   }
-}
-
-/** A site's icon, or a letter badge when it has none or cannot be loaded. */
-function siteIcon(url: string, favIconUrl?: string): HTMLElement {
-  let host = '';
-  try {
-    host = new URL(url).hostname.replace(/^www\./, '');
-  } catch {
-    // Keep the empty host.
-  }
-  const badge = h('span', { className: 'badge', textContent: (host[0] ?? '•').toUpperCase() });
-  if (!favIconUrl) return badge;
-  const img = h('img', { src: favIconUrl, alt: '', referrerPolicy: 'no-referrer' });
-  img.onerror = () => img.replaceWith(badge);
-  return img;
 }
 
 async function refresh(): Promise<void> {
@@ -122,13 +108,13 @@ async function renderUnlocked(status: SignedInStatus): Promise<void> {
         syncButton.classList.remove('spinning');
       }),
     );
-    await renderTabs(tabsSection);
+    await views.refreshOpenTabs();
   };
   const lockButton = h('button', {
     textContent: 'Lock',
     onclick: () => void send('lock', {}).then(refresh),
   });
-  const tabsSection = h('div', {});
+  const views = renderViews({ unlocked: true, initial: loadView(), onSelect: saveView });
   const sendSection = h('div', {});
 
   render(
@@ -146,10 +132,9 @@ async function renderUnlocked(status: SignedInStatus): Promise<void> {
       textContent: 'Not encrypted in transit: this server uses http://.',
     }),
     sendSection,
-    h('h2', { textContent: 'Tabs on other devices' }),
-    tabsSection,
+    views.element,
   );
-  await Promise.all([renderSendTab(sendSection), renderTabs(tabsSection)]);
+  await renderSendTab(sendSection);
 }
 
 async function renderSendTab(section: HTMLElement): Promise<void> {
@@ -180,56 +165,6 @@ async function renderSendTab(section: HTMLElement): Promise<void> {
     return button;
   });
   render(section, h('h2', { textContent: 'Send this tab to' }), h('div', { className: 'send' }, ...buttons), error);
-}
-
-async function renderTabs(section: HTMLElement): Promise<void> {
-  const devices = await send('getRemoteTabs', {});
-  if (devices.length === 0) {
-    render(section, h('p', { className: 'muted', textContent: 'No other devices have synced tabs yet.' }));
-    return;
-  }
-  const collapsed = loadCollapsed();
-  render(
-    section,
-    ...devices.map((d) => {
-      const details = h(
-        'details',
-        { open: !collapsed.has(d.deviceId) },
-        h('summary', { textContent: `${d.deviceName} · ${timeAgo(d.updated)} · ${d.windows.flat().length} tabs` }),
-        h(
-          'ul',
-          { className: 'tabs' },
-          ...d.windows.flat().map((t) =>
-            h(
-              'li',
-              {},
-              h(
-                'a',
-                {
-                  href: t.url,
-                  title: t.url,
-                  onclick: (e: MouseEvent) => {
-                    e.preventDefault();
-                    // Re-checked here: only plain web pages are opened.
-                    if (isSyncableUrl(t.url)) void browser.tabs.create({ url: t.url });
-                  },
-                },
-                siteIcon(t.url, t.favIconUrl),
-                t.title,
-              ),
-            ),
-          ),
-        ),
-      );
-      details.ontoggle = () => {
-        const ids = loadCollapsed();
-        if (details.open) ids.delete(d.deviceId);
-        else ids.add(d.deviceId);
-        saveCollapsed(ids);
-      };
-      return details;
-    }),
-  );
 }
 
 refresh().catch((err: unknown) => render(root, h('p', { className: 'error', textContent: String(err) })));

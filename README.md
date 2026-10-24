@@ -41,6 +41,13 @@ What syncs, per device (each can be switched off in settings):
   as a "Bookmarks Menu" folder under Other bookmarks.
 - **Send tab**: from the popup or the right-click menu.
 
+The popup and the settings page have view-only **Open tabs**, **History** and
+**Bookmarks** tabs. Open tabs lists your other devices' tabs. History and
+Bookmarks show what is in your account, even in a browser that doesn't sync
+those collections (such as Firefox for Android). History loads newest first as
+you scroll. What those two show is kept in memory only and forgotten on lock or
+restart.
+
 ### Known limitations
 
 - **Chrome cannot backdate history visits.** A page visited on another device

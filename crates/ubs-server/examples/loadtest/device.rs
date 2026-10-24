@@ -325,6 +325,7 @@ impl Device {
             since: self.cursors[collection],
             after_id: None,
             limit: None,
+            ..Default::default()
         };
         loop {
             let Ok(page) = self
