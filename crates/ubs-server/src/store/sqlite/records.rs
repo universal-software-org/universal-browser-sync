@@ -66,9 +66,11 @@ impl RecordStore for SqliteStore {
                 .fetch_optional(&mut *tx)
                 .await?
                 .unwrap_or_default();
-        let epoch: Option<String> = sqlx::query_scalar("SELECT epoch FROM sync_epoch")
-            .fetch_optional(&mut *tx)
-            .await?;
+        let epoch: Option<String> =
+            sqlx::query_scalar("SELECT sync_epoch FROM accounts WHERE id = $1")
+                .bind(account_id)
+                .fetch_optional(&mut *tx)
+                .await?;
         let sql = match order {
             RecordOrder::Asc => READ_ASC,
             RecordOrder::Desc => READ_DESC,

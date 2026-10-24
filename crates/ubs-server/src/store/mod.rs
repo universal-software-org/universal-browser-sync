@@ -314,13 +314,16 @@ pub trait OpsStore {
     fn list_accounts(&self) -> impl Future<Output = ApiResult<Vec<AccountSummary>>> + Send;
     /// False if no account has this login.
     fn delete_account_by_login(&self, login: &str) -> impl Future<Output = ApiResult<bool>> + Send;
-    /// Starts a sync epoch if there is none (a new database, or a backup
-    /// restored without one); with `restored`, starts a new one regardless.
-    /// True if it did.
+    /// Gives every account a new sync epoch if the database was restored from
+    /// one of its own backups (or is new); with `restored`, regardless. True
+    /// if it did.
     fn start_sync_epoch(&self, restored: bool) -> impl Future<Output = ApiResult<bool>> + Send;
+    /// Gives one account a new sync epoch, after restoring only that account.
+    /// False if no account has this login.
+    fn start_account_epoch(&self, login: &str) -> impl Future<Output = ApiResult<bool>> + Send;
     /// Writes a consistent copy of the database to `path`, which must not
-    /// exist, leaving out the sync epoch so a server started on it begins a
-    /// new one.
+    /// exist, marked as a backup so a server started on it gives every account
+    /// a new sync epoch.
     fn backup_to(&self, path: &std::path::Path) -> impl Future<Output = ApiResult<()>> + Send;
 }
 

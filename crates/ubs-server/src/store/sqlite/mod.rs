@@ -70,7 +70,7 @@ impl SqliteStore {
         let store = SqliteStore { writer, reader };
         if store.start_sync_epoch(false).await? {
             tracing::info!(
-                "started a new sync epoch: a new database, or one restored from a backup"
+                "started new sync epochs: a new database, or one restored from a backup"
             );
         }
         Ok(store)

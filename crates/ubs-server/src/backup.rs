@@ -1,8 +1,8 @@
 //! Backups the server takes of its own database (`UBS_BACKUP_DIR`).
 //!
-//! Each is a complete SQLite database named `ubs-<UTC time>.db`, without the
-//! sync epoch: a server started on a restored one begins a new epoch, and
-//! devices upload what the backup lacks.
+//! Each is a complete SQLite database named `ubs-<UTC time>.db`, marked as a
+//! backup: a server started on a restored one gives every account a new sync
+//! epoch, and devices upload what the backup lacks.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};

@@ -813,9 +813,9 @@ async fn restores_start_an_epoch(dbs: &Databases) {
     assert!(!srv.store().start_sync_epoch(false).await.unwrap());
     assert_eq!(page("bookmarks").await.epoch, before.epoch);
 
-    // A backup restored without the epoch (or `admin restored`) starts a new one,
-    // and records where each collection stood.
-    sqlx::query("DELETE FROM sync_epoch")
+    // A backup restored without the marker (or `admin restored`) starts a new
+    // one, and records where each collection stood.
+    sqlx::query("DELETE FROM restore_marker")
         .execute(&srv.db)
         .await
         .unwrap();
@@ -827,10 +827,41 @@ async fn restores_start_an_epoch(dbs: &Databases) {
     assert_ne!(page("bookmarks").await.epoch, after.epoch);
     // Collections that don't exist yet have nothing to restore.
     assert_eq!(page("history").await.restored_until, 0);
+
+    // Restoring one account leaves the others' epochs alone.
+    let b = srv.signup("epoch-b@example.com").await;
+    b.push("bookmarks", &[rec("y", "1")], None).await.unwrap();
+    let b_page = || async {
+        b.client
+            .get_records("bookmarks", &RecordQuery::default())
+            .await
+            .unwrap()
+    };
+    let (a_before, b_before) = (page("bookmarks").await, b_page().await);
+    assert_ne!(a_before.epoch, b_before.epoch, "each account has its own");
+    let more = a.push("bookmarks", &[rec("x", "2")], None).await.unwrap();
+    assert!(
+        srv.store()
+            .start_account_epoch("epoch@example.com")
+            .await
+            .unwrap()
+    );
+    let a_after = page("bookmarks").await;
+    assert_ne!(a_after.epoch, a_before.epoch);
+    assert_eq!(a_after.restored_until, more.modified);
+    let b_after = b_page().await;
+    assert_eq!(b_after.epoch, b_before.epoch);
+    assert_eq!(b_after.restored_until, b_before.restored_until);
+    assert!(
+        !srv.store()
+            .start_account_epoch("nobody@example.com")
+            .await
+            .unwrap()
+    );
 }
 
-/// The server's own backups: a complete copy without the sync epoch, so a
-/// server started on one tells devices to upload what it lacks.
+/// The server's own backups: a complete copy marked as a backup, so a server
+/// started on one tells devices to upload what it lacks.
 async fn backup_and_restore(dbs: &Databases) {
     let srv = TestServer::new(dbs).await;
     let a = srv.signup("backup@example.com").await;
@@ -838,7 +869,7 @@ async fn backup_and_restore(dbs: &Databases) {
         .push("bookmarks", &[rec("x", "1"), rec("y", "2")], None)
         .await
         .unwrap();
-    let epoch: String = sqlx::query_scalar("SELECT epoch FROM sync_epoch")
+    let epoch: String = sqlx::query_scalar("SELECT sync_epoch FROM accounts")
         .fetch_one(&srv.db)
         .await
         .unwrap();
@@ -855,7 +886,7 @@ async fn backup_and_restore(dbs: &Databases) {
 
     let restored = Store::connect(&path, 2).await.unwrap();
     let (records, restored_epoch, restored_until): (i64, String, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM records), (SELECT epoch FROM sync_epoch),
+        "SELECT (SELECT count(*) FROM records), (SELECT sync_epoch FROM accounts),
                 (SELECT restored_until FROM collections WHERE name = 'bookmarks')",
     )
     .fetch_one(restored.pool())

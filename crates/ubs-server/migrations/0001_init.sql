@@ -23,6 +23,11 @@ CREATE TABLE accounts (
     -- overhead (RECORD_OVERHEAD_BYTES), so empty tombstones aren't free.
     used_bytes          INTEGER NOT NULL DEFAULT 0,
     quota_bytes         INTEGER,                -- NULL means the server's default quota
+    -- Devices remember it; when it changes, one that had read a collection
+    -- past `restored_until` holds writes a restore lost, and uploads them
+    -- again. It belongs to the account, not the database, so an account
+    -- moved to another server keeps it.
+    sync_epoch          TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
     created_at          INTEGER NOT NULL
 ) STRICT;
 
@@ -42,7 +47,7 @@ CREATE TABLE collections (
     -- Newest tombstone the purge has deleted. A device that hasn't read up to
     -- here missed deletions and must re-read the whole collection.
     tombstones_purged_until INTEGER NOT NULL DEFAULT 0,
-    -- The collection's `last_modified` when the current sync epoch began.
+    -- The collection's `last_modified` when the account's sync epoch began.
     restored_until INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (account_id, name)
 ) STRICT, WITHOUT ROWID;
@@ -114,14 +119,10 @@ CREATE TABLE invites (
 ) STRICT;
 CREATE INDEX invites_used_by ON invites(used_by) WHERE used_by IS NOT NULL;
 
--- Restores from a backup. Devices remember the epoch; when it changes, one
--- that had read a collection past `restored_until` holds writes the restore
--- lost, and uploads them again.
---
--- The server's own backups leave this table empty, so a server started on a
--- restored one begins a new epoch. After restoring any other copy, run
+-- Present unless the database was restored from a backup. The server's own
+-- backups leave it empty, so a server started on a restored one gives every
+-- account a new sync epoch. After restoring any other copy, run
 -- `ubs-server admin restored`.
-CREATE TABLE sync_epoch (
-    only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
-    epoch    TEXT NOT NULL
+CREATE TABLE restore_marker (
+    only_row INTEGER PRIMARY KEY CHECK (only_row = 1)
 ) STRICT;

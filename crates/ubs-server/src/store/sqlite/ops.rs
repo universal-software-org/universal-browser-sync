@@ -158,17 +158,18 @@ impl OpsStore for SqliteStore {
 
     async fn start_sync_epoch(&self, restored: bool) -> ApiResult<bool> {
         let mut tx = self.write().await?;
-        let started = sqlx::query(
-            "INSERT INTO sync_epoch (only_row, epoch) VALUES (1, $1)
-             ON CONFLICT (only_row) DO UPDATE SET epoch = excluded.epoch WHERE $2",
-        )
-        .bind(Uuid::new_v4().to_string())
-        .bind(restored)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected()
-            > 0;
+        let unmarked =
+            sqlx::query("INSERT INTO restore_marker (only_row) VALUES (1) ON CONFLICT DO NOTHING")
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+                > 0;
+        let started = unmarked || restored;
         if started {
+            // Each account its own, as if it had been restored alone.
+            sqlx::query("UPDATE accounts SET sync_epoch = lower(hex(randomblob(16)))")
+                .execute(&mut *tx)
+                .await?;
             sqlx::query("UPDATE collections SET restored_until = last_modified")
                 .execute(&mut *tx)
                 .await?;
@@ -177,17 +178,37 @@ impl OpsStore for SqliteStore {
         Ok(started)
     }
 
+    async fn start_account_epoch(&self, login: &str) -> ApiResult<bool> {
+        let mut tx = self.write().await?;
+        let id: Option<Uuid> = sqlx::query_scalar(
+            "UPDATE accounts SET sync_epoch = lower(hex(randomblob(16))) WHERE login = $1 RETURNING id",
+        )
+            .bind(login)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if let Some(id) = id {
+            sqlx::query(
+                "UPDATE collections SET restored_until = last_modified WHERE account_id = $1",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(id.is_some())
+    }
+
     async fn backup_to(&self, path: &Path) -> ApiResult<()> {
         // A consistent copy, made from a reader so writes carry on meanwhile.
         sqlx::query("VACUUM INTO $1")
             .bind(path.to_string_lossy().into_owned())
             .execute(&self.reader)
             .await?;
-        // Without an epoch, a server started on the copy begins a new one, and
-        // devices upload what the copy lacks.
+        // Without the marker, a server started on the copy gives every account
+        // a new epoch, and devices upload what the copy lacks.
         let mut copy =
             SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(path)).await?;
-        sqlx::query("DELETE FROM sync_epoch")
+        sqlx::query("DELETE FROM restore_marker")
             .execute(&mut copy)
             .await?;
         copy.close().await?;

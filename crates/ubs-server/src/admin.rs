@@ -114,11 +114,22 @@ pub async fn delete_account(store: &Store, login: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Starts a new sync epoch, for after restoring a backup that kept the old one
-/// (a copy of the data directory, a snapshot, a full dump): devices that had
-/// synced past the restored state upload what it lacks.
-pub async fn restored(store: &Store) -> anyhow::Result<()> {
-    store.start_sync_epoch(true).await?;
+/// Starts a new sync epoch, for after restoring a backup that isn't marked as
+/// one (a copy of the data directory, a snapshot, a full dump): devices that
+/// had synced past the restored state upload what it lacks. With `login`, for
+/// that account only.
+pub async fn restored(store: &Store, login: Option<&str>) -> anyhow::Result<()> {
+    match login {
+        Some(login) => {
+            let found = store
+                .start_account_epoch(&login.trim().to_lowercase())
+                .await?;
+            anyhow::ensure!(found, "no account with login {login}");
+        }
+        None => {
+            store.start_sync_epoch(true).await?;
+        }
+    }
     Ok(())
 }
 

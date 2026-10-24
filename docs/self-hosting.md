@@ -116,7 +116,7 @@ ubs-server admin set-quota alice@example.com 500     # MiB, or `default`
 ubs-server admin delete-account alice@example.com
 ubs-server admin purge                               # run the hourly cleanup now
 ubs-server admin backup                              # back up now, into UBS_BACKUP_DIR
-ubs-server admin restored                            # after some restores; see Backups
+ubs-server admin restored [--account <login>]        # after some restores; see Backups
 ```
 
 Users can also delete their own account from the extension's settings.
@@ -189,15 +189,18 @@ Migrations run when the server starts, so a backup from an older version comes
 up to date.
 
 A restore puts back the state at the time of the backup, and devices that
-synced after it hold changes the server lost. To find them, devices watch the
-database's *sync epoch*, which changes on every restore. The server's backups
-leave the epoch out, and it starts a new one when it finds none. For anything
-else (a copy of `ubs.db`, a disk snapshot), start a new epoch yourself before
-starting the server again:
+synced after it hold changes the server lost. To find them, devices watch
+their account's *sync epoch*, which changes on every restore. The server's
+backups are marked as backups, and a server started on one gives every account
+a new epoch. For anything else (a copy of `ubs.db`, a disk snapshot), start new
+epochs yourself before starting the server again:
 
 ```sh
 docker compose run --rm server admin restored
 ```
+
+After putting back a single account (an export of it, say), run
+`admin restored --account <login>` to start a new epoch for it alone.
 
 Each device that had synced past the restored state then uploads all of its
 bookmarks, recent history and open tabs again. What the restore rolls back

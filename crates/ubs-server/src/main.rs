@@ -61,9 +61,13 @@ enum AdminCommand {
     /// Run the cleanup of expired data once.
     Purge,
     /// Tell devices the database was restored from a backup, so they upload
-    /// what it lacks. Not needed for the server's own backups, which leave out
-    /// the sync epoch; needed for any other copy.
-    Restored,
+    /// what it lacks. Not needed for the server's own backups, which are
+    /// marked as backups; needed for any other copy.
+    Restored {
+        /// Only this account, after restoring it alone (an export of it, say).
+        #[arg(long)]
+        account: Option<String>,
+    },
     /// Take a backup now, as the server does every UBS_BACKUP_EVERY_HOURS.
     Backup {
         #[arg(long, env = "UBS_BACKUP_DIR")]
@@ -206,7 +210,7 @@ async fn run_admin(
         }
         AdminCommand::DeleteAccount { login } => admin::delete_account(db, &login).await?,
         AdminCommand::Purge => println!("{:?}", maintenance::purge(db).await?),
-        AdminCommand::Restored => admin::restored(db).await?,
+        AdminCommand::Restored { account } => admin::restored(db, account.as_deref()).await?,
         AdminCommand::Backup { dir, keep } => {
             println!("{}", backup::run(db, &dir, keep).await?.display());
         }
