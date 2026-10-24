@@ -7,7 +7,6 @@
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use rand_core::{OsRng, RngCore};
 use zeroize::Zeroizing;
 
 use crate::{Error, KEY_LEN, Result};
@@ -24,7 +23,7 @@ const TAG_LEN: usize = 16;
 
 pub(crate) fn seal(key: &[u8; KEY_LEN], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
     let mut nonce = [0u8; NONCE_LEN];
-    OsRng.fill_bytes(&mut nonce);
+    getrandom::fill(&mut nonce).expect("system random number generator");
     seal_with_nonce(key, &nonce, aad, plaintext)
 }
 
@@ -36,7 +35,7 @@ pub(crate) fn seal_with_nonce(
 ) -> Vec<u8> {
     let ct = XChaCha20Poly1305::new(key.into())
         .encrypt(
-            XNonce::from_slice(nonce),
+            &XNonce::from(*nonce),
             Payload {
                 msg: plaintext,
                 aad,
@@ -72,10 +71,10 @@ pub(crate) fn seal_padded(key: &[u8; KEY_LEN], aad: &[u8], plaintext: &[u8]) -> 
     framed[LEN_PREFIX..LEN_PREFIX + plaintext.len()].copy_from_slice(plaintext);
 
     let mut nonce = [0u8; NONCE_LEN];
-    OsRng.fill_bytes(&mut nonce);
+    getrandom::fill(&mut nonce).expect("system random number generator");
     let ct = XChaCha20Poly1305::new(key.into())
         .encrypt(
-            XNonce::from_slice(&nonce),
+            &XNonce::from(nonce),
             Payload {
                 msg: &framed,
                 aad: &v2_aad(aad),
@@ -107,16 +106,17 @@ pub(crate) fn open(key: &[u8; KEY_LEN], aad: &[u8], envelope: &[u8]) -> Result<V
         return Err(Error::MalformedEnvelope);
     }
     let (nonce, ct) = rest.split_at(NONCE_LEN);
+    let nonce = <&XNonce>::try_from(nonce).map_err(|_| Error::MalformedEnvelope)?;
     let cipher = XChaCha20Poly1305::new(key.into());
     if version == ENVELOPE_V1 {
         return cipher
-            .decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad })
+            .decrypt(nonce, Payload { msg: ct, aad })
             .map_err(|_| Error::Decrypt);
     }
     let framed = Zeroizing::new(
         cipher
             .decrypt(
-                XNonce::from_slice(nonce),
+                nonce,
                 Payload {
                     msg: ct,
                     aad: &v2_aad(aad),

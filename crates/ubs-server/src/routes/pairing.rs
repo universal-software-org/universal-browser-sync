@@ -10,7 +10,6 @@ use axum::http::{HeaderMap, StatusCode};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use data_encoding::BASE32_NOPAD;
-use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
 use ubs_proto::{
     PairingComplete, PairingCreate, PairingCreated, PairingDeviceInfo, PairingJoin, PairingJoined,
@@ -36,7 +35,7 @@ pub const SECRET_HEADER: &str = "x-pairing-secret";
 /// that guessing one inside its five-minute life is hopeless.
 fn new_channel_id() -> String {
     let mut bytes = [0u8; 10];
-    OsRng.fill_bytes(&mut bytes);
+    getrandom::fill(&mut bytes).expect("system random number generator");
     BASE32_NOPAD.encode(&bytes)
 }
 
@@ -66,7 +65,7 @@ pub async fn create(
     }
     let id = new_channel_id();
     let mut raw = [0u8; 32];
-    OsRng.fill_bytes(&mut raw);
+    getrandom::fill(&mut raw).expect("system random number generator");
     let secret = URL_SAFE_NO_PAD.encode(raw);
     let expires = state
         .store

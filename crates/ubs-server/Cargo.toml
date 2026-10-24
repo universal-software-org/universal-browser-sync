@@ -12,7 +12,7 @@ workspace = true
 ubs-crypto.workspace = true
 ubs-proto = { workspace = true, features = ["openapi"] }
 anyhow.workspace = true
-argon2 = { workspace = true, features = ["std", "password-hash", "rand"] }
+argon2 = { workspace = true, features = ["password-hash", "getrandom"] }
 axum.workspace = true
 base64.workspace = true
 ciborium.workspace = true
@@ -20,7 +20,7 @@ clap.workspace = true
 data-encoding.workspace = true
 governor.workspace = true
 hmac.workspace = true
-rand_core.workspace = true
+getrandom.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

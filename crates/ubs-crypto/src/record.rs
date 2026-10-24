@@ -3,7 +3,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -45,8 +45,8 @@ impl CollectionKeys {
     /// Deterministic, opaque ID for a natural key such as a URL, so every device
     /// computes the same ID without the server learning the URL.
     pub fn record_id(&self, natural_id: &str) -> String {
-        let mut mac =
-            <Hmac<Sha256> as Mac>::new_from_slice(&self.mac).expect("HMAC accepts any key length");
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&self.mac)
+            .expect("HMAC accepts any key length");
         mac.update(natural_id.as_bytes());
         let digest = mac.finalize().into_bytes();
         let mut id = URL_SAFE_NO_PAD.encode(digest);

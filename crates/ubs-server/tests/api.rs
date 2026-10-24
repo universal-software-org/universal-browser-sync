@@ -60,7 +60,8 @@ impl Postgres {
         let admin = PgPool::connect(&self.admin_url)
             .await
             .expect("connect admin");
-        sqlx::query(&format!("CREATE DATABASE {name}"))
+        // The name is ours: a fixed prefix and a UUID's hex digits.
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
             .execute(&admin)
             .await
             .expect("create db");

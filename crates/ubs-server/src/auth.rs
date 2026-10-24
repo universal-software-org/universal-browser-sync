@@ -2,15 +2,14 @@
 
 use std::sync::{Arc, OnceLock};
 
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::{Algorithm, Argon2, Params, Version};
 use axum::extract::FromRequestParts;
 use axum::http::header;
 use axum::http::request::Parts;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use hmac::{Hmac, Mac};
-use rand_core::{OsRng, RngCore};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
@@ -49,7 +48,7 @@ pub async fn authenticate(store: &Store, token: &str) -> Result<DeviceAuth, ApiE
 /// is high-entropy, so a plain SHA-256 is enough to make a DB leak useless.
 pub fn new_device_token() -> (String, [u8; 32]) {
     let mut raw = [0u8; 32];
-    OsRng.fill_bytes(&mut raw);
+    getrandom::fill(&mut raw).expect("system random number generator");
     let token = URL_SAFE_NO_PAD.encode(raw);
     let hash = token_hash(&token);
     (token, hash)
@@ -87,9 +86,9 @@ pub async fn hash_auth_key(auth_key: Vec<u8>) -> Result<String, ApiError> {
     let permit = hash_permit()?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let salt = SaltString::generate(&mut OsRng);
+        // A random salt is generated for each hash.
         Ok(argon2()
-            .hash_password(&auth_key, &salt)
+            .hash_password(&auth_key)
             .map_err(|e| anyhow::anyhow!(e))?
             .to_string())
     })
@@ -108,16 +107,14 @@ pub async fn verify_auth_key(auth_key: Vec<u8>, stored: Option<String>) -> Resul
         let stored = stored.unwrap_or_else(|| {
             DUMMY
                 .get_or_init(|| {
-                    let salt = SaltString::generate(&mut OsRng);
                     argon2()
-                        .hash_password(b"dummy", &salt)
+                        .hash_password(b"dummy")
                         .expect("hashing succeeds")
                         .to_string()
                 })
                 .clone()
         });
-        let parsed = PasswordHash::new(&stored).map_err(|e| anyhow::anyhow!(e))?;
-        Ok(known && argon2().verify_password(&auth_key, &parsed).is_ok())
+        Ok(known && argon2().verify_password(&auth_key, stored.as_str()).is_ok())
     })
     .await
     .map_err(anyhow::Error::from)?
@@ -126,8 +123,8 @@ pub async fn verify_auth_key(auth_key: Vec<u8>, stored: Option<String>) -> Resul
 /// Deterministic salt for a login that doesn't exist, so prelogin responses
 /// don't reveal which accounts exist.
 pub fn fake_salt(server_secret: &[u8], login: &str) -> Vec<u8> {
-    let mut mac =
-        <Hmac<Sha256> as Mac>::new_from_slice(server_secret).expect("HMAC accepts any key length");
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(server_secret)
+        .expect("HMAC accepts any key length");
     mac.update(b"ubs/prelogin-salt\0");
     mac.update(login.as_bytes());
     mac.finalize().into_bytes()[..16].to_vec()

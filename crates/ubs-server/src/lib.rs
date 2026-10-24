@@ -101,11 +101,42 @@ impl utoipa::Modify for BearerAuth {
     }
 }
 
+/// OpenAPI 3.1 requires every response to have a description, and utoipa
+/// leaves it out when a route gives none: fill in the status's reason phrase.
+fn describe_responses(openapi: &mut utoipa::openapi::OpenApi) {
+    use utoipa::openapi::RefOr;
+    for item in openapi.paths.paths.values_mut() {
+        let operations = [
+            &mut item.get,
+            &mut item.put,
+            &mut item.post,
+            &mut item.delete,
+            &mut item.patch,
+        ];
+        for operation in operations.into_iter().flatten() {
+            for (status, response) in &mut operation.responses.responses {
+                if let RefOr::T(response) = response
+                    && response.description.is_empty()
+                {
+                    response.description = status
+                        .parse::<u16>()
+                        .ok()
+                        .and_then(|code| axum::http::StatusCode::from_u16(code).ok())
+                        .and_then(|code| code.canonical_reason())
+                        .unwrap_or("Response")
+                        .to_owned();
+                }
+            }
+        }
+    }
+}
+
 /// Builds the router and the OpenAPI document describing it.
 pub fn app(state: AppState) -> (Router, utoipa::openapi::OpenApi) {
-    let (router, openapi) = utoipa_axum::router::OpenApiRouter::with_openapi(ApiDoc::openapi())
+    let (router, mut openapi) = utoipa_axum::router::OpenApiRouter::with_openapi(ApiDoc::openapi())
         .nest("/v1", routes::v1())
         .split_for_parts();
+    describe_responses(&mut openapi);
     let router = router
         .route("/healthz", get(healthz))
         .layer(middleware::from_fn_with_state(
@@ -159,10 +190,13 @@ async fn healthz(State(state): State<AppState>) -> (StatusCode, &'static str) {
 }
 
 pub fn openapi() -> utoipa::openapi::OpenApi {
-    utoipa_axum::router::OpenApiRouter::<AppState>::with_openapi(ApiDoc::openapi())
-        .nest("/v1", routes::v1())
-        .split_for_parts()
-        .1
+    let mut openapi =
+        utoipa_axum::router::OpenApiRouter::<AppState>::with_openapi(ApiDoc::openapi())
+            .nest("/v1", routes::v1())
+            .split_for_parts()
+            .1;
+    describe_responses(&mut openapi);
+    openapi
 }
 
 #[cfg(test)]
@@ -182,5 +216,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_response_has_a_description() {
+        // Required by OpenAPI 3.1; strict validators reject the document without it.
+        let doc = super::openapi();
+        for (path, item) in &doc.paths.paths {
+            let ops = [&item.get, &item.post, &item.put, &item.patch, &item.delete];
+            for op in ops.into_iter().flatten() {
+                for (status, response) in &op.responses.responses {
+                    if let utoipa::openapi::RefOr::T(response) = response {
+                        assert!(
+                            !response.description.is_empty(),
+                            "{path} {status} has no description"
+                        );
+                    }
+                }
+            }
+        }
+        let json = doc.to_json().unwrap();
+        assert!(json.contains(r#""204":{"description":"No Content"}"#));
     }
 }

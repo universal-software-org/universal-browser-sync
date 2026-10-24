@@ -46,7 +46,7 @@ struct Payloads(Vec<u8>);
 impl Payloads {
     fn new() -> Self {
         let mut buf = vec![0u8; 64 * 1024];
-        rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut buf);
+        getrandom::fill(&mut buf).expect("system random number generator");
         Payloads(buf)
     }
 

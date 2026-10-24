@@ -2,8 +2,7 @@
 //! and the invite codes they hand out.
 
 use data_encoding::BASE32_NOPAD;
-use hmac::{Hmac, Mac};
-use rand_core::{OsRng, RngCore};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 use crate::store::{OpsStore, Store};
@@ -33,8 +32,8 @@ fn normalize_invite(code: &str) -> String {
 /// plain hash would let anyone with a copy of the database try every code
 /// offline.
 pub fn invite_hash(server_secret: &[u8], code: &str) -> [u8; 32] {
-    let mut mac =
-        <Hmac<Sha256> as Mac>::new_from_slice(server_secret).expect("HMAC accepts any key length");
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(server_secret)
+        .expect("HMAC accepts any key length");
     mac.update(b"ubs/invite\0");
     mac.update(normalize_invite(code).as_bytes());
     mac.finalize().into_bytes().into()
@@ -44,7 +43,7 @@ pub fn invite_hash(server_secret: &[u8], code: &str) -> [u8; 32] {
 /// in the recovery key's alphabet.
 pub fn new_invite_code(len: usize) -> String {
     let mut raw = vec![0u8; (len * 5).div_ceil(8)];
-    OsRng.fill_bytes(&mut raw);
+    getrandom::fill(&mut raw).expect("system random number generator");
     BASE32_NOPAD.encode(&raw).as_bytes()[..len]
         .chunks(4)
         .map(|c| std::str::from_utf8(c).expect("base32 is ASCII"))

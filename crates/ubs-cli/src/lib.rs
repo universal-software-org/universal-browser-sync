@@ -6,7 +6,6 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rand_core::{OsRng, RngCore};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -758,7 +757,7 @@ impl NewDevicePairing {
     pub async fn start(client: Client, device: DeviceMeta) -> Result<NewDevicePairing> {
         let keypair = PairingKeypair::generate();
         let mut raw = [0u8; 32];
-        OsRng.fill_bytes(&mut raw);
+        getrandom::fill(&mut raw).expect("system random number generator");
         let token = URL_SAFE_NO_PAD.encode(raw);
         let token_hash = Sha256::digest(token.as_bytes()).to_vec();
         let created = client

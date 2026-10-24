@@ -29,7 +29,7 @@
         },
         "responses": {
           "201": {
-            "description": "",
+            "description": "Created",
             "content": {
               "application/json": {
                 "schema": {
@@ -78,7 +78,7 @@
         },
         "responses": {
           "204": {
-            "description": ""
+            "description": "No Content"
           },
           "401": {
             "description": "Wrong passphrase",
@@ -107,7 +107,7 @@
         "operationId": "me",
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -143,7 +143,7 @@
         },
         "responses": {
           "204": {
-            "description": ""
+            "description": "No Content"
           },
           "401": {
             "description": "Wrong current passphrase",
@@ -172,7 +172,7 @@
         "operationId": "usage",
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -208,7 +208,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -250,7 +250,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -281,7 +281,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -322,7 +322,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -353,7 +353,7 @@
         "operationId": "list_collections",
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -431,7 +431,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/cbor": {
                 "schema": {
@@ -492,7 +492,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/cbor": {
                 "schema": {
@@ -536,7 +536,7 @@
         ],
         "responses": {
           "204": {
-            "description": ""
+            "description": "No Content"
           }
         },
         "security": [
@@ -555,7 +555,7 @@
         "operationId": "list_commands",
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/cbor": {
                 "schema": {
@@ -594,10 +594,10 @@
         ],
         "responses": {
           "204": {
-            "description": ""
+            "description": "No Content"
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/json": {
                 "schema": {
@@ -623,7 +623,7 @@
         "operationId": "list_devices",
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -662,10 +662,10 @@
         ],
         "responses": {
           "204": {
-            "description": ""
+            "description": "No Content"
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/json": {
                 "schema": {
@@ -709,10 +709,10 @@
         },
         "responses": {
           "204": {
-            "description": ""
+            "description": "No Content"
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/json": {
                 "schema": {
@@ -722,7 +722,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/json": {
                 "schema": {
@@ -769,7 +769,7 @@
         },
         "responses": {
           "201": {
-            "description": "",
+            "description": "Created",
             "content": {
               "application/json": {
                 "schema": {
@@ -815,7 +815,7 @@
         "operationId": "info",
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -846,7 +846,7 @@
         },
         "responses": {
           "201": {
-            "description": "",
+            "description": "Created",
             "content": {
               "application/json": {
                 "schema": {
@@ -885,7 +885,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -936,7 +936,7 @@
         },
         "responses": {
           "204": {
-            "description": ""
+            "description": "No Content"
           },
           "404": {
             "description": "Unknown, expired, or not joined by this device",
@@ -993,10 +993,10 @@
         },
         "responses": {
           "204": {
-            "description": ""
+            "description": "No Content"
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/json": {
                 "schema": {
@@ -1047,7 +1047,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -1481,10 +1481,10 @@
           "keys": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/AccountKeys"
               },
               {
-                "$ref": "#/components/schemas/AccountKeys"
+                "type": "null"
               }
             ]
           },
@@ -1498,10 +1498,10 @@
           "session": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/PairedSession"
               },
               {
-                "$ref": "#/components/schemas/PairedSession"
+                "type": "null"
               }
             ]
           }
@@ -1580,11 +1580,11 @@
           "next": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/PageCursor",
                 "description": "Pass back as the `since`/`after_id` query parameters to fetch the next page; `None` when done."
+              },
+              {
+                "type": "null"
               }
             ]
           },

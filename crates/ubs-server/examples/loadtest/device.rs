@@ -159,7 +159,7 @@ struct Rng(u64);
 
 impl Rng {
     fn new() -> Self {
-        Rng(rand_core::RngCore::next_u64(&mut rand_core::OsRng) | 1)
+        Rng(getrandom::u64().expect("system random number generator") | 1)
     }
 
     fn next_f64(&mut self) -> f64 {

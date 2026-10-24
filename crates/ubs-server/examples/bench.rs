@@ -14,7 +14,6 @@
 
 use std::time::{Duration, Instant};
 
-use rand_core::{OsRng, RngCore};
 use ubs_client::{Client, Session};
 use ubs_proto::{Browser, DeviceMeta, RecordQuery, RecordUpload};
 
@@ -67,7 +66,7 @@ async fn main() -> anyhow::Result<()> {
                 let batch: Vec<RecordUpload> = (0..BATCH)
                     .map(|i| {
                         let mut payload = vec![0u8; PAYLOAD_BYTES];
-                        OsRng.fill_bytes(&mut payload);
+                        getrandom::fill(&mut payload).expect("system random number generator");
                         RecordUpload {
                             // Half new records, half overwrites, as in a real history sync.
                             id: format!("r{}", (round * BATCH as u64 / 2) + i as u64),

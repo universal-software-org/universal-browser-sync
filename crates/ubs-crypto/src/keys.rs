@@ -2,7 +2,6 @@
 
 use data_encoding::BASE32_NOPAD;
 use hkdf::Hkdf;
-use rand_core::{OsRng, RngCore};
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -18,7 +17,7 @@ pub struct AccountKey([u8; KEY_LEN]);
 impl AccountKey {
     pub fn generate() -> Self {
         let mut key = [0u8; KEY_LEN];
-        OsRng.fill_bytes(&mut key);
+        getrandom::fill(&mut key).expect("system random number generator");
         AccountKey(key)
     }
 
@@ -75,7 +74,7 @@ pub struct RecoveryKey([u8; KEY_LEN]);
 impl RecoveryKey {
     pub fn generate() -> Self {
         let mut key = [0u8; KEY_LEN];
-        OsRng.fill_bytes(&mut key);
+        getrandom::fill(&mut key).expect("system random number generator");
         RecoveryKey(key)
     }
 

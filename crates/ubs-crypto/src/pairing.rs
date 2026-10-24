@@ -13,7 +13,6 @@
 
 use data_encoding::BASE32_NOPAD;
 use hkdf::Hkdf;
-use rand_core::{OsRng, RngCore};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -40,7 +39,7 @@ impl PairingCode {
             return Err(Error::MalformedPairingCode);
         }
         let mut secret = [0u8; CODE_SECRET_LEN];
-        OsRng.fill_bytes(&mut secret);
+        getrandom::fill(&mut secret).expect("system random number generator");
         Ok(PairingCode {
             channel_id: channel_id.to_ascii_uppercase(),
             secret,
@@ -129,7 +128,10 @@ pub struct PairingKeypair {
 
 impl PairingKeypair {
     pub fn generate() -> Self {
-        let secret = StaticSecret::random_from_rng(OsRng);
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).expect("system random number generator");
+        let secret = StaticSecret::from(bytes);
+        bytes.zeroize();
         let public = PublicKey::from(&secret);
         PairingKeypair { secret, public }
     }
