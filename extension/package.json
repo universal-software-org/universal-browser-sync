@@ -5,7 +5,7 @@
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {
-    "wasm": "wasm-pack build ../crates/ubs-wasm --release --target web --out-dir ../../extension/src/wasm --out-name ubs_wasm --no-pack && cp src/wasm/ubs_wasm_bg.wasm public/",
+    "wasm": "wasm-pack build ../crates/ubs-wasm --release --target web --out-dir ../../extension/src/wasm --out-name ubs_wasm --no-pack && cp src/wasm/ubs_wasm_bg.wasm public/ && wxt prepare",
     "dev": "npm run wasm && wxt",
     "dev:firefox": "npm run wasm && wxt -b firefox",
     "build": "npm run wasm && wxt build && wxt build -b firefox --mv3",
