@@ -142,7 +142,7 @@ through typed messages (`lib/messages.ts`) and never hold keys.
 | `collections/` | `tabs`, `history`, `bookmarks`: what each syncs and how it merges |
 | `api/client.ts` | Typed REST client generated from the server's OpenAPI document |
 | `crypto/` | Loads the WebAssembly module |
-| `lib/db.ts`, `lib/storage.ts` | IndexedDB for mirrors and change logs; extension storage for account state |
+| `lib/db.ts`, `lib/storage.ts` | IndexedDB for mirrors and change logs, sealed on disk (see [crypto.md](crypto.md#what-stays-on-the-device)); extension storage for account state |
 
 **Sync cycle** (per collection, under a lock):
 
@@ -171,7 +171,10 @@ it can drop what is gone (only bookmarks need this: history and tabs expire).
 - **bookmarks**: one record per item with a stable GUID; folders hold ordered
   child lists. A three-way merge between the local tree, the last-synced
   mirror and the remote tree handles conflicts, and Firefox and Chrome root
-  folders are mapped onto each other.
+  folders are mapped onto each other. A first sync (a new device, or bookmark
+  sync switched back on) has no mirror: it adopts identical local items in the
+  same folder, then local bookmarks with the same URL anywhere, before
+  uploading what is left as new.
 
 **Send tab.** The sender encrypts an `openTab` command under the `commands`
 key with the *target* device ID as the record ID, so the server cannot

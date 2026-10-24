@@ -24,7 +24,9 @@ encryption and merging; a Rust server stores only ciphertext.
 ## Using it
 
 1. Run a server (see [self-hosting](docs/self-hosting.md)), or use a hosted one.
-2. Install the extension, open its settings, and create an account. Save the
+2. Install the extension, open its settings, and create an account. The
+   passphrase needs 12 or more characters and must not contain your login or
+   the server's name; four or more unrelated words work well. Save the
    **recovery key** it shows: it is the only way back in if you forget the
    passphrase.
 3. On your other browsers, either sign in with the passphrase or choose
@@ -36,9 +38,13 @@ What syncs, per device (each can be switched off in settings):
 - **Open tabs**: each device publishes its tabs. Private windows are never
   included. Switching it off removes this device's tabs from the server.
 - **History**: the last 90 days. Deleting specific pages propagates; "clear
-  all history" stays local on purpose.
+  all history" stays local on purpose. Switching it off forgets this device's
+  sync state; switching it back on queues local history again.
 - **Bookmarks**: full two-way sync. Firefox's Bookmarks Menu appears in Chrome
-  as a "Bookmarks Menu" folder under Other bookmarks.
+  as a "Bookmarks Menu" folder under Other bookmarks. Switching it off forgets
+  this device's sync state. Switching it back on matches the bookmarks you
+  already have, including ones renamed or moved elsewhere meanwhile, instead
+  of copying them; bookmarks deleted elsewhere meanwhile come back.
 - **Send tab**: from the popup or the right-click menu.
 
 The popup and the settings page have view-only **Open tabs**, **History** and
