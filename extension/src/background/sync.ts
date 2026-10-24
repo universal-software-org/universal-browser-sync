@@ -11,7 +11,7 @@ import { ApiError, isNetworkError, isRevoked } from '@/api/client';
 import { type BookmarkNode, BookmarksCollection, type BookmarksApi } from '@/collections/bookmarks';
 import { EchoGuard, HistoryCollection, type HistoryApi, HistoryTracker } from '@/collections/history';
 import { TabsCollection, type RawTab } from '@/collections/tabs';
-import { type HistoryStore, LOCAL_BOOKMARKS, createBookmarkStore, idbHistoryStore } from '@/lib/db';
+import { type HistoryStore, LOCAL_BOOKMARKS, clearBookmarkState, createBookmarkStore, idbHistoryStore } from '@/lib/db';
 import { type HistoryQueueKey, historyQueueKey } from '@/lib/history-queue-key';
 import {
   type LastSync,
@@ -75,14 +75,23 @@ export class Syncer {
   /**
    * History sync was switched off: forget the queue and the mirror, so no record of it stays on
    * this device. Switching it back on reads the collection from the start and queues local history
-   * again. Bookmark state is kept: it is sealed, and without it the next sync could not tell
-   * deletions made elsewhere meanwhile from local additions.
+   * again.
    */
   async forgetHistory(): Promise<void> {
     await this.historyStore.clearQueue();
     await this.historyStore.clearMirror();
-    const { history: _, ...rest } = await cursorsItem.getValue();
-    await cursorsItem.setValue(rest);
+    await forgetCursor('history');
+  }
+
+  /**
+   * Bookmark sync was switched off: forget everything it kept. Switching it back on is a first
+   * sync, which matches identical local and account bookmarks instead of copying them. Without the
+   * old state it can't tell what changed on which side meanwhile, so bookmarks deleted elsewhere
+   * come back, and ones renamed or moved on either side appear in both versions.
+   */
+  async forgetBookmarks(): Promise<void> {
+    await clearBookmarkState();
+    await forgetCursor('bookmarks');
   }
 
   /** Registers alarms and browser event listeners. Call once at background startup. */
@@ -336,4 +345,10 @@ export class Syncer {
     await lastSyncItem.setValue(outcome);
     return outcome;
   }
+}
+
+/** The next sync of `collection` reads it from the start. */
+async function forgetCursor(collection: string): Promise<void> {
+  const { [collection]: _, ...rest } = await cursorsItem.getValue();
+  await cursorsItem.setValue(rest);
 }

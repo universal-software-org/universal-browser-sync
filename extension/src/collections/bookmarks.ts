@@ -21,6 +21,11 @@
 //
 // After a restore that lost writes, the mirror is emptied instead: every local
 // item then differs from it, so the local version of each is kept and uploaded.
+//
+// A first sync (no mirror: a new device, or bookmark sync switched back on)
+// matches local items to the account's instead of copying them: identical items
+// in the same folder first, then bookmarks with the same URL anywhere, which take
+// the account's title and folder.
 import type { BookmarkMirrorEntry, BookmarkStore } from '@/lib/db';
 import type { Collection, Incoming, Outgoing } from '@/sync/engine';
 
@@ -33,6 +38,9 @@ const MAX_TITLE = 1024;
 const MAX_URL = 8192;
 /** Title of the folder that holds Firefox's Bookmarks Menu in Chrome. */
 export const CHROME_MENU_FOLDER_TITLE = 'Bookmarks Menu';
+
+/** Whether a first sync matches bookmarks by URL: not at all, in a later pass, or now. */
+type UrlMatch = 'off' | 'later' | 'adopt';
 
 export type BookmarkRecord =
   | { type: 'folder'; parentId: string; title: string; children: string[] }
@@ -334,10 +342,15 @@ export class BookmarksCollection implements Collection {
     }
 
     const claimed = new Set<string>(tree.map.values());
-    for (const guid of applyOrder(remote, staged)) {
+    // Bookmarks matched by URL wait until identical items have all been matched, so a looser match
+    // never takes a node an identical record wanted.
+    const byUrl = mirror.size === 0 ? 'later' : 'off';
+    const later: string[] = [];
+    const apply = async (guid: string, match: UrlMatch) => {
       const record = staged.get(guid) ?? null;
       try {
-        await this.applyOne(tree, guid, record, changedLocally.has(guid), mirror, claimed);
+        const done = await this.applyOne(tree, guid, record, changedLocally.has(guid), mirror, claimed, match);
+        if (!done) later.push(guid);
       } catch (err) {
         // e.g. a concurrent move that would put a folder inside itself. Keep
         // the local state; recording the remote version as seen makes the
@@ -345,7 +358,9 @@ export class BookmarksCollection implements Collection {
         console.warn('[ubs] could not apply bookmark change', guid, err);
         if (record) await store.putMirror(guid, { record });
       }
-    }
+    };
+    for (const guid of applyOrder(remote, staged)) await apply(guid, byUrl);
+    for (const guid of later.splice(0)) await apply(guid, 'adopt');
 
     // Order children as the remote folders list them, unless changed locally.
     tree = await this.loadTree();
@@ -366,6 +381,7 @@ export class BookmarksCollection implements Collection {
     await store.clearStaged();
   }
 
+  /** Returns false when the record waits for the URL-matching pass. */
   private async applyOne(
     tree: LocalTree,
     guid: string,
@@ -373,11 +389,12 @@ export class BookmarksCollection implements Collection {
     changedLocally: boolean,
     mirror: Map<string, BookmarkMirrorEntry>,
     claimed: Set<string>,
-  ): Promise<void> {
+    byUrl: UrlMatch,
+  ): Promise<boolean> {
     const { api, store } = this.deps;
     if (isRoot(guid)) {
       if (record) await store.putMirror(guid, { record });
-      return;
+      return true;
     }
     const node = tree.node(guid);
     if (!record) {
@@ -385,12 +402,13 @@ export class BookmarksCollection implements Collection {
       await store.deleteMirror(guid);
       await store.deleteMap(guid);
       tree.map.delete(guid);
-      return;
+      return true;
     }
 
     const parentId = await this.localParent(tree, record.parentId);
     if (!node) {
-      const local = await this.createLocal(tree, parentId, record, claimed);
+      const local = await this.createLocal(tree, parentId, record, claimed, byUrl);
+      if (local === 'later') return false;
       if (local) {
         claimed.add(local.node.id);
         await store.setMap(guid, local.node.id);
@@ -400,7 +418,7 @@ export class BookmarksCollection implements Collection {
       } else {
         await store.putMirror(guid, { record, unrepresentable: true });
       }
-      return;
+      return true;
     }
     if (!changedLocally) {
       if (record.type === 'bookmark' && (node.title !== record.title || node.url !== record.url)) {
@@ -416,6 +434,7 @@ export class BookmarksCollection implements Collection {
       }
     }
     await store.putMirror(guid, { record });
+    return true;
   }
 
   /** Native ID of the folder a record's parent GUID refers to; creates Chrome's
@@ -424,10 +443,20 @@ export class BookmarksCollection implements Collection {
     const existing = tree.node(parentGuid);
     if (existing) return existing.id;
     if (parentGuid === 'menu' && this.deps.flavor === 'chrome') {
-      const folder = await this.deps.api.create({
-        parentId: tree.roots.get('other')!,
-        title: CHROME_MENU_FOLDER_TITLE,
-      });
+      const other = tree.roots.get('other')!;
+      // One left from before bookmark sync was switched off and on again.
+      const unmapped = tree.nodes
+        .get(other)
+        ?.children?.find(
+          (c) => kindOf(c) === 'folder' && c.title === CHROME_MENU_FOLDER_TITLE && !tree.guidOf.has(c.id),
+        );
+      if (unmapped) {
+        await this.deps.store.setMap('menu', unmapped.id);
+        tree.adopted(unmapped.id, 'menu');
+        tree.roots.set('menu', unmapped.id);
+        return unmapped.id;
+      }
+      const folder = await this.deps.api.create({ parentId: other, title: CHROME_MENU_FOLDER_TITLE });
       await this.deps.store.setMap('menu', folder.id);
       tree.added(folder, 'menu');
       tree.roots.set('menu', folder.id);
@@ -436,15 +465,18 @@ export class BookmarksCollection implements Collection {
     return tree.roots.get('other')!;
   }
 
-  /** Creates a node for `record`, or adopts an identical unmapped one (first
-   *  sync of a browser that already had the same bookmarks). Returns the node,
-   *  or undefined if this browser cannot hold it. */
+  /** Creates a node for `record`, or adopts an unmapped one (first sync of a
+   *  browser that already had the same bookmarks): an identical one in the same
+   *  folder, or with `byUrl`, a bookmark with the same URL anywhere, which then
+   *  takes the record's title and folder. Returns the node, undefined if this
+   *  browser cannot hold it, or 'later' when a URL match waits for its pass. */
   private async createLocal(
     tree: LocalTree,
     parentId: string,
     record: BookmarkRecord,
     claimed: Set<string>,
-  ): Promise<{ node: BookmarkNode; adopted: boolean } | undefined> {
+    byUrl: UrlMatch,
+  ): Promise<{ node: BookmarkNode; adopted: boolean } | 'later' | undefined> {
     const twin = tree.nodes
       .get(parentId)
       ?.children?.find(
@@ -456,6 +488,28 @@ export class BookmarksCollection implements Collection {
           (record.type !== 'bookmark' || c.url === record.url),
       );
     if (twin) return { node: twin, adopted: true };
+    if (byUrl !== 'off' && record.type === 'bookmark') {
+      const same = [...tree.nodes.values()].find(
+        (n) =>
+          n.url === record.url &&
+          kindOf(n) === 'bookmark' &&
+          isSyncableNode(n) &&
+          !claimed.has(n.id) &&
+          !tree.guidOf.has(n.id),
+      );
+      if (same && byUrl === 'later') return 'later';
+      if (same) {
+        if (same.title !== record.title) {
+          await this.deps.api.update(same.id, { title: record.title });
+          same.title = record.title;
+        }
+        if (same.parentId !== parentId) {
+          await this.deps.api.move(same.id, { parentId });
+          tree.moved(same.id, parentId);
+        }
+        return { node: same, adopted: true };
+      }
+    }
     if (record.type === 'separator') {
       if (this.deps.flavor === 'chrome') return undefined;
       return { node: await this.deps.api.create({ parentId, type: 'separator' }), adopted: false };

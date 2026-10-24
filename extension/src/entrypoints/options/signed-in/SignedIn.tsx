@@ -25,7 +25,7 @@ export function SignedIn(props: { status: SignedInStatus; onStatus: (status: Sig
       <CollectionToggles />
       {unlocked && <AddDevice onAdded={() => setAddedAt(Date.now())} />}
       {unlocked && <Devices status={status} onStatus={onStatus} addedAt={addedAt} />}
-      {unlocked && <ChangePassphrase />}
+      {unlocked && <ChangePassphrase login={status.login} serverUrl={status.serverUrl} />}
       {unlocked && <Usage />}
       {unlocked && <DeleteAccount login={status.login} />}
       <button

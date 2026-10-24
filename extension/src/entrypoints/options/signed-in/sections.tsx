@@ -9,7 +9,7 @@ import { Form } from '@/ui/components';
 import { errorMessage, useAsync, useBusy, useStorageItem } from '@/ui/hooks';
 
 import { useApp } from '../context';
-import { checkNewPassphrase } from '../helpers';
+import { PassphraseStrength, checkNewPassphrase } from '../passphrase';
 
 export function StaySignedIn(props: {
   status: SignedInStatus;
@@ -116,7 +116,7 @@ export function CollectionToggles() {
   );
 }
 
-export function ChangePassphrase() {
+export function ChangePassphrase({ login, serverUrl }: { login: string; serverUrl: string }) {
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [confirmation, setConfirmation] = useState('');
@@ -126,7 +126,7 @@ export function ChangePassphrase() {
   const submit = () => {
     setDone('');
     void run(async () => {
-      checkNewPassphrase(next, confirmation);
+      checkNewPassphrase(next, confirmation, [login, serverUrl]);
       await send('changePassphrase', { current, next, signOutOthers });
       setCurrent('');
       setNext('');
@@ -163,6 +163,7 @@ export function ChangePassphrase() {
             onInput={(e) => setNext(e.currentTarget.value)}
           />
         </label>
+        <PassphraseStrength passphrase={next} related={[login, serverUrl]} />
         <label>
           Confirm new passphrase
           <input

@@ -7,7 +7,8 @@ import { useBusy } from '@/ui/hooks';
 
 import { useApp } from '../context';
 import { OtherWays, ReplaceLocalField, ServerField, confirmReplace, useDeviceName, useServerUrl } from '../fields';
-import { MIN_PASSPHRASE, checkNewPassphrase, requestServerAccess } from '../helpers';
+import { requestServerAccess } from '../helpers';
+import { PassphraseStrength, checkNewPassphrase } from '../passphrase';
 
 type Mode = 'login' | 'signup';
 const MODES = [
@@ -47,7 +48,7 @@ export function SignIn() {
     const access = requestServerAccess(serverUrl, wipes ? [...optionalCollections] : []);
     access.catch(() => undefined); // reported by the await below
     void run(async () => {
-      if (signup) checkNewPassphrase(passphrase, confirmation);
+      if (signup) checkNewPassphrase(passphrase, confirmation, [login, serverUrl]);
       await access;
       const creds = {
         serverUrl,
@@ -103,6 +104,7 @@ export function SignIn() {
             onInput={(e) => setPassphrase(e.currentTarget.value)}
           />
         </label>
+        {signup && <PassphraseStrength passphrase={passphrase} related={[login, serverUrl]} />}
         <label hidden={!signup}>
           Confirm passphrase
           <input
@@ -139,10 +141,6 @@ export function SignIn() {
           />
         </label>
         <ReplaceLocalField checked={replace} onChange={setReplace} hidden={signup} />
-        <p class="muted">
-          {signup &&
-            `Your passphrase encrypts everything before it leaves this browser. The server never sees it and cannot reset it. Use at least ${MIN_PASSPHRASE} characters.`}
-        </p>
         <div class="row">
           <button class="primary" type="submit" disabled={closed}>
             {signup ? 'Create account' : 'Sign in'}

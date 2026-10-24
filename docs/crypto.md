@@ -25,6 +25,13 @@ AK ──HKDF("ubs/v1/coll/" ‖ name)──► 64 bytes = collection encryption
   parameters back at login. Clients refuse parameters below m=19 MiB, t=2,
   p=1 (or absurdly high ones), so a malicious server cannot make passphrases
   cheap to crack.
+- **Passphrase strength.** Anyone holding a copy of the server's database can
+  test passphrases offline against the wrapped account key, at one Argon2id run
+  per guess. New passphrases (sign-up, change, recovery) must be at least 12
+  characters with at least 8 different ones, contain no part of the login or
+  server name, and be 16 or more characters or mix three kinds of character.
+  It's a rule of thumb with no word list, so a common password padded out can
+  still pass. The client enforces it; the server never sees the passphrase.
 - **Login enumeration.** For unknown logins the server returns a salt derived
   as HMAC(server secret, login) with default parameters, and verifies login
   attempts against a dummy hash, so responses and timing match real accounts.
@@ -114,7 +121,9 @@ page or a bookmark in plaintext:
 - **Bookmark merge state** (the last synced copy of every bookmark, and pulled
   changes not yet applied) is sealed like a record, under the account key's
   `local/bookmarks` collection key, with the store and GUID as the record ID.
-  It is only touched while syncing, when the key is unlocked.
+  It is only touched while syncing, when the key is unlocked. Switching
+  bookmark sync off deletes it; switching it back on is a first sync, which
+  matches existing bookmarks instead of copying them.
 - **The history queue** (visits and deletions waiting to upload) is written on
   every visit, also while locked, so it can't use the account key. Each entry
   is sealed to the device's own P-256 public key: ECDH with an ephemeral key

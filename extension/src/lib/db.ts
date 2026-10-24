@@ -203,6 +203,17 @@ export interface BookmarkStore {
   deleteMap(guid: string): Promise<void>;
 }
 
+/** Forgets all bookmark sync state, for when bookmark sync is switched off. */
+export async function clearBookmarkState(dbName = DEFAULT_NAME): Promise<void> {
+  const tx = (await openUbsDb(dbName)).transaction(['bookmarkMap', 'bookmarkMirror', 'bookmarkStaged'], 'readwrite');
+  await Promise.all([
+    tx.objectStore('bookmarkMap').clear(),
+    tx.objectStore('bookmarkMirror').clear(),
+    tx.objectStore('bookmarkStaged').clear(),
+    tx.done,
+  ]);
+}
+
 /** Seals local values like records; the ID binds each to its store and GUID. */
 export type LocalKeys = Pick<CollectionKeys, 'encrypt' | 'decrypt'>;
 /** The account key's collection for this device's own bookmark state; never uploaded. */

@@ -89,6 +89,7 @@ export class Controller {
       await collectionSettingsItem.setValue(next);
     }
     if (current.history && !next.history) await this.syncer.forgetHistory();
+    if (current.bookmarks && !next.bookmarks) await this.syncer.forgetBookmarks();
   }
 
   /**
@@ -293,6 +294,7 @@ export class Controller {
         // Turning history back on re-queues local history that changed meanwhile.
         if (settings.history && !previous.history) await historyImportedItem.setValue(false);
         if (!settings.history && previous.history) await this.syncer.forgetHistory();
+        if (!settings.bookmarks && previous.bookmarks) await this.syncer.forgetBookmarks();
         void this.syncer.syncAll();
         return settings;
       },

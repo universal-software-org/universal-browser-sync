@@ -35,10 +35,10 @@ matches [crypto.md](crypto.md). The weak spots were on devices.
 | `local:devices` | Decrypted | Device names and browsers |
 | `local:lastTabsUpload` | Hashed | SHA-256 of this device's last tabs snapshot |
 | `local:historyQueueKey` | Public key, sealed private key | Opens the history queue; the private key needs the account key |
-| IndexedDB `bookmarkMirror`, `bookmarkStaged` | Sealed | Under the account key; kept when Bookmarks is switched off, so a later sync can still tell deletions from additions |
+| IndexedDB `bookmarkMirror`, `bookmarkStaged` | Sealed | Under the account key; deleted when Bookmarks is switched off |
 | IndexedDB `historyDirty` | Sealed | To the device's public key, so visits queue while locked; emptied when History is switched off |
 | IndexedDB `historyMirror`, `historySynthetic` | Times only | Keyed by record ID; the mirror is emptied when History is switched off |
-| IndexedDB `bookmarkMap` | Plain | Sync GUID to the browser's bookmark ID; no titles or URLs |
+| IndexedDB `bookmarkMap` | Plain | Sync GUID to the browser's bookmark ID; no titles or URLs; deleted when Bookmarks is switched off |
 | Open tabs, History, Bookmarks views | Memory only | Cleared on lock; a test checks nothing reaches storage |
 
 See "What stays on the device" in [crypto.md](crypto.md). The browser's own
@@ -62,6 +62,11 @@ None of these let the server read anything.
    with its URL; it is now logged by record ID.
 6. **Fixed (`ee5cd07`).** A removed device's tabs snapshot stayed on the
    server until it expired after three weeks. Revocation now deletes it.
+7. **Fixed.** A copy of the server allows offline passphrase guessing, and
+   sign-up only required 10 characters, so `Summer2024!` was accepted. New
+   passphrases now need 12 characters, 8 of them different, no part of the
+   login or server name, and either 16 characters or three kinds of
+   character. With no word list, padded common passwords can still pass.
 
 ## Cryptography against current guidance
 

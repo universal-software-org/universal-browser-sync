@@ -6,7 +6,8 @@ import { useBusy } from '@/ui/hooks';
 
 import { useApp } from '../context';
 import { OtherWays, useDeviceName, useServerUrl } from '../fields';
-import { checkNewPassphrase, requestServerAccess } from '../helpers';
+import { requestServerAccess } from '../helpers';
+import { PassphraseStrength, checkNewPassphrase } from '../passphrase';
 
 export function Recover() {
   const { refresh } = useApp();
@@ -23,7 +24,7 @@ export function Recover() {
     const access = requestServerAccess(serverUrl);
     access.catch(() => undefined); // reported by the await below
     void run(async () => {
-      checkNewPassphrase(passphrase, confirmation);
+      checkNewPassphrase(passphrase, confirmation, [login, serverUrl]);
       await access;
       await send('recover', { serverUrl, login, passphrase, recoveryKey, deviceName: deviceName.trim() });
       await refresh();
@@ -78,6 +79,7 @@ export function Recover() {
             onInput={(e) => setPassphrase(e.currentTarget.value)}
           />
         </label>
+        <PassphraseStrength passphrase={passphrase} related={[login, serverUrl]} />
         <label>
           Confirm new passphrase
           <input

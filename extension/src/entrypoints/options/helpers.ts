@@ -3,7 +3,6 @@ import { browser } from 'wxt/browser';
 import type { OptionalPermission } from '@/lib/optional-permissions';
 
 export const DEFAULT_SERVER = import.meta.env.DEV ? 'http://localhost:8080' : '';
-export const MIN_PASSPHRASE = 10;
 export const POLL_MS = 1_000;
 
 /**
@@ -78,11 +77,6 @@ export async function isBrave(): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-export function checkNewPassphrase(passphrase: string, confirmation: string): void {
-  if (passphrase.length < MIN_PASSPHRASE) throw new Error(`Use at least ${MIN_PASSPHRASE} characters`);
-  if (passphrase !== confirmation) throw new Error('Passphrases do not match');
 }
 
 export function formatSas(sas: string): string {
