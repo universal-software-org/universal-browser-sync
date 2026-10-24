@@ -185,7 +185,7 @@ impl AccountStore for PgStore {
     }
 
     async fn recovery_lookup(&self, login: &str) -> ApiResult<Option<RecoveryRow>> {
-        let row: Option<(Uuid, Option<String>, Vec<u8>)> = sqlx::query_as(
+        let row: Option<(Uuid, String, Vec<u8>)> = sqlx::query_as(
             "SELECT id, recovery_auth_hash, wrapped_ak_recovery FROM accounts WHERE login = $1",
         )
         .bind(login)

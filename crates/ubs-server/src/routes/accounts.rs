@@ -318,7 +318,7 @@ async fn verify_recovery(
     let throttle_key = format!("recover:{login}");
     state.limits.logins.check(&throttle_key)?;
     let row = state.store.recovery_lookup(login).await?;
-    let stored = row.as_ref().and_then(|r| r.recovery_auth_hash.clone());
+    let stored = row.as_ref().map(|r| r.recovery_auth_hash.clone());
     if !auth::verify_auth_key(key, stored).await? {
         return Err(ApiError::InvalidCredentials);
     }

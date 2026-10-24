@@ -57,8 +57,7 @@ pub struct LoginRow {
 
 pub struct RecoveryRow {
     pub account_id: Uuid,
-    /// `None` for accounts created before recovery login existed.
-    pub recovery_auth_hash: Option<String>,
+    pub recovery_auth_hash: String,
     pub wrapped_ak_recovery: Vec<u8>,
 }
 
