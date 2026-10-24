@@ -28,6 +28,9 @@ CREATE TABLE accounts (
     -- again. It belongs to the account, not the database, so an account
     -- moved to another server keeps it.
     sync_epoch          TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+    -- Set while the account is copied to another cell: writes are refused,
+    -- so nothing is written after the copy is taken.
+    frozen              INTEGER NOT NULL DEFAULT 0,
     created_at          INTEGER NOT NULL
 ) STRICT;
 
@@ -118,6 +121,16 @@ CREATE TABLE invites (
     used_at    INTEGER
 ) STRICT;
 CREATE INDEX invites_used_by ON invites(used_by) WHERE used_by IS NOT NULL;
+
+-- Accounts that moved to another cell. A device that still names this cell
+-- in its token is told where to go (421), then puts that cell in front of the
+-- same secret. Kept 90 days; a device away longer signs in again.
+CREATE TABLE moved_tokens (
+    token_hash BLOB PRIMARY KEY,
+    cell       TEXT NOT NULL,
+    moved_at   INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE INDEX moved_tokens_age ON moved_tokens(moved_at);
 
 -- Present unless the database was restored from a backup. The server's own
 -- backups leave it empty, so a server started on a restored one gives every

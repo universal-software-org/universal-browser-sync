@@ -472,6 +472,8 @@ export interface components {
          *     code plus a human-readable `message`.
          */
         ErrorBody: {
+            /** @description With `account_moved`: the cell the account is on now. */
+            cell?: string | null;
             error: string;
             message: string;
         };

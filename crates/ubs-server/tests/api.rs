@@ -69,8 +69,13 @@ fn past() -> i64 {
     now_ms() - 1000
 }
 
+/// The admin API's token in tests.
+const ADMIN_TOKEN: &str = "admin-token-admin-token-admin-token";
+
 struct TestServer {
     url: String,
+    /// The admin API (`UBS_ADMIN_BIND`), with `ADMIN_TOKEN`.
+    admin_url: String,
     store: Store,
     /// The database's writer connection, for reaching around the API.
     db: SqlitePool,
@@ -91,7 +96,12 @@ impl TestServer {
 
     async fn serve_with(store: Store, settings: Settings) -> TestServer {
         let header_timeout = settings.limits.request_header_timeout;
-        let (router, _) = ubs_server::app(AppState::new(store.clone(), settings));
+        let state = AppState::new(store.clone(), settings);
+        let admin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let admin_url = format!("http://{}", admin.local_addr().unwrap());
+        let admin_app = ubs_server::admin_api::admin_app(state.clone(), ADMIN_TOKEN);
+        tokio::spawn(async move { axum::serve(admin, admin_app).await });
+        let (router, _) = ubs_server::app(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(ubs_server::serve(
@@ -101,7 +111,12 @@ impl TestServer {
             std::future::pending(),
         ));
         let db = store.pool().clone();
-        TestServer { url, store, db }
+        TestServer {
+            url,
+            admin_url,
+            store,
+            db,
+        }
     }
 
     async fn new(dbs: &Databases) -> TestServer {
@@ -180,6 +195,7 @@ async fn api() {
     let dbs = Databases::new();
     scenario("signup, login and unlock", signup_login_and_unlock(&dbs)).await;
     scenario("tokens name the cell", tokens_name_the_cell(&dbs)).await;
+    scenario("accounts move between cells", accounts_move(&dbs)).await;
     scenario(
         "prelogin hides account existence",
         prelogin_hides_account_existence(&dbs),
@@ -2434,6 +2450,208 @@ async fn tokens_name_the_cell(dbs: &Databases) {
     let b = srv.login("cell@example.com").await;
     assert!(b.device_token.starts_with("c7."));
     assert_ne!(b.device_token, a.device_token);
+}
+
+/// An admin API request to `srv`, with or without the token.
+fn admin(srv: &TestServer, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+    reqwest::Client::new()
+        .request(method, format!("{}/admin/v1{path}", srv.admin_url))
+        .bearer_auth(ADMIN_TOKEN)
+}
+
+/// The close code and reason the server ends a push channel with.
+async fn push_close(ws: &mut Ws) -> (u16, String) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Close(Some(frame)))) => {
+                    return (u16::from(frame.code), frame.reason.to_string());
+                }
+                Some(Ok(_)) => continue,
+                other => panic!("push channel ended without a close frame: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for the push channel to close")
+}
+
+async fn accounts_move(dbs: &Databases) {
+    use reqwest::Method;
+    let from = TestServer::new(dbs).await;
+    let to = TestServer::serve_with(
+        dbs.fresh_db().await,
+        Settings {
+            cell: "c8".into(),
+            ..test_settings(test_limits())
+        },
+    )
+    .await;
+    let a = from.signup("mover@example.com").await;
+    let b = from.login("mover@example.com").await;
+    let pushed = a
+        .push("bookmarks", &[rec("x", "1"), rec("y", "2")], None)
+        .await
+        .unwrap();
+    a.send_tab(&b.device_id, "https://example.com/", "Example", "first")
+        .await
+        .unwrap();
+    let epoch = a
+        .client
+        .get_records("bookmarks", &RecordQuery::default())
+        .await
+        .unwrap()
+        .epoch;
+
+    // The admin API wants its token.
+    let anonymous = reqwest::Client::new()
+        .get(format!("{}/admin/v1/accounts", from.admin_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), 401);
+    // Marking an account moved without freezing it could lose writes.
+    let unfrozen = admin(&from, Method::POST, "/accounts/mover@example.com/moved")
+        .json(&serde_json::json!({"cell": "c8"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unfrozen.status(), 409);
+
+    // 1. Freeze: writes wait, reads carry on.
+    let frozen = admin(&from, Method::PUT, "/accounts/Mover@Example.com/frozen")
+        .json(&serde_json::json!({"frozen": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(frozen.status(), 204);
+    let write = a
+        .push("bookmarks", &[rec("z", "3")], Some(pushed.modified))
+        .await;
+    assert_eq!(rejection(write), (Some(503), "account_moving".into()));
+    let raw = reqwest::Client::new()
+        .delete(format!("{}/v1/collections/tabs", from.url))
+        .bearer_auth(&a.device_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(raw.status(), 503);
+    assert_eq!(raw.headers()["retry-after"], "5");
+    let offer = a.offer_pairing(device("new")).await.err().unwrap();
+    assert_eq!(offer.code(), Some("account_moving"));
+    let login = Session::login(from.client(), "mover@example.com", PASS, device("x"))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(login.code(), Some("account_moving"));
+    assert_eq!(b.pull("bookmarks", 0, None).await.unwrap().records.len(), 2);
+
+    // 2. Copy it to the other cell, where it arrives frozen.
+    let export = admin(&from, Method::GET, "/accounts/mover@example.com/export")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(export.status(), 200);
+    let export = export.bytes().await.unwrap();
+    let import = || {
+        admin(&to, Method::POST, "/accounts/import")
+            .header("content-type", "application/cbor")
+            .body(export.clone())
+            .send()
+    };
+    assert_eq!(import().await.unwrap().status(), 201);
+    assert_eq!(import().await.unwrap().status(), 409, "only once");
+
+    // 3. Mark it moved: open push channels and old tokens are sent on.
+    let mut wb = push_channel(&b).await;
+    let moved = admin(&from, Method::POST, "/accounts/mover@example.com/moved")
+        .json(&serde_json::json!({"cell": "c8"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(moved.status(), 204);
+    assert_eq!(
+        next_push(&mut wb).await,
+        Some(PushMessage::AccountMoved { cell: "c8".into() })
+    );
+    assert_eq!(push_close(&mut wb).await, (4421, "c8".into()));
+    let old = a.client.devices().await;
+    assert_eq!(rejection(old), (Some(421), "account_moved".into()));
+    let body: serde_json::Value = reqwest::Client::new()
+        .get(format!("{}/v1/devices", from.url))
+        .bearer_auth(&a.device_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["cell"], "c8");
+    // A push channel opened with the old token is sent on too.
+    let mut late = ws_raw(&b).await;
+    send_json(
+        &mut late,
+        &ClientMessage::Auth {
+            token: b.device_token.clone(),
+        },
+    )
+    .await;
+    assert_eq!(
+        next_push(&mut late).await,
+        Some(PushMessage::AccountMoved { cell: "c8".into() })
+    );
+    assert_eq!(push_close(&mut late).await, (4421, "c8".into()));
+    let gone: i64 = sqlx::query_scalar("SELECT count(*) FROM accounts")
+        .fetch_one(&from.db)
+        .await
+        .unwrap();
+    assert_eq!(gone, 0, "nothing of the account stays behind");
+
+    // 4. Same secret, new cell: no new sign-in, and nothing to upload again.
+    let moved_token = |s: &Session| {
+        let (_, secret) = ubs_proto::cell::split_token(&s.device_token).unwrap();
+        ubs_proto::cell::token("c8", secret)
+    };
+    let a2 = to.client().with_token(moved_token(&a));
+    let page = a2
+        .get_records("bookmarks", &RecordQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(page.records.len(), 2);
+    assert_eq!(
+        page.epoch, epoch,
+        "same epoch, so devices upload nothing again"
+    );
+    assert_eq!(page.restored_until, 0);
+    assert_eq!(a2.devices().await.unwrap().len(), 2);
+    let b2 = to.client().with_token(moved_token(&b));
+    assert_eq!(
+        b2.commands().await.unwrap().len(),
+        1,
+        "the sent tab came along"
+    );
+
+    // 5. Unfrozen on the new cell, writes resume with later timestamps.
+    let unfrozen = admin(&to, Method::PUT, "/accounts/mover@example.com/frozen")
+        .json(&serde_json::json!({"frozen": false}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unfrozen.status(), 204);
+    let mut a_moved = a;
+    a_moved.client = a2;
+    let next = a_moved
+        .push("bookmarks", &[rec("z", "3")], Some(pushed.modified))
+        .await
+        .unwrap();
+    assert!(next.modified > pushed.modified);
+    // Logging in on the new cell makes a token for it.
+    assert!(
+        to.login("mover@example.com")
+            .await
+            .device_token
+            .starts_with("c8.")
+    );
 }
 
 async fn pairing_token_reuse(dbs: &Databases) {

@@ -117,7 +117,7 @@ impl AccountStore for SqliteStore {
         token_hash: &[u8],
         max_devices: i64,
     ) -> ApiResult<Uuid> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_account(account_id).await?;
         // The hash was checked outside the write. If a passphrase change or
         // recovery committed since, this login used the old passphrase: refuse
         // it rather than add a device that outlives the revocation, holding the
@@ -137,7 +137,7 @@ impl AccountStore for SqliteStore {
     }
 
     async fn delete_account(&self, account_id: Uuid) -> ApiResult<Committed<()>> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_account(account_id).await?;
         // Devices, commands, collections and (through collections) records cascade.
         sqlx::query("DELETE FROM accounts WHERE id = $1")
             .bind(account_id)
@@ -180,7 +180,7 @@ impl AccountStore for SqliteStore {
         current: Uuid,
         revoke_others: bool,
     ) -> ApiResult<Committed<()>> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_account(account_id).await?;
         set_passphrase(&mut tx, account_id, auth_hash, new).await?;
         let mut events = Vec::new();
         if revoke_others {
@@ -214,7 +214,7 @@ impl AccountStore for SqliteStore {
         token_hash: &[u8],
         max_devices: i64,
     ) -> ApiResult<Committed<Uuid>> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_account(account_id).await?;
         set_passphrase(&mut tx, account_id, auth_hash, new).await?;
         let mut events = Vec::new();
         revoke_devices(&mut tx, &mut events, account_id, None).await?;

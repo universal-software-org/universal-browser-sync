@@ -35,6 +35,7 @@ metadata (how much, when) but not content.
 | `crates/ubs-crypto` | Key derivation, record encryption, device pairing. Pure Rust, the single source of truth for cryptography. |
 | `crates/ubs-wasm` | `ubs-crypto` compiled with wasm-bindgen for the extension. Parity tests check it matches native output. |
 | `crates/ubs-proto` | Wire types shared by server and clients (serde, plus OpenAPI schemas behind a feature). |
+| `crates/ubs-store-proto` | What a storage backend holds, as the account export that moves accounts between cells. |
 | `crates/ubs-server` | The sync server: axum, sqlx, SQLite. |
 | `crates/ubs-cli` | Rust client library and the `ubs` command-line client. Doubles as a second device in end-to-end tests. |
 | `extension/` | The browser extension. One codebase builds `chrome-mv3` and `firefox-mv3`. |
@@ -218,6 +219,25 @@ Endpoint details are in [protocol.md](protocol.md).
 
 Firefox and the Docker deployment have not been exercised; see the known
 limitations in the [README](../README.md#known-limitations).
+
+## Cells
+
+One server holds a few tens of thousands of active users (see
+[performance.md](performance.md)). Past that, several servers, each a
+**cell** with its own database, can sit behind a router on one address. Every
+request says which cell it belongs to, so the router looks nothing up: a device
+token is `<cell>.<secret>`, a pairing channel ID starts with its cell, and the
+push channel connects with `?cell=`. Only sign-in requests, which carry a
+login, need the router to know where the account is.
+
+An account moves between cells without its devices noticing. It is frozen,
+copied with `export_account`/`import_account` (`MoveStore`), and marked moved;
+the old cell then answers its tokens with the new cell (`421`, or push close
+code 4421), and devices put it in front of the same secret. Only the secret is
+hashed, and the sync epoch belongs to the account, so nothing is signed in to or
+uploaded again. Export and import are storage operations, so the same steps
+move an account to a different kind of backend. The single-server default is
+cell `c1`.
 
 ## Deployment
 

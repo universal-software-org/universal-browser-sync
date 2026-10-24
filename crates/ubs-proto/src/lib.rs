@@ -505,6 +505,11 @@ pub enum PushMessage {
     Command,
     /// This device was revoked; the server closes the connection next.
     DeviceRevoked,
+    /// The account moved to another cell; the server closes the connection
+    /// next (4421). Put the cell in front of the token's secret and reconnect.
+    AccountMoved {
+        cell: String,
+    },
     Pong,
 }
 

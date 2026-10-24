@@ -9,6 +9,9 @@ use serde::Serialize;
 pub struct ErrorBody {
     pub error: &'static str,
     pub message: String,
+    /// With `account_moved`: the cell the account is on now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -29,6 +32,13 @@ pub enum ApiError {
     RateLimited,
     #[error("server is busy; retry shortly")]
     Busy,
+    /// The account is being moved to another cell; writes resume once it has.
+    #[error("this account is moving to another server; retry shortly")]
+    AccountMoving,
+    /// The account moved to this cell. Devices put it in front of their
+    /// token's secret and carry on.
+    #[error("this account has moved to cell {0}")]
+    AccountMoved(String),
     #[error("{0}")]
     ClientTooOld(String),
     #[error("not found")]
@@ -60,6 +70,8 @@ impl ApiError {
             ApiError::QuotaExceeded => (StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"),
             ApiError::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             ApiError::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
+            ApiError::AccountMoving => (StatusCode::SERVICE_UNAVAILABLE, "account_moving"),
+            ApiError::AccountMoved(_) => (StatusCode::MISDIRECTED_REQUEST, "account_moved"),
             ApiError::ClientTooOld(_) => (StatusCode::UPGRADE_REQUIRED, "client_too_old"),
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             ApiError::Conflict(code, _) => (StatusCode::CONFLICT, code),
@@ -105,13 +117,23 @@ impl IntoResponse for ApiError {
             Json(ErrorBody {
                 error,
                 message: self.to_string(),
+                cell: match &self {
+                    ApiError::AccountMoved(cell) => Some(cell.clone()),
+                    _ => None,
+                },
             }),
         )
             .into_response();
-        if matches!(self, ApiError::Busy) {
+        let retry_after = match self {
+            ApiError::Busy => Some("2"),
+            // A move takes seconds.
+            ApiError::AccountMoving => Some("5"),
+            _ => None,
+        };
+        if let Some(secs) = retry_after {
             resp.headers_mut().insert(
                 axum::http::header::RETRY_AFTER,
-                axum::http::HeaderValue::from_static("2"),
+                axum::http::HeaderValue::from_static(secs),
             );
         }
         resp

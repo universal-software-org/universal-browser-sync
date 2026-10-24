@@ -6,7 +6,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 use ubs_server::config::{Limits, Registration};
-use ubs_server::{AppState, Settings, Store, admin, backup, maintenance};
+use ubs_server::{AppState, Settings, Store, admin, admin_api, backup, maintenance};
 
 #[derive(Parser)]
 #[command(version, about = "Universal Browser Sync server")]
@@ -68,6 +68,27 @@ enum AdminCommand {
         #[arg(long)]
         account: Option<String>,
     },
+    /// Stop writes to an account while it is copied to another server.
+    FreezeAccount { login: String },
+    /// Let writes to an account through again.
+    UnfreezeAccount { login: String },
+    /// Write everything an account holds to a file (CBOR), to import elsewhere.
+    /// Freeze the account first, or it may change after the copy.
+    ExportAccount {
+        login: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Add an account from `export-account`. It arrives frozen: unfreeze it
+    /// once its devices come here.
+    ImportAccount { file: PathBuf },
+    /// After importing a frozen account elsewhere, delete it here and send its
+    /// devices to `cell`, the other server's UBS_CELL_ID.
+    MarkMoved {
+        login: String,
+        #[arg(long)]
+        cell: String,
+    },
     /// Take a backup now, as the server does every UBS_BACKUP_EVERY_HOURS.
     Backup {
         #[arg(long, env = "UBS_BACKUP_DIR")]
@@ -127,6 +148,13 @@ struct ServeArgs {
     /// Serve Prometheus metrics on this address (keep it private), e.g. 127.0.0.1:9100.
     #[arg(long, env = "UBS_METRICS_BIND")]
     metrics_bind: Option<SocketAddr>,
+    /// Serve the admin API, for moving accounts between cells, on this address
+    /// (keep it private). Needs UBS_ADMIN_TOKEN.
+    #[arg(long, env = "UBS_ADMIN_BIND")]
+    admin_bind: Option<SocketAddr>,
+    /// At least 32 characters; the admin API's bearer token.
+    #[arg(long, env = "UBS_ADMIN_TOKEN", hide_env_values = true)]
+    admin_token: Option<String>,
     /// Connections reading the database at once. Writes go through one more.
     #[arg(long, env = "UBS_DB_READERS", default_value_t = 8)]
     db_readers: u32,
@@ -211,6 +239,13 @@ async fn run_admin(
         AdminCommand::DeleteAccount { login } => admin::delete_account(db, &login).await?,
         AdminCommand::Purge => println!("{:?}", maintenance::purge(db).await?),
         AdminCommand::Restored { account } => admin::restored(db, account.as_deref()).await?,
+        AdminCommand::FreezeAccount { login } => admin::set_frozen(db, &login, true).await?,
+        AdminCommand::UnfreezeAccount { login } => admin::set_frozen(db, &login, false).await?,
+        AdminCommand::ExportAccount { login, out } => {
+            admin::export_account(db, &login, &out).await?
+        }
+        AdminCommand::ImportAccount { file } => admin::import_account(db, &file).await?,
+        AdminCommand::MarkMoved { login, cell } => admin::mark_moved(db, &login, &cell).await?,
         AdminCommand::Backup { dir, keep } => {
             println!("{}", backup::run(db, &dir, keep).await?.display());
         }
@@ -287,6 +322,21 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         let listener = tokio::net::TcpListener::bind(addr).await?;
         tracing::info!(%addr, "metrics listening");
         let app = ubs_server::metrics_app(state.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+    }
+    if let Some(addr) = args.admin_bind {
+        let token = args
+            .admin_token
+            .as_deref()
+            .context("UBS_ADMIN_BIND needs UBS_ADMIN_TOKEN")?;
+        anyhow::ensure!(
+            token.len() >= admin_api::MIN_TOKEN_LEN,
+            "UBS_ADMIN_TOKEN must be at least {} characters",
+            admin_api::MIN_TOKEN_LEN
+        );
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        tracing::info!(%addr, "admin API listening");
+        let app = admin_api::admin_app(state.clone(), token);
         tokio::spawn(async move { axum::serve(listener, app).await });
     }
 

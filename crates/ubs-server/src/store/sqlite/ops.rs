@@ -11,6 +11,9 @@ use crate::routes::now_ms;
 use crate::store::{AccountSummary, OpsStore, PurgeReport, Totals};
 
 const ACCOUNTS_PER_PASS: i64 = 500;
+/// How long a cell remembers where a moved account went. A device away longer
+/// signs in again.
+const MOVED_TOKEN_DAYS: i64 = 90;
 
 impl OpsStore for SqliteStore {
     async fn ping(&self) -> bool {
@@ -101,6 +104,10 @@ impl OpsStore for SqliteStore {
             .rows_affected();
         sqlx::query("DELETE FROM invites WHERE expires_at < $1 AND used_by IS NULL")
             .bind(now)
+            .execute(&self.writer)
+            .await?;
+        sqlx::query("DELETE FROM moved_tokens WHERE moved_at < $1")
+            .bind(now - MOVED_TOKEN_DAYS * 24 * 3600 * 1000)
             .execute(&self.writer)
             .await?;
         Ok(report)

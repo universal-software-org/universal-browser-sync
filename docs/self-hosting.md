@@ -95,6 +95,8 @@ backups are in the `backups` folder beside it.
 | `UBS_RATE_PER_MIN` | `1200` | Per-IP limit on everything else. IPv6 clients are limited per /64. |
 | `UBS_LOGIN_FAILURES_PER_MIN` | `10` | Failed passphrase or recovery checks per login per minute; further attempts are refused until the minute is up, from any address. |
 | `UBS_METRICS_BIND` | off | Address for Prometheus `/metrics`. Keep it private. |
+| `UBS_ADMIN_BIND` | off | Address for the admin API, which moves accounts between servers (see [Moving an account](#moving-an-account)). Keep it private. |
+| `UBS_ADMIN_TOKEN` | none | At least 32 characters; the admin API's bearer token. Required with `UBS_ADMIN_BIND`. |
 | `UBS_DB_READERS` | `8` | Connections reading the database at once. Writes go one at a time through a connection of their own. |
 | `UBS_BACKUP_DIR` | none (`/data/backups` in the image) | Back up the database here; unset, no backups. See [Backups](#backups). |
 | `UBS_BACKUP_EVERY_HOURS` | `24` | How often, after one at start. |
@@ -117,9 +119,35 @@ ubs-server admin delete-account alice@example.com
 ubs-server admin purge                               # run the hourly cleanup now
 ubs-server admin backup                              # back up now, into UBS_BACKUP_DIR
 ubs-server admin restored [--account <login>]        # after some restores; see Backups
+ubs-server admin freeze-account alice@example.com    # see Moving an account
+ubs-server admin export-account alice@example.com --out alice.cbor
+ubs-server admin import-account alice.cbor
+ubs-server admin mark-moved alice@example.com --cell c2
+ubs-server admin unfreeze-account alice@example.com
 ```
 
 Users can also delete their own account from the extension's settings.
+
+### Moving an account
+
+An account can move to another server without its devices signing in again
+or uploading anything. Give each server its own `UBS_CELL_ID` (`c1`, `c2`, …),
+then:
+
+1. On the old server, `freeze-account`: writes wait (devices retry), reads
+   carry on.
+2. `export-account` there, and `import-account` the file on the new server.
+   It arrives frozen. The file holds only hashes and ciphertext, like the
+   database; delete it afterwards.
+3. Point the account's devices at the new server. With a router in front of
+   both, that's a change to its routing; with one address per server, the
+   devices' server address has to change.
+4. On the old server, `mark-moved --cell <new cell>`: the account is deleted
+   there, and for 90 days its devices are told where it went.
+5. On the new server, `unfreeze-account`.
+
+The admin API (`UBS_ADMIN_BIND`) does the same over HTTP for a router, and
+tells connected devices at once rather than at their next check.
 
 ### Invite codes
 

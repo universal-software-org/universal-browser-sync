@@ -126,9 +126,25 @@ and then sends:
   means "sync everything".
 - `{"type":"command"}`: fetch `/commands`.
 - `{"type":"device_revoked"}`, then closes with code 4403.
+- `{"type":"account_moved","cell":"c3"}`, then closes with code 4421 and the
+  cell as the reason (see [Moved accounts](#moved-accounts)).
 
 Clients send `{"type":"ping"}` (answered with `pong`) every 20 s. Close
-codes: 4401 unauthorized, 4403 revoked, 4429 too many connections.
+codes: 4401 unauthorized, 4403 revoked, 4421 moved, 4429 too many connections.
+
+Clients connect to `/v1/ws?cell=<cell>`, with their token's cell. The server
+ignores it; a router in front of several cells reads it, since the token only
+comes in the first message.
+
+## Moved accounts
+
+An account can move to another cell (see
+[architecture.md](architecture.md#cells)). While it is copied, writes to it get `503`
+with the error code `account_moving` and `Retry-After: 5`; clients wait and
+retry, and reads work as usual. Afterwards, the old cell answers its tokens
+with `421 {"error":"account_moved","cell":"c3",…}`. The client puts that cell
+in front of its token's secret, stores the new token and retries: the same
+device, keys and sync state, with nothing to sign in to or upload again.
 
 ## Pairing
 

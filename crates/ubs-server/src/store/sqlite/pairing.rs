@@ -22,6 +22,8 @@ impl PairingStore for SqliteStore {
         ttl_secs: i64,
     ) -> ApiResult<i64> {
         let expires_at = now_ms() + ttl_secs * 1000;
+        // A device added while the account is copied to another cell would be lost.
+        let mut tx = self.write_account(account_id).await?;
         sqlx::query(
             "INSERT INTO pairing_channels
                  (id, account_id, created_by, join_hash, existing_public_key, existing_meta, expires_at)
@@ -34,8 +36,9 @@ impl PairingStore for SqliteStore {
         .bind(public_key)
         .bind(meta)
         .bind(expires_at)
-        .execute(&self.writer)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(expires_at)
     }
 
@@ -112,7 +115,7 @@ impl PairingStore for SqliteStore {
         max_devices: i64,
     ) -> ApiResult<()> {
         let now = now_ms();
-        let mut tx = self.write().await?;
+        let mut tx = self.write_account(account_id).await?;
         // Inside the write, a device that revocation or recovery removed no
         // longer exists, so it can't approve a new one.
         let found: bool = sqlx::query_scalar(

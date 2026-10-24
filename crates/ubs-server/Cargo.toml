@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 ubs-crypto.workspace = true
 ubs-proto = { workspace = true, features = ["openapi"] }
+ubs-store-proto.workspace = true
 anyhow.workspace = true
 argon2 = { workspace = true, features = ["password-hash", "getrandom"] }
 axum.workspace = true

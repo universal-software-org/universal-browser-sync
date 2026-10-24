@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::{self, DeviceAuth};
+use crate::error::ApiError;
 use crate::store::DeviceStore;
 
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -30,6 +31,8 @@ const RECHECK_EVERY_PINGS: u32 = 10;
 /// Close codes in the private range (4000-4999).
 const CLOSE_UNAUTHORIZED: u16 = 4401;
 const CLOSE_REVOKED: u16 = 4403;
+/// The account moved to another cell; the close reason is the cell.
+const CLOSE_MOVED: u16 = 4421;
 const CLOSE_TOO_MANY: u16 = 4429;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -157,7 +160,7 @@ fn json(msg: &PushMessage) -> Message {
     )
 }
 
-async fn close(mut socket: WebSocket, code: u16, reason: &'static str) {
+async fn close(mut socket: WebSocket, code: u16, reason: impl Into<axum::extract::ws::Utf8Bytes>) {
     let _ = socket
         .send(Message::Close(Some(CloseFrame {
             code,
@@ -166,15 +169,38 @@ async fn close(mut socket: WebSocket, code: u16, reason: &'static str) {
         .await;
 }
 
-async fn authenticate(state: &AppState, socket: &mut WebSocket) -> Option<DeviceAuth> {
+/// The device behind the first message's token, and the token's hash.
+async fn authenticate(
+    state: &AppState,
+    socket: &mut WebSocket,
+) -> Result<(DeviceAuth, [u8; 32]), ApiError> {
     let Ok(Some(Ok(Message::Text(text)))) = tokio::time::timeout(AUTH_TIMEOUT, socket.recv()).await
     else {
-        return None;
+        return Err(ApiError::Unauthorized);
     };
     let Ok(ClientMessage::Auth { token }) = serde_json::from_str(&text) else {
-        return None;
+        return Err(ApiError::Unauthorized);
     };
-    auth::authenticate(&state.store, &token).await.ok()
+    let hash = auth::token_hash(&token).ok_or(ApiError::Unauthorized)?;
+    Ok((state.store.authenticate(&hash).await?, hash))
+}
+
+/// Whether a device that no longer exists here was revoked or moved away.
+async fn gone(state: &AppState, mut socket: WebSocket, token_hash: &[u8]) {
+    match state.store.moved_to(token_hash).await {
+        Ok(Some(cell)) => moved(socket, cell).await,
+        _ => {
+            let _ = socket.send(json(&PushMessage::DeviceRevoked)).await;
+            close(socket, CLOSE_REVOKED, "device revoked").await
+        }
+    }
+}
+
+async fn moved(mut socket: WebSocket, cell: String) {
+    let _ = socket
+        .send(json(&PushMessage::AccountMoved { cell: cell.clone() }))
+        .await;
+    close(socket, CLOSE_MOVED, cell).await
 }
 
 async fn device_exists(state: &AppState, device: Uuid) -> bool {
@@ -211,8 +237,10 @@ async fn session(
     let auth = authenticate(&state, &mut socket).await;
     // Authenticated or not, it no longer counts as waiting.
     drop(slot);
-    let Some(auth) = auth else {
-        return close(socket, CLOSE_UNAUTHORIZED, "unauthorized").await;
+    let (auth, token_hash) = match auth {
+        Ok(found) => found,
+        Err(ApiError::AccountMoved(cell)) => return moved(socket, cell).await,
+        Err(_) => return close(socket, CLOSE_UNAUTHORIZED, "unauthorized").await,
     };
     // Subscribe before acknowledging, so no event between "ready" and now is lost.
     let Some(mut sub) = state.hub.try_subscribe(
@@ -249,6 +277,9 @@ async fn session(
                     Err(broadcast::error::RecvError::Lagged(_)) => PushMessage::Changed { collections: vec![] },
                     Err(broadcast::error::RecvError::Closed) => return,
                 };
+                if let PushMessage::AccountMoved { cell } = message {
+                    return moved(socket, cell).await;
+                }
                 let revoked = message == PushMessage::DeviceRevoked;
                 if socket.send(json(&message)).await.is_err() {
                     return;
@@ -260,8 +291,7 @@ async fn session(
             _ = ping.tick() => {
                 pings += 1;
                 if pings.is_multiple_of(RECHECK_EVERY_PINGS) && !device_exists(&state, auth.device_id).await {
-                    let _ = socket.send(json(&PushMessage::DeviceRevoked)).await;
-                    return close(socket, CLOSE_REVOKED, "device revoked").await;
+                    return gone(&state, socket, &token_hash).await;
                 }
                 if socket.send(Message::Ping(Default::default())).await.is_err() {
                     return;

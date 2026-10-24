@@ -1299,6 +1299,13 @@
           "message"
         ],
         "properties": {
+          "cell": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `account_moved`: the cell the account is on now."
+          },
           "error": {
             "type": "string"
           },

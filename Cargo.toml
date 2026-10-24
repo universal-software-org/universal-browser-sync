@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ubs-cli", "crates/ubs-crypto", "crates/ubs-proto", "crates/ubs-server", "crates/ubs-wasm"]
+members = ["crates/ubs-cli", "crates/ubs-crypto", "crates/ubs-proto", "crates/ubs-server", "crates/ubs-store-proto", "crates/ubs-wasm"]
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -13,6 +13,7 @@ version = "0.1.0"
 [workspace.dependencies]
 ubs-crypto = { path = "crates/ubs-crypto" }
 ubs-proto = { path = "crates/ubs-proto" }
+ubs-store-proto = { path = "crates/ubs-store-proto" }
 ubs-cli = { path = "crates/ubs-cli" }
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 base64 = "0.23"

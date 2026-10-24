@@ -4,6 +4,7 @@
 //! records in order, but cannot read them. All merging happens on clients.
 
 pub mod admin;
+pub mod admin_api;
 pub mod auth;
 pub mod backup;
 pub mod bus;

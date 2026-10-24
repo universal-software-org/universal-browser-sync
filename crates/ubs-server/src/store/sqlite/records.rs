@@ -119,19 +119,21 @@ impl RecordStore for SqliteStore {
         // Writes take turns, which keeps timestamps monotonic and makes the
         // precondition check race-free. Each statement is a trip to the
         // connection's thread that every other write waits behind, so the
-        // upload makes four: begin, read, write, commit.
+        // upload makes four: begin, read, write, commit. The read also checks
+        // the account isn't frozen for a move (see `write_account`).
         let mut tx = self.write().await?;
         let ids = serde_json::to_string(&batch.iter().map(|r| &r.id).collect::<Vec<_>>())
             .map_err(anyhow::Error::from)?;
         // The account, the precondition, and the bytes this batch replaces.
-        let (account_last, used, quota, collection_last, replaced): (
+        let (account_last, used, quota, frozen, collection_last, replaced): (
             i64,
             i64,
             Option<i64>,
+            bool,
             Option<i64>,
             i64,
         ) = sqlx::query_as(
-            "SELECT a.last_modified, a.used_bytes, a.quota_bytes,
+            "SELECT a.last_modified, a.used_bytes, a.quota_bytes, a.frozen,
                     (SELECT last_modified FROM collections WHERE account_id = $1 AND name = $2),
                     (SELECT coalesce(sum(length(payload) + $4), 0) FROM records
                      WHERE account_id = $1 AND collection = $2
@@ -144,6 +146,9 @@ impl RecordStore for SqliteStore {
         .bind(RECORD_OVERHEAD_BYTES)
         .fetch_one(&mut *tx)
         .await?;
+        if frozen {
+            return Err(ApiError::AccountMoving);
+        }
         // Exact, not just "nothing newer": a precondition ahead of the
         // collection means the server lost writes (restored from a backup), and
         // the 412 sends the device to pull, notice and upload them again.
@@ -179,7 +184,7 @@ impl RecordStore for SqliteStore {
         device_id: Uuid,
         collection: &str,
     ) -> ApiResult<Committed<()>> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_account(account_id).await?;
         // Free the storage before the delete (records cascade) removes what it counts.
         sqlx::query(
             "UPDATE accounts SET used_bytes = max(used_bytes - (

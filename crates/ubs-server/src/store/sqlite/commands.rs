@@ -18,7 +18,7 @@ impl CommandStore for SqliteStore {
         limits: &Limits,
     ) -> ApiResult<Committed<Uuid>> {
         let now = now_ms();
-        let mut tx = self.write().await?;
+        let mut tx = self.write_account(account_id).await?;
         let found: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM devices WHERE id = $1 AND account_id = $2)",
         )
@@ -99,12 +99,14 @@ impl CommandStore for SqliteStore {
             .collect())
     }
 
-    async fn ack_command(&self, device_id: Uuid, id: Uuid) -> ApiResult<bool> {
+    async fn ack_command(&self, account_id: Uuid, device_id: Uuid, id: Uuid) -> ApiResult<bool> {
+        let mut tx = self.write_account(account_id).await?;
         let result = sqlx::query("DELETE FROM commands WHERE id = $1 AND target_device = $2")
             .bind(id)
             .bind(device_id)
-            .execute(&self.writer)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(result.rows_affected() > 0)
     }
 }

@@ -9,6 +9,7 @@
 mod accounts;
 mod commands;
 mod devices;
+mod moves;
 mod ops;
 mod pairing;
 mod records;
@@ -94,6 +95,22 @@ impl SqliteStore {
     /// process's write has made stale, which SQLite can only fail.
     async fn write(&self) -> ApiResult<Transaction<'static, Sqlite>> {
         Ok(self.writer.begin_with("BEGIN IMMEDIATE").await?)
+    }
+
+    /// A write to one account's data, refused while the account is frozen
+    /// for a move. Freezing is a write too, so a write that starts after it
+    /// sees it, and one that started before committed before it: nothing
+    /// lands after the account is copied.
+    async fn write_account(&self, account_id: Uuid) -> ApiResult<Transaction<'static, Sqlite>> {
+        let mut tx = self.write().await?;
+        let frozen: Option<bool> = sqlx::query_scalar("SELECT frozen FROM accounts WHERE id = $1")
+            .bind(account_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if frozen == Some(true) {
+            return Err(ApiError::AccountMoving);
+        }
+        Ok(tx)
     }
 }
 

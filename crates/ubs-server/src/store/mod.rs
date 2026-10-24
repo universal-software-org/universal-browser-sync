@@ -19,6 +19,7 @@ use ubs_proto::{
     AccountKeys, CollectionInfo, Command, Device, KdfParams, NewPassphrase, PairingJoined,
     PairingResult, PairingStatus, Record, RecordOrder, RecordUpload,
 };
+use ubs_store_proto::AccountExport;
 use uuid::Uuid;
 
 pub use sqlite::{MIGRATOR, SqliteStore};
@@ -164,8 +165,12 @@ pub trait AccountStore {
 
 pub trait DeviceStore {
     /// Resolves a token hash to its device, refreshing `last_seen` when stale.
+    /// `AccountMoved` if the device's account moved to another cell.
     fn authenticate(&self, token_hash: &[u8])
     -> impl Future<Output = ApiResult<DeviceAuth>> + Send;
+    /// The cell a token's account moved to, if it moved away from here.
+    fn moved_to(&self, token_hash: &[u8])
+    -> impl Future<Output = ApiResult<Option<String>>> + Send;
     fn list_devices(
         &self,
         account_id: Uuid,
@@ -236,6 +241,7 @@ pub trait CommandStore {
     /// False if the device has no such command.
     fn ack_command(
         &self,
+        account_id: Uuid,
         device_id: Uuid,
         id: Uuid,
     ) -> impl Future<Output = ApiResult<bool>> + Send;
@@ -327,6 +333,31 @@ pub trait OpsStore {
     fn backup_to(&self, path: &std::path::Path) -> impl Future<Output = ApiResult<()>> + Send;
 }
 
+/// Moving an account to another cell: freeze it, copy it with
+/// `export_account` and `import_account`, then `mark_moved` here.
+pub trait MoveStore {
+    /// While frozen, writes to the account fail with `AccountMoving`. False
+    /// if no account has this login.
+    fn set_frozen(&self, login: &str, frozen: bool)
+    -> impl Future<Output = ApiResult<bool>> + Send;
+    /// Everything the account holds, or `None` if no account has this login.
+    fn export_account(
+        &self,
+        login: &str,
+    ) -> impl Future<Output = ApiResult<Option<AccountExport>>> + Send;
+    /// Adds an exported account, frozen. `Conflict` if its login or ID is
+    /// already here.
+    fn import_account(&self, export: &AccountExport) -> impl Future<Output = ApiResult<()>> + Send;
+    /// After the account was imported into `cell`: deletes it here and
+    /// remembers where its devices' tokens went. Refused unless the account is
+    /// frozen. False if no account has this login.
+    fn mark_moved(
+        &self,
+        login: &str,
+        cell: &str,
+    ) -> impl Future<Output = ApiResult<Committed<bool>>> + Send;
+}
+
 /// Everything a storage backend provides.
 pub trait Backend:
     AccountStore
@@ -335,6 +366,7 @@ pub trait Backend:
     + CommandStore
     + PairingStore
     + OpsStore
+    + MoveStore
     + Clone
     + Send
     + Sync
@@ -349,6 +381,7 @@ impl<T> Backend for T where
         + CommandStore
         + PairingStore
         + OpsStore
+        + MoveStore
         + Clone
         + Send
         + Sync

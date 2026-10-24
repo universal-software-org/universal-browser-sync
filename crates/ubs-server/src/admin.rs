@@ -5,7 +5,12 @@ use data_encoding::BASE32_NOPAD;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
-use crate::store::{OpsStore, Store};
+use std::io::Write as _;
+use std::path::Path;
+
+use anyhow::Context as _;
+
+use crate::store::{MoveStore, OpsStore, Store};
 
 pub use crate::store::AccountSummary;
 
@@ -131,6 +136,56 @@ pub async fn restored(store: &Store, login: Option<&str>) -> anyhow::Result<()> 
         }
     }
     Ok(())
+}
+
+pub async fn set_frozen(store: &Store, login: &str, frozen: bool) -> anyhow::Result<()> {
+    let found = store.set_frozen(&normalize_login(login), frozen).await?;
+    anyhow::ensure!(found, "no account with login {login}");
+    Ok(())
+}
+
+pub async fn export_account(store: &Store, login: &str, out: &Path) -> anyhow::Result<()> {
+    let export = store
+        .export_account(&normalize_login(login))
+        .await?
+        .with_context(|| format!("no account with login {login}"))?;
+    let mut bytes = Vec::new();
+    ciborium::into_writer(&export, &mut bytes)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // Hashes and ciphertext only, but still nobody else's business.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
+        .open(out)
+        .with_context(|| format!("creating {}", out.display()))?;
+    file.write_all(&bytes)?;
+    Ok(())
+}
+
+pub async fn import_account(store: &Store, file: &Path) -> anyhow::Result<()> {
+    let bytes = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
+    let export: ubs_store_proto::AccountExport =
+        ciborium::from_reader(bytes.as_slice()).context("not an account export")?;
+    store.import_account(&export).await?;
+    Ok(())
+}
+
+pub async fn mark_moved(store: &Store, login: &str, cell: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        ubs_proto::cell::is_valid(cell),
+        "the cell must be c1 to c{}",
+        ubs_proto::cell::MAX
+    );
+    // From a separate process, the server's open push channels hear of it at
+    // their next periodic check; the admin API tells them at once.
+    let found = store.mark_moved(&normalize_login(login), cell).await?.value;
+    anyhow::ensure!(found, "no account with login {login}");
+    Ok(())
+}
+
+fn normalize_login(login: &str) -> String {
+    login.trim().to_lowercase()
 }
 
 #[cfg(test)]

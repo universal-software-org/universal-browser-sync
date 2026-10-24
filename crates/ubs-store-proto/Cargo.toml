@@ -1,0 +1,17 @@
+[package]
+name = "ubs-store-proto"
+description = "What a Universal Browser Sync storage backend holds, and how accounts move between backends"
+edition.workspace = true
+license = "Apache-2.0"
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_bytes.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+ciborium.workspace = true

@@ -76,7 +76,10 @@ pub async fn ack(
     auth: DeviceAuth,
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
-    let acked = state.store.ack_command(auth.device_id, id).await?;
+    let acked = state
+        .store
+        .ack_command(auth.account_id, auth.device_id, id)
+        .await?;
     if !acked {
         Err(ApiError::NotFound)
     } else {
