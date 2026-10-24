@@ -8,6 +8,13 @@ use serde::{Deserialize, Serialize};
 
 pub mod cell;
 
+/// The form a login is stored and looked up in: trimmed and lowercased, so
+/// `Ann@Example.com ` and `ann@example.com` are one account. Anything that
+/// routes by login (a router in front of several cells) must agree.
+pub fn normalize_login(login: &str) -> String {
+    login.trim().to_lowercase()
+}
+
 pub mod collections {
     pub const BOOKMARKS: &str = "bookmarks";
     pub const HISTORY: &str = "history";

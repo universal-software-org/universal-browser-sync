@@ -90,7 +90,7 @@ async fn require_token(State(admin): State<Admin>, req: Request, next: Next) -> 
 }
 
 fn normalize(login: &str) -> String {
-    login.trim().to_lowercase()
+    ubs_proto::normalize_login(login)
 }
 
 async fn list(State(admin): State<Admin>) -> ApiResult<Json<Vec<AccountRow>>> {

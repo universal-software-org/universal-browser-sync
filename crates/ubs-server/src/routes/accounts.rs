@@ -21,7 +21,7 @@ const WRAPPED_KEY_LEN: usize = 73;
 
 /// Logins are case-insensitive and trimmed.
 fn normalize_login(login: &str) -> ApiResult<String> {
-    let login = login.trim().to_lowercase();
+    let login = ubs_proto::normalize_login(login);
     if !(3..=254).contains(&login.chars().count()) || login.chars().any(char::is_control) {
         return Err(ApiError::bad_request(
             "login must be 3-254 printable characters",
