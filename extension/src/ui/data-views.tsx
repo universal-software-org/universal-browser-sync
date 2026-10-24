@@ -101,10 +101,12 @@ function SiteIcon({ url, favIconUrl }: { url: string; favIconUrl?: string }) {
  * snapshot also proves the device was online then, which covers the server's few minutes of
  * delay in updating last seen.
  */
-function deviceTimes(tabsUpdated: number, lastSeen: number | undefined, now: number): string {
-  const changed = `tabs changed ${timeAgo(tabsUpdated, now)}`;
-  if (lastSeen === undefined) return changed;
-  return `last seen ${timeAgo(Math.max(lastSeen, tabsUpdated), now)} · ${changed}`;
+function deviceTimes(tabsUpdated: number, lastSeen: number | undefined, now: number) {
+  const changed = timeAgo(tabsUpdated, now);
+  // A removed device has no last seen; its snapshot's time is all there is.
+  if (lastSeen === undefined) return { label: `tabs changed ${changed}`, title: undefined };
+  // The longer detail goes in the tooltip, to keep the header short in the popup.
+  return { label: `seen ${timeAgo(Math.max(lastSeen, tabsUpdated), now)}`, title: `Tabs changed ${changed}` };
 }
 
 function OpenTabs({ syncButton }: { syncButton: boolean }) {
@@ -146,6 +148,7 @@ function OpenTabs({ syncButton }: { syncButton: boolean }) {
         {stored && devices.length === 0 && <p class="muted">No other devices have synced tabs yet.</p>}
         {devices.map((d) => {
           const tabs = d.windows.flat();
+          const times = deviceTimes(d.updated, lastSeen.get(d.deviceId), now);
           return (
             <details
               key={d.deviceId}
@@ -157,9 +160,9 @@ function OpenTabs({ syncButton }: { syncButton: boolean }) {
                 saveCollapsed(ids);
               }}
             >
-              <summary>
+              <summary title={times.title}>
                 {`${d.deviceName} · ${tabs.length} tabs `}
-                <span class="muted">{`· ${deviceTimes(d.updated, lastSeen.get(d.deviceId), now)}`}</span>
+                <span class="muted">{`· ${times.label}`}</span>
               </summary>
               <ul class="tabs">
                 {tabs.map((t, i) => (
