@@ -9,21 +9,22 @@ export interface DirtyHistoryEntry {
   title?: string;
   /** The URL was deleted locally; upload a deletion. */
   removed?: boolean;
-  /** Changes on every mark, so clearing after an upload can't erase a newer mark. */
+  /** Increases on every mark: entries upload in this order, and clearing after
+   *  an upload can't erase a newer mark. */
   seq?: number;
 }
 
-let seqCounter = 0;
+let lastSeq = 0;
 function nextSeq(): number {
-  seqCounter += 1;
-  return Date.now() * 1000 + (seqCounter % 1000);
+  lastSeq = Math.max(Date.now() * 1000, lastSeq + 1);
+  return lastSeq;
 }
 
 interface UbsDb extends DBSchema {
   /** Last known remote visit times per history record ID (descending, ms). */
   historyMirror: { key: string; value: number[] };
-  /** Locally changed URLs awaiting upload, keyed by URL. */
-  historyDirty: { key: string; value: DirtyHistoryEntry };
+  /** Locally changed URLs awaiting upload, keyed by URL, in the order marked. */
+  historyDirty: { key: string; value: DirtyHistoryEntry; indexes: { seq: number } };
   /** Visit times (ms) that exist locally only because sync added them at sync
    *  time (Chrome cannot backdate visits); never uploaded. Keyed by URL. */
   historySynthetic: { key: string; value: number[] };
@@ -47,8 +48,8 @@ const open = new Map<string, Promise<IDBPDatabase<UbsDb>>>();
 export function openUbsDb(name = DEFAULT_NAME): Promise<IDBPDatabase<UbsDb>> {
   let db = open.get(name);
   if (db) return db;
-  db = openDB<UbsDb>(name, 2, {
-    upgrade(database, oldVersion) {
+  db = openDB<UbsDb>(name, 3, {
+    upgrade(database, oldVersion, _newVersion, transaction) {
       if (oldVersion < 1) {
         database.createObjectStore('historyMirror');
         database.createObjectStore('historyDirty');
@@ -58,6 +59,9 @@ export function openUbsDb(name = DEFAULT_NAME): Promise<IDBPDatabase<UbsDb>> {
         database.createObjectStore('bookmarkMap');
         database.createObjectStore('bookmarkMirror');
         database.createObjectStore('bookmarkStaged');
+      }
+      if (oldVersion < 3) {
+        transaction.objectStore('historyDirty').createIndex('seq', 'seq');
       }
     },
   });
@@ -114,7 +118,7 @@ export function createHistoryStore(dbName = DEFAULT_NAME): HistoryStore {
       await tx.done;
     },
     async dirty(limit) {
-      return (await db()).getAll('historyDirty', undefined, limit);
+      return (await db()).getAllFromIndex('historyDirty', 'seq', undefined, limit);
     },
     async clearDirty(entries) {
       const tx = (await db()).transaction('historyDirty', 'readwrite');

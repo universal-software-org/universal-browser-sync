@@ -86,7 +86,7 @@ describe('BrowseCache against the server', () => {
 
   it('pages history newest first, and starts over on refresh', async () => {
     const device = await signupDevice();
-    // One batch shares a timestamp, so the record id orders it: h249 comes first.
+    // A batch keeps the order it was sent in: h249, sent last, comes first.
     const older = Array.from({ length: 250 }, (_, i) => {
       const id = `h${String(i).padStart(3, '0')}`;
       return { id, data: visit(`https://example.com/${id}`, id, 1_000_000 + i) };

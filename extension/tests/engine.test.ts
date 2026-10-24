@@ -37,8 +37,8 @@ describe('SyncEngine against the real server', () => {
     expect(await eb.engine.sync(cb)).toMatchObject({ downloaded: 3, undecryptable: 0 });
     expect(cb.received.map((r) => [r.id, r.deleted, r.data])).toEqual([
       ['one', false, { title: 'One', n: 1 }],
-      ['three', true, null],
       ['two', false, { title: 'Two', nested: [1, 2, 3] }],
+      ['three', true, null],
     ]);
 
     // 64-bit CBOR timestamps must arrive as numbers: BigInts can't be stored.

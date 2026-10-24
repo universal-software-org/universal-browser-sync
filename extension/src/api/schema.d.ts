@@ -190,8 +190,8 @@ export interface paths {
         get: operations["get_records"];
         put?: never;
         /**
-         * Upserts a batch of records and tombstones. Every record in the batch gets
-         *     the same new `modified` timestamp, which is strictly greater than any
+         * Upserts a batch of records and tombstones. The records get consecutive
+         *     new `modified` timestamps in the order sent, all strictly greater than any
          *     earlier timestamp on the account.
          * @description With `X-If-Unmodified-Since`, the upload is rejected with 412 unless it is
          *     the collection's current `last_modified` (0 for an empty one): another
@@ -698,7 +698,10 @@ export interface components {
             wrapped_ak_recovery: string;
         };
         UploadResult: {
-            /** @description New last-modified time of the collection; also the `modified` of every uploaded record. */
+            /**
+             * @description New last-modified time of the collection, and the `modified` of the last
+             *     uploaded record; the others got the timestamps just before it, in order.
+             */
             modified: components["schemas"]["i64"];
         };
         /** Format: int64 */

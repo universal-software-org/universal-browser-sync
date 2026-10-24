@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { BrowseCache } from '@/background/browse';
 import {
   EchoGuard,
   HISTORY_WINDOW_MS,
@@ -38,8 +39,11 @@ class FakeHistory implements HistoryApi {
     this.titles.set(url, title);
   }
 
+  /** Like the browser, most recently visited first. */
   async search(_query: { text: string; startTime: number; maxResults: number }) {
-    return [...this.visits.keys()].map((url) => ({ url, title: this.titles.get(url) }));
+    return [...this.visits]
+      .map(([url, times]) => ({ url, title: this.titles.get(url), lastVisitTime: Math.max(...times) }))
+      .sort((a, b) => b.lastVisitTime - a.lastVisitTime);
   }
 
   async getVisits({ url }: { url: string }) {
@@ -215,6 +219,31 @@ describe('history sync through the real server', () => {
     }, NOW);
     expect(queued).toBe(2);
     expect(await dev.sync()).toMatchObject({ uploaded: 2 });
+  });
+
+  it('uploads existing history least recently visited first, so it lists newest first', async () => {
+    const a = await signupDevice();
+    const dev = browserDevice(a, 'firefox', 'order');
+    // Alphabetical order (the queue's key) is not visit order.
+    const visits = {
+      'https://a.example/': 3,
+      'https://b.example/': 1,
+      'https://c.example/': 4,
+      'https://d.example/': 2,
+    };
+    for (const [url, hours] of Object.entries(visits)) dev.history.visit(url, NOW - hours * 60 * MIN);
+    await dev.tracker.importExisting((q) => dev.history.search(q), NOW);
+    // A visit after the import goes after it.
+    await dev.visit('https://c.example/', NOW - MIN);
+    await new SyncEngine(a.client, a.key, memoryCursors(), { batchSize: 2 }, 'order').sync(dev.collection);
+
+    const view = await new BrowseCache().history(a.client, a.key);
+    expect(view.items.map((i) => i.url)).toEqual([
+      'https://c.example/',
+      'https://b.example/',
+      'https://d.example/',
+      'https://a.example/',
+    ]);
   });
 
   it('ignores records whose ID does not match their URL', async () => {

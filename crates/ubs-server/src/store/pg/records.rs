@@ -169,10 +169,11 @@ impl RecordStore for PgStore {
             quota.unwrap_or(default_quota_bytes),
         )?;
 
-        let modified = rules::next_modified(now_ms(), account_last);
+        let first = rules::next_modified(now_ms(), account_last);
+        let modified = first + batch.len().max(1) as i64 - 1;
         let event = changed(account_id, device_id, collection);
         write_batch(
-            &mut tx, account_id, collection, modified, used_after, batch, &event,
+            &mut tx, account_id, collection, first, used_after, batch, &event,
         )
         .await?;
         tx.commit().await?;
@@ -234,11 +235,14 @@ fn changed(account_id: Uuid, writer: Uuid, collection: &str) -> Event {
 /// usage, the collection's timestamp, the records, and the push notification
 /// (delivered on commit). Foreign keys are checked at the end of the
 /// statement, by which time the collection row exists.
+///
+/// The records get consecutive timestamps from `first`, in the order sent, so
+/// reading newest first follows the order the client uploaded them in.
 async fn write_batch(
     tx: &mut sqlx::PgConnection,
     account_id: Uuid,
     collection: &str,
-    modified: i64,
+    first: i64,
     used_after: i64,
     batch: Vec<RecordUpload>,
     event: &Event,
@@ -255,19 +259,21 @@ async fn write_batch(
         payloads.push(r.payload);
         ttls.push(r.ttl_secs.map(|s| s as i32));
     }
+    let last = first + ids.len().max(1) as i64 - 1;
     sqlx::query(
         "WITH account AS (
-             UPDATE accounts SET last_modified = $3, used_bytes = greatest($4, 0) WHERE id = $1
+             UPDATE accounts SET last_modified = $12, used_bytes = greatest($4, 0) WHERE id = $1
          ),
          collection AS (
-             INSERT INTO collections (account_id, name, last_modified) VALUES ($1, $2, $3)
+             INSERT INTO collections (account_id, name, last_modified) VALUES ($1, $2, $12)
              ON CONFLICT (account_id, name) DO UPDATE SET last_modified = EXCLUDED.last_modified
          ),
          upserted AS (
              INSERT INTO records (account_id, collection, id, modified, schema, deleted, payload, ttl_expires)
-             SELECT $1, $2, b.id, $3, b.schema, b.deleted, b.payload,
+             SELECT $1, $2, b.id, $3 + b.n - 1, b.schema, b.deleted, b.payload,
                     CASE WHEN b.ttl IS NULL THEN NULL ELSE now() + make_interval(secs => b.ttl) END
-             FROM unnest($5::text[], $6::smallint[], $7::bool[], $8::bytea[], $9::int[]) AS b(id, schema, deleted, payload, ttl)
+             FROM unnest($5::text[], $6::smallint[], $7::bool[], $8::bytea[], $9::int[])
+                  WITH ORDINALITY AS b(id, schema, deleted, payload, ttl, n)
              ON CONFLICT (account_id, collection, id) DO UPDATE SET
                  modified = EXCLUDED.modified, schema = EXCLUDED.schema, deleted = EXCLUDED.deleted,
                  payload = EXCLUDED.payload, ttl_expires = EXCLUDED.ttl_expires
@@ -276,7 +282,7 @@ async fn write_batch(
     )
     .bind(account_id)
     .bind(collection)
-    .bind(modified)
+    .bind(first)
     .bind(used_after)
     .bind(ids)
     .bind(schemas)
@@ -285,6 +291,7 @@ async fn write_batch(
     .bind(ttls)
     .bind(bus::pg::CHANNEL)
     .bind(bus::pg::payload(event)?)
+    .bind(last)
     .execute(&mut *tx)
     .await?;
     Ok(())

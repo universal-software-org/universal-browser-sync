@@ -441,7 +441,8 @@ pub struct CollectionInfo {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct UploadResult {
-    /// New last-modified time of the collection; also the `modified` of every uploaded record.
+    /// New last-modified time of the collection, and the `modified` of the last
+    /// uploaded record; the others got the timestamps just before it, in order.
     pub modified: Timestamp,
 }
 

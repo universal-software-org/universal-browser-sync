@@ -106,8 +106,8 @@ pub async fn get_records(
     }))
 }
 
-/// Upserts a batch of records and tombstones. Every record in the batch gets
-/// the same new `modified` timestamp, which is strictly greater than any
+/// Upserts a batch of records and tombstones. The records get consecutive
+/// new `modified` timestamps in the order sent, all strictly greater than any
 /// earlier timestamp on the account.
 ///
 /// With `X-If-Unmodified-Since`, the upload is rejected with 412 unless it is

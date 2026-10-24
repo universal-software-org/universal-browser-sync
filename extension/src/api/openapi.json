@@ -451,7 +451,7 @@
         "tags": [
           "records"
         ],
-        "summary": "Upserts a batch of records and tombstones. Every record in the batch gets\nthe same new `modified` timestamp, which is strictly greater than any\nearlier timestamp on the account.",
+        "summary": "Upserts a batch of records and tombstones. The records get consecutive\nnew `modified` timestamps in the order sent, all strictly greater than any\nearlier timestamp on the account.",
         "description": "With `X-If-Unmodified-Since`, the upload is rejected with 412 unless it is\nthe collection's current `last_modified` (0 for an empty one): another\ndevice wrote since, or the server was restored to an earlier state. Either\nway the client should pull, merge and retry.",
         "operationId": "upload_records",
         "parameters": [
@@ -1875,7 +1875,7 @@
         "properties": {
           "modified": {
             "$ref": "#/components/schemas/i64",
-            "description": "New last-modified time of the collection; also the `modified` of every uploaded record."
+            "description": "New last-modified time of the collection, and the `modified` of the last\nuploaded record; the others got the timestamps just before it, in order."
           }
         }
       },

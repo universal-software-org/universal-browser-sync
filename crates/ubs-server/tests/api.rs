@@ -1714,6 +1714,15 @@ async fn timestamps_are_monotonic(pg: &Postgres) {
         last = m;
     }
 
+    // A batch takes one timestamp per record, ending at the one returned.
+    let batch: Vec<_> = (0..5).map(|i| rec(&format!("b{i}"), "x")).collect();
+    let m = a.push("tabs", &batch, None).await.unwrap().modified;
+    let stored = a.pull("tabs", last, None).await.unwrap();
+    let times: Vec<_> = stored.records.iter().map(|r| r.modified).collect();
+    assert_eq!(times, (m - 4..=m).collect::<Vec<_>>());
+    assert_eq!(ids(&stored.records), ["b0", "b1", "b2", "b3", "b4"]);
+    last = m;
+
     // Another replica with a clock an hour fast wrote last. Cursors must still
     // advance, or other devices would miss this write.
     let skewed = last + 3_600_000;
@@ -1735,7 +1744,7 @@ async fn timestamps_are_monotonic(pg: &Postgres) {
 async fn keyset_paging_survives_updates(pg: &Postgres) {
     let srv = TestServer::new(pg).await;
     let a = srv.signup("paging@example.com").await;
-    // 25 records in one batch share one timestamp, so only the id tiebreak orders them.
+    // 25 records in one batch, each a millisecond after the one before.
     let batch: Vec<_> = (0..25).map(|i| rec(&format!("r{i:02}"), "v1")).collect();
     a.push("history", &batch, None).await.unwrap();
 
@@ -1829,12 +1838,12 @@ async fn expired_records_are_hidden(pg: &Postgres) {
 async fn newest_first_paging(pg: &Postgres) {
     let srv = TestServer::new(pg).await;
     let a = srv.signup("desc@example.com").await;
-    // a and b share a timestamp, as do d and e: the id breaks those ties.
-    a.push("history", &[rec("a", "1"), rec("b", "1")], None)
+    // Within a batch, records keep the order they were sent in, not id order.
+    a.push("history", &[rec("b", "1"), rec("a", "1")], None)
         .await
         .unwrap();
     a.push("history", &[rec("c", "1")], None).await.unwrap();
-    a.push("history", &[rec("d", "1"), rec("e", "1")], None)
+    a.push("history", &[rec("e", "1"), rec("d", "1")], None)
         .await
         .unwrap();
     a.push("history", &[rec("expired", "1")], None)
@@ -1865,11 +1874,11 @@ async fn newest_first_paging(pg: &Postgres) {
         query.since = next.since;
         query.after_id = Some(next.after_id);
     }
-    assert_eq!(pages, [vec!["e", "d"], vec!["c", "b"], vec!["a"]]);
+    assert_eq!(pages, [vec!["d", "e"], vec!["c", "a"], vec!["b"]]);
 
     // Oldest first is still the default.
     let asc = a.pull("history", 0, None).await.unwrap();
-    assert_eq!(ids(&asc.records), ["a", "b", "c", "d", "e"]);
+    assert_eq!(ids(&asc.records), ["b", "a", "c", "e", "d"]);
 }
 
 async fn tombstones_and_collection_delete(pg: &Postgres) {

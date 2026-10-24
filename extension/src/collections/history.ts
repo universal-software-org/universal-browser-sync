@@ -225,16 +225,18 @@ export class HistoryTracker {
     return urls.length > 0;
   }
 
-  /** Queues the last 90 days of local history for the first upload. */
+  /** Queues the last 90 days of local history for the first upload, least recently visited
+   *  first: uploads keep that order, so the server's newest-first order follows the visits. */
   async importExisting(
     search: (q: {
       text: string;
       startTime: number;
       maxResults: number;
-    }) => Promise<Array<{ url?: string; title?: string }>>,
+    }) => Promise<Array<{ url?: string; title?: string; lastVisitTime?: number }>>,
     now = Date.now(),
   ): Promise<number> {
-    const items = await search({ text: '', startTime: now - HISTORY_WINDOW_MS, maxResults: 100_000 });
+    const found = await search({ text: '', startTime: now - HISTORY_WINDOW_MS, maxResults: 100_000 });
+    const items = found.sort((a, b) => (a.lastVisitTime ?? 0) - (b.lastVisitTime ?? 0));
     let queued = 0;
     for (const item of items) {
       if (item.url && isSyncableUrl(item.url)) {
