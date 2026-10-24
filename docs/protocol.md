@@ -116,12 +116,12 @@ codes: 4401 unauthorized, 4403 revoked, 4429 too many connections.
 
 See [crypto.md](crypto.md#device-pairing) for the cryptography.
 
-1. New device: makes a device token, then `POST /pairing {public_key, token_hash}` → `{channel_id, secret, expires}`.
-2. New device: `PUT /pairing/{id}/device {meta}` (with `X-Pairing-Secret`): its name and browser, sealed under the pairing code's secret.
-3. Existing device: `POST /pairing/{id}/join {public_key}` → `{new_public_key, new_device_meta}`.
-4. Existing device: `POST /pairing/{id}/complete {sealed}`; the server registers the new device under the token hash it was given.
-5. New device: `GET /pairing/{id}` with `X-Pairing-Secret` until it receives
+1. Existing device (signed in): `POST /pairing {public_key, meta, join_hash}` → `{channel_id, expires}`. `meta` is its name, browser and the account's login, sealed under the pairing code's secret; `join_hash` is the SHA-256 of the code's join token.
+2. New device: makes a device token, then `POST /pairing/{id}/join {public_key, token_hash, meta}` with `X-Pairing-Join: <join token>` → `{existing_public_key, existing_meta}`. A wrong or missing join token is a 404; a second joiner is a 409.
+3. Existing device: `GET /pairing/{id}` until it returns `new_public_key` and `new_meta`. Only the device that opened the channel can read it.
+4. Existing device: once the user has typed the new device's short code, `POST /pairing/{id}/complete {sealed}`; the server registers the new device under the token hash it was given. Or `DELETE /pairing/{id}` to withdraw the offer.
+5. New device: `GET /pairing/{id}/result` with `X-Pairing-Token: <its device token>` until it receives
    `sealed`, `session` (account and device IDs, no token) and `keys`; the channel is then deleted.
-   It authenticates with the token it made in step 1, then sets its own details with `PATCH /devices/{id}`.
+   It authenticates with the token it made in step 2, then sets its own details with `PATCH /devices/{id}`.
 
-Channels last five minutes.
+Channels last two minutes. The QR code holds `<server>/pair#<code>`; `GET /pair` on the server is a short help page for phones that open the link with their camera app.

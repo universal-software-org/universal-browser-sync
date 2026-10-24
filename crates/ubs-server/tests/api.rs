@@ -15,10 +15,11 @@ use postgresql_embedded::PostgreSQL;
 use sqlx::PgPool;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-use ubs_client::{Client, NewDevicePairing, PairingProgress, PlainRecord, Session};
+use ubs_client::{Client, JoinedPairing, PlainRecord, Session};
+use ubs_crypto::pairing::{PairingCode, Role};
 use ubs_proto::{
     Browser, ChangePassphraseRequest, ClientMessage, DeleteAccountRequest, DeviceMeta, KdfParams,
-    LoginRequest, NewPassphrase, PairingCreate, PushMessage, RecordOrder, RecordQuery,
+    LoginRequest, NewPassphrase, PairingJoin, PairingOffer, PushMessage, RecordOrder, RecordQuery,
     RecordUpload, RecoverStartRequest, SignupRequest,
 };
 use ubs_server::config::{Limits, Registration};
@@ -277,6 +278,7 @@ async fn api() {
     .await;
     scenario("last seen refreshes when stale", last_seen_refreshes(&pg)).await;
     scenario("pairing token reuse", pairing_token_reuse(&pg)).await;
+    scenario("pairing respects the device cap", pairing_device_cap(&pg)).await;
     scenario("key and record length checks", length_checks(&pg)).await;
     scenario("trusted proxy addresses", trusted_proxy(&pg)).await;
     scenario("background maintenance", background_maintenance(&pg)).await;
@@ -683,9 +685,7 @@ async fn purge(pg: &Postgres) {
         .send_command(&b.device_id, b"x".to_vec())
         .await
         .unwrap();
-    NewDevicePairing::start(srv.client(), device("p"))
-        .await
-        .unwrap();
+    a.offer_pairing(device("p")).await.unwrap();
     sqlx::query("UPDATE records SET ttl_expires = now() - interval '1 second' WHERE id = 'old'")
         .execute(&srv.db)
         .await
@@ -953,46 +953,60 @@ async fn login_throttle(pg: &Postgres) {
 async fn pairing(pg: &Postgres) {
     let srv = TestServer::new(pg).await;
     let existing = srv.signup("pair@example.com").await;
-    let mut new = NewDevicePairing::start(srv.client(), device("Paired laptop"))
-        .await
-        .unwrap();
-    assert!(matches!(
-        new.poll().await.unwrap(),
-        PairingProgress::Waiting
-    ));
+    let mut offer = existing.offer_pairing(device("Desktop")).await.unwrap();
+    assert!(!offer.poll().await.unwrap(), "nobody has joined yet");
+    assert_eq!(offer.link(), format!("{}/pair#{}", srv.url, offer.code));
+    // The link opens a help page for phones that scan it with the camera app.
+    let help = reqwest::get(format!("{}/pair", srv.url)).await.unwrap();
+    assert_eq!(help.status(), 200);
+    assert!(help.text().await.unwrap().contains("Pair with a device"));
 
-    let approval = existing
-        .join_pairing(&new.code.to_string().to_lowercase())
+    // Codes are typed in any case.
+    let joined = JoinedPairing::join(
+        srv.client(),
+        &offer.code.to_string().to_lowercase(),
+        device("Paired laptop"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(joined.offer.login, "pair@example.com");
+    assert_eq!(joined.offer.device.name, "Desktop");
+    assert!(joined.poll().await.unwrap().is_none(), "not approved yet");
+
+    // The server holds both names only sealed, and only hashes of the join and device tokens.
+    let (existing_meta, new_meta, join_hash, token_hash): (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) =
+        sqlx::query_as(
+            "SELECT existing_meta, new_meta, join_hash, token_hash FROM pairing_channels",
+        )
+        .fetch_one(&srv.db)
         .await
         .unwrap();
+    for (blob, text) in [(&existing_meta, b"pair@"), (&new_meta, b"Paire")] {
+        assert!(
+            !blob.windows(5).any(|w| w == text),
+            "pairing details stored in plaintext"
+        );
+    }
+    assert_ne!(join_hash, offer.code.join_token().as_bytes());
+    assert_eq!(token_hash.len(), 32);
+
+    assert!(offer.poll().await.unwrap());
     assert_eq!(
-        approval.new_device.as_ref().map(|d| d.name.as_str()),
+        offer.new_device.as_ref().map(|d| d.name.as_str()),
         Some("Paired laptop")
     );
-    // The server holds the name only sealed, and only a hash of the token the new device made.
-    let (name_blob, token_hash): (Option<Vec<u8>>, Vec<u8>) =
-        sqlx::query_as("SELECT new_device_meta, token_hash FROM pairing_channels")
-            .fetch_one(&srv.db)
-            .await
-            .unwrap();
-    assert!(
-        !name_blob.unwrap().windows(6).any(|w| w == b"Paired"),
-        "pairing name stored in plaintext"
-    );
-    assert_eq!(token_hash.len(), 32);
-    let PairingProgress::Joined { sas } = new.poll().await.unwrap() else {
-        panic!("expected joined")
-    };
-    assert_eq!(sas, approval.sas(), "both devices show the same code");
+    let sas = joined.sas().to_owned();
+    assert!(offer.check_sas(&format!("{} {}", &sas[..3], &sas[3..])));
+    let wrong = format!("{:06}", (sas.parse::<u32>().unwrap() + 1) % 1_000_000);
+    assert!(!offer.check_sas(&wrong));
 
-    approval.approve().await.unwrap();
-    let PairingProgress::Done(paired, keys) = new.poll().await.unwrap() else {
-        panic!("expected done")
-    };
+    offer.approve().await.unwrap();
+    let (paired, keys) = joined.poll().await.unwrap().expect("approved");
     assert_eq!(
         paired.account_key.as_bytes(),
         existing.account_key.as_bytes()
     );
+    assert_eq!(paired.login, "pair@example.com");
     assert_eq!(keys.login, "pair@example.com");
     let names: Vec<_> = existing
         .devices()
@@ -1022,7 +1036,7 @@ async fn pairing(pg: &Postgres) {
     );
 
     // The channel (and the token it held) is gone once collected.
-    assert_eq!(new.poll().await.err().unwrap().code(), Some("not_found"));
+    assert_eq!(joined.poll().await.err().unwrap().code(), Some("not_found"));
     let leftover: i64 = sqlx::query_scalar("SELECT count(*) FROM pairing_channels")
         .fetch_one(&srv.db)
         .await
@@ -1030,64 +1044,123 @@ async fn pairing(pg: &Postgres) {
     assert_eq!(leftover, 0);
 }
 
+/// A join request for `code`'s channel, as a new device would send it.
+fn join_request(code: &PairingCode, token_hash: Vec<u8>) -> PairingJoin {
+    PairingJoin {
+        public_key: vec![2; 32],
+        token_hash,
+        meta: code.seal_device_info(Role::NewDevice, b"{}"),
+    }
+}
+
 async fn pairing_access(pg: &Postgres) {
     let srv = TestServer::new(pg).await;
     let owner = srv.signup("pair-acl@example.com").await;
     let other_device = srv.login("pair-acl@example.com").await;
     let stranger = srv.signup("pair-stranger@example.com").await;
-    let new = NewDevicePairing::start(srv.client(), device("new"))
-        .await
-        .unwrap();
-    let channel = new.code.channel_id().to_owned();
+    let fresh = srv.client();
 
-    // Polling needs the secret only the new device has.
-    let wrong = srv.client().pairing_poll(&channel, "guess").await;
-    assert_eq!(wrong.err().unwrap().code(), Some("not_found"));
-
-    // The name upload needs it too, and must look like a sealed blob.
-    let sealed_name = new.code.seal_device_info(b"{}");
-    let no_secret = srv
-        .client()
-        .pairing_device(&channel, "guess", sealed_name.clone())
-        .await;
-    assert_eq!(no_secret.err().unwrap().code(), Some("not_found"));
-    let junk = srv
-        .client()
-        .pairing_device(&channel, new.poll_secret(), vec![9; 100])
-        .await;
-    assert_eq!(junk.err().unwrap().code(), Some("bad_request"));
-    // The token hash must be a SHA-256.
-    let bad_hash = srv
-        .client()
-        .pairing_create(&ubs_proto::PairingCreate {
-            public_key: vec![0; 32],
-            token_hash: vec![1; 5],
+    // Offering needs a signed-in device.
+    let anonymous = fresh
+        .pairing_offer(&PairingOffer {
+            public_key: vec![1; 32],
+            meta: vec![2; 64],
+            join_hash: vec![3; 32],
         })
         .await;
-    assert_eq!(bad_hash.err().unwrap().code(), Some("bad_request"));
+    assert_eq!(rejection(anonymous).0, Some(401));
 
-    let approval = owner.join_pairing(&new.code.to_string()).await.unwrap();
-    // Nobody else can take over the channel once joined...
-    let again = stranger.join_pairing(&new.code.to_string()).await;
-    assert_eq!(again.err().unwrap().code(), Some("already_joined"));
-    // ...or complete it, even from the same account.
+    let offer = owner.offer_pairing(device("owner")).await.unwrap();
+    let channel = offer.code.channel_id().to_owned();
+    let request = join_request(&offer.code, vec![7; 32]);
+
+    // Joining needs the code's join token, not just the channel ID; a missing
+    // token looks the same as a wrong one.
+    let guess = fresh.pairing_join(&channel, "guess", &request).await;
+    assert_eq!(rejection(guess), (Some(404), "not_found".into()));
+    let no_header = reqwest::Client::new()
+        .post(format!("{}/v1/pairing/{channel}/join", srv.url))
+        .json(&request)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_header.status(), 404);
+    // Junk details are refused.
+    let junk = PairingJoin {
+        meta: vec![9; 100],
+        ..join_request(&offer.code, vec![7; 32])
+    };
+    let junk = fresh
+        .pairing_join(&channel, &offer.code.join_token(), &junk)
+        .await;
+    assert_eq!(rejection(junk), bad_request());
+
+    // Only the device that offered sees who joined or can withdraw the offer.
+    for other in [&other_device, &stranger] {
+        let status = other.client.pairing_status(&channel).await;
+        assert_eq!(rejection(status).1, "not_found");
+        let cancel = other.client.pairing_cancel(&channel).await;
+        assert_eq!(rejection(cancel).1, "not_found");
+    }
+
+    let joined = JoinedPairing::join(srv.client(), &offer.code.to_string(), device("new"))
+        .await
+        .unwrap();
+    // Only one device can join; only someone holding the code learns that.
+    let again = fresh
+        .pairing_join(&channel, &offer.code.join_token(), &request)
+        .await;
+    assert_eq!(rejection(again), (Some(409), "already_joined".into()));
+    let again_guess = fresh.pairing_join(&channel, "guess", &request).await;
+    assert_eq!(rejection(again_guess).1, "not_found");
+
+    // Nobody else can complete it, even from the same account.
     let hijack = other_device
         .client
         .pairing_complete(&channel, vec![0; 73])
         .await;
-    assert_eq!(hijack.err().unwrap().code(), Some("not_found"));
-    drop(approval);
+    assert_eq!(rejection(hijack).1, "not_found");
+    // The result needs the new device's own token.
+    let wrong_token = fresh.pairing_result(&channel, "guess").await;
+    assert_eq!(rejection(wrong_token).1, "not_found");
 
-    // Expired channels are gone.
-    let late = NewDevicePairing::start(srv.client(), device("late"))
+    // Withdrawing (after a mistyped number) ends it for the new device too.
+    offer.cancel().await.unwrap();
+    assert_eq!(joined.poll().await.err().unwrap().code(), Some("not_found"));
+    let status = owner.client.pairing_status(&channel).await;
+    assert_eq!(rejection(status).1, "not_found");
+
+    // Once approved, the offer can't be withdrawn: the device is registered.
+    let mut offer = owner.offer_pairing(device("owner")).await.unwrap();
+    JoinedPairing::join(srv.client(), &offer.code.to_string(), device("new"))
         .await
         .unwrap();
+    assert!(offer.poll().await.unwrap());
+    let channel = offer.code.channel_id().to_owned();
+    offer.approve().await.unwrap();
+    let late = owner.client.pairing_cancel(&channel).await;
+    assert_eq!(rejection(late).1, "not_found");
+
+    // A device removed while its offer is open can't approve it.
+    let doomed = srv.login("pair-acl@example.com").await;
+    let mut offer = doomed.offer_pairing(device("doomed")).await.unwrap();
+    JoinedPairing::join(srv.client(), &offer.code.to_string(), device("new"))
+        .await
+        .unwrap();
+    assert!(offer.poll().await.unwrap());
+    owner.client.revoke_device(&doomed.device_id).await.unwrap();
+    assert_eq!(rejection(offer.approve().await).0, Some(401));
+
+    // Expired offers are gone.
+    let offer = owner.offer_pairing(device("owner")).await.unwrap();
     sqlx::query("UPDATE pairing_channels SET expires_at = now() - interval '1 second'")
         .execute(&srv.db)
         .await
         .unwrap();
-    let joined = owner.join_pairing(&late.code.to_string()).await;
+    let joined = JoinedPairing::join(srv.client(), &offer.code.to_string(), device("late")).await;
     assert_eq!(joined.err().unwrap().code(), Some("not_found"));
+    let status = owner.client.pairing_status(offer.code.channel_id()).await;
+    assert_eq!(rejection(status).1, "not_found");
 }
 
 type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -2147,62 +2220,117 @@ async fn pairing_token_reuse(pg: &Postgres) {
     let srv = TestServer::new(pg).await;
     let a = srv.signup("pair-reuse@example.com").await;
     let fresh = srv.client();
-    let create = |public_key: Vec<u8>, token_hash: Vec<u8>| {
-        let fresh = fresh.clone();
-        async move {
-            fresh
-                .pairing_create(&PairingCreate {
-                    public_key,
-                    token_hash,
-                })
-                .await
-        }
-    };
     let token_hash = vec![7u8; 32];
-    let one = create(vec![1; 32], token_hash.clone()).await.unwrap();
-    let two = create(vec![1; 32], token_hash.clone()).await.unwrap();
-    for channel in [&one, &two] {
-        a.client
-            .pairing_join(&channel.channel_id, vec![2; 32])
+    let one = a.offer_pairing(device("a")).await.unwrap();
+    let two = a.offer_pairing(device("a")).await.unwrap();
+    for offer in [&one, &two] {
+        fresh
+            .pairing_join(
+                offer.code.channel_id(),
+                &offer.code.join_token(),
+                &join_request(&offer.code, token_hash.clone()),
+            )
             .await
             .unwrap();
     }
     a.client
-        .pairing_complete(&one.channel_id, vec![0; 73])
+        .pairing_complete(one.code.channel_id(), vec![0; 73])
         .await
         .unwrap();
     let in_use = (Some(409), "token_in_use".to_owned());
     assert_eq!(
         rejection(
             a.client
-                .pairing_complete(&two.channel_id, vec![0; 73])
+                .pairing_complete(two.code.channel_id(), vec![0; 73])
                 .await
         ),
         in_use
     );
+    let three = a.offer_pairing(device("a")).await.unwrap();
     assert_eq!(
-        rejection(create(vec![1; 32], token_hash).await),
+        rejection(
+            fresh
+                .pairing_join(
+                    three.code.channel_id(),
+                    &three.code.join_token(),
+                    &join_request(&three.code, token_hash),
+                )
+                .await
+        ),
         in_use,
-        "a registered token can't open a new pairing"
+        "a registered token can't join a new pairing"
     );
 
-    // Malformed keys are refused up front.
+    // Malformed keys and hashes are refused up front.
+    let offer = |public_key: Vec<u8>, join_hash: Vec<u8>| PairingOffer {
+        public_key,
+        meta: three.code.seal_device_info(Role::ExistingDevice, b"{}"),
+        join_hash,
+    };
     assert_eq!(
-        rejection(create(vec![1; 31], vec![1; 32]).await),
-        bad_request()
-    );
-    assert_eq!(
-        rejection(a.client.pairing_join(&two.channel_id, vec![2; 31]).await),
+        rejection(
+            a.client
+                .pairing_offer(&offer(vec![1; 31], vec![1; 32]))
+                .await
+        ),
         bad_request()
     );
     assert_eq!(
         rejection(
             a.client
-                .pairing_complete(&two.channel_id, vec![0; 10])
+                .pairing_offer(&offer(vec![1; 32], vec![1; 5]))
                 .await
         ),
         bad_request()
     );
+    let short_key = PairingJoin {
+        public_key: vec![2; 31],
+        ..join_request(&three.code, vec![8; 32])
+    };
+    let short_hash = join_request(&three.code, vec![8; 5]);
+    for request in [short_key, short_hash] {
+        assert_eq!(
+            rejection(
+                fresh
+                    .pairing_join(three.code.channel_id(), &three.code.join_token(), &request)
+                    .await
+            ),
+            bad_request()
+        );
+    }
+    assert_eq!(
+        rejection(
+            a.client
+                .pairing_complete(two.code.channel_id(), vec![0; 10])
+                .await
+        ),
+        bad_request()
+    );
+}
+
+async fn pairing_device_cap(pg: &Postgres) {
+    let limits = Limits {
+        max_devices_per_account: 2,
+        ..test_limits()
+    };
+    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let a = srv.signup("pair-cap@example.com").await;
+    for expected in [None, Some("too_many_devices")] {
+        let mut offer = a.offer_pairing(device("a")).await.unwrap();
+        JoinedPairing::join(srv.client(), &offer.code.to_string(), device("new"))
+            .await
+            .unwrap();
+        assert!(offer.poll().await.unwrap());
+        assert_eq!(
+            offer
+                .approve()
+                .await
+                .err()
+                .and_then(|e| e.code().map(str::to_owned))
+                .as_deref(),
+            expected
+        );
+    }
 }
 
 async fn length_checks(pg: &Postgres) {

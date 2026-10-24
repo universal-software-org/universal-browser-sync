@@ -1,7 +1,7 @@
 //! Per-client-IP rate limiting.
 //!
 //! Unauthenticated endpoints that cost the server an Argon2 hash or create
-//! state (sign-up, login, recovery, opening a pairing) get a strict limit;
+//! state (sign-up, login, recovery, joining a pairing) get a strict limit;
 //! everything else a generous one, which mostly stops runaway clients.
 
 use std::collections::HashMap;
@@ -203,10 +203,9 @@ fn is_sensitive(method: &Method, path: &str) -> bool {
                 | "/v1/auth/login"
                 | "/v1/auth/recover/start"
                 | "/v1/auth/recover/finish"
-                | "/v1/pairing"
         ) || path
             .strip_prefix("/v1/pairing/")
-            .is_some_and(|rest| rest.ends_with("/join") || rest.ends_with("/complete")))
+            .is_some_and(|rest| rest.ends_with("/join")))
 }
 
 /// The address a client is limited as. An IPv6 user typically controls a whole

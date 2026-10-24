@@ -63,22 +63,38 @@ already handled, and commands older than 15 days or dated more than a day ahead.
 
 ## Device pairing
 
-1. The new device makes an ephemeral X25519 key pair, opens a channel and
-   shows the code `CHANNELID.SECRET` (an 80-bit channel ID and a 128-bit
-   secret, both base32).
-2. The existing device enters the code, makes its own key pair and joins.
+The signed-in device shows the code and the new device scans it, as Firefox
+does:
+
+1. The existing device makes an ephemeral X25519 key pair and a 128-bit
+   secret. It opens a channel with its public key, its name and the account's
+   login sealed under the secret, and the SHA-256 of a **join token**
+   (`HKDF(secret, "ubs/v1/pair/join")`). It shows the code
+   `CHANNELID.SECRET` (an 80-bit channel ID from the server and the secret,
+   both base32), and as a QR code the link `<server>/pair#CHANNELID.SECRET`:
+   the fragment never reaches a server, and it tells the new device which
+   server to use.
+2. The new device enters the code, presents the join token (so a channel ID
+   alone can't join), and sends its own public key and name. Only one device
+   can join a channel.
 3. Both compute
    `HKDF(salt="ubs/v1/pair", ikm=X25519(a,B) ‖ secret, info=label ‖ new_pub ‖ existing_pub)`
    for two directional keys and a six-digit short code. Contributory
    (non-low-order) shared secrets are required.
-4. The user checks that both screens show the same short code, then the
-   existing device seals AK with its directional key.
+4. The new device shows the account and device it is joining and asks the user
+   to confirm, then shows the short code. The user **types** it on the
+   existing device, which checks it against its own and then seals AK with its
+   directional key. Three wrong codes withdraw the offer.
 
 The server relays the public keys but never sees the secret, so if it
 substitutes its own keys it derives different keys: the sealed AK fails to
-open and the short codes differ. The new device collects its result with a
-separate polling secret, so knowing the channel ID is not enough to take the
-device token.
+open and the short codes differ. The new device collects its result with the
+device token it made, so knowing the channel ID is not enough to take it.
+
+Because the code offers the account, whoever sees it can ask to join. That is
+why the offer lasts two minutes, the user types the short code from the new
+device rather than confirming that two codes match, and the settings page warns
+against showing the code on a call or screen share.
 
 ## Keeping the extension unlocked
 
@@ -107,10 +123,12 @@ be moved to another device. A device registers first (the server issues the ID)
 and then sets its own details once it holds the account key; until then it is
 listed as unnamed. Any device in the account can rename any other.
 
-While a device is being added, neither side holds the account key yet, so the new
-device seals its name under a key derived from the pairing code's secret
-(`HKDF(secret, "ubs/v1/pair/device-info")`, channel ID as associated data). The
-approving device, which has the same code, can show it; the server cannot read it.
+While a device is being added, the new device doesn't hold the account key yet, so
+both sides seal their details under a key derived from the pairing code's secret
+(`HKDF(secret, "ubs/v1/pair/device-info")`, with the sealing side's role as
+associated data so one side's blob can't pass for the other's). Each device can
+show the other's name, and the new device the account's login; the server reads
+neither.
 
 The new device also makes its own device token and sends only its SHA-256 hash, so
 the server never holds a token for it, not even briefly.

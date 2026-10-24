@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { AccountManager } from '@/background/account';
 import { AccountKey, PairingCode } from '@/crypto';
-import { UNNAMED_DEVICE, openDevices, openPairingMeta, sealDeviceMeta, sealPairingMeta } from '@/lib/device-meta';
+import { UNNAMED_DEVICE, openDevices, openOfferMeta, openPairingMeta, sealDeviceMeta, sealPairingMeta } from '@/lib/device-meta';
 import { accountItem } from '@/lib/storage';
 
 import { addDevice, serverUrl, signupDevice, uniqueLogin } from './helpers';
@@ -66,9 +66,9 @@ describe('device details', () => {
 });
 
 describe('pairing details', () => {
-  it('open only with the code the server never sees', () => {
+  it('open only with the code the server never sees, for the side that sealed them', () => {
     const code = new PairingCode('CHAN');
-    const sealed = sealPairingMeta(code, { name: 'New phone', browser: 'chrome' });
+    const sealed = sealPairingMeta(code, true, { name: 'New phone', browser: 'chrome' });
     expect(openPairingMeta(PairingCode.parse(code.toString()), sealed)).toEqual({
       name: 'New phone',
       browser: 'chrome',
@@ -76,5 +76,10 @@ describe('pairing details', () => {
     expect(openPairingMeta(new PairingCode('CHAN'), sealed)).toBeNull();
     expect(openPairingMeta(code, null)).toBeNull();
     expect(openPairingMeta(code, 'AAAA')).toBeNull();
+    // The offering device's details carry the login, and can't stand in for the joiner's.
+    const offer = sealPairingMeta(code, false, { login: 'me@example.com', name: 'Desktop', browser: 'firefox' });
+    expect(openOfferMeta(code, offer)).toEqual({ login: 'me@example.com', name: 'Desktop', browser: 'firefox' });
+    expect(openPairingMeta(code, offer)).toBeNull();
+    expect(openOfferMeta(code, sealed)).toBeNull();
   });
 });

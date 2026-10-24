@@ -832,13 +832,13 @@
         "tags": [
           "pairing"
         ],
-        "summary": "New device: opens a pairing channel.",
-        "operationId": "create",
+        "summary": "Signed-in device: opens a pairing channel for a new device to join.",
+        "operationId": "offer",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PairingCreate"
+                "$ref": "#/components/schemas/PairingOffer"
               }
             }
           },
@@ -850,12 +850,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PairingCreated"
+                  "$ref": "#/components/schemas/PairingOffered"
                 }
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
       }
     },
     "/v1/pairing/{id}": {
@@ -863,20 +868,12 @@
         "tags": [
           "pairing"
         ],
-        "summary": "New device: polls the channel. Once the pairing is complete, returns the\nsealed account key and the new device's session, then deletes the channel.",
-        "operationId": "poll",
+        "summary": "Signed-in device: polls its channel to see whether a device has joined.",
+        "operationId": "status",
         "parameters": [
           {
             "name": "id",
             "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-Pairing-Secret",
-            "in": "header",
             "required": true,
             "schema": {
               "type": "string"
@@ -889,13 +886,13 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PairingView"
+                  "$ref": "#/components/schemas/PairingStatus"
                 }
               }
             }
           },
           "404": {
-            "description": "Unknown or expired",
+            "description": "Unknown, expired or cancelled",
             "content": {
               "application/json": {
                 "schema": {
@@ -904,7 +901,49 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "pairing"
+        ],
+        "summary": "Signed-in device: withdraws its offer, for instance after the short code was mistyped.",
+        "operationId": "cancel",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Unknown, expired, already approved, or not this device's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
       }
     },
     "/v1/pairing/{id}/complete": {
@@ -912,7 +951,7 @@
         "tags": [
           "pairing"
         ],
-        "summary": "Existing device: delivers the sealed account key; the server registers the new device.",
+        "summary": "Signed-in device: delivers the sealed account key; the server registers the new device.",
         "operationId": "complete",
         "parameters": [
           {
@@ -939,7 +978,7 @@
             "description": "No Content"
           },
           "404": {
-            "description": "Unknown, expired, or not joined by this device",
+            "description": "Unknown, expired, not joined yet, or not this device's",
             "content": {
               "application/json": {
                 "schema": {
@@ -956,79 +995,25 @@
         ]
       }
     },
-    "/v1/pairing/{id}/device": {
-      "put": {
-        "tags": [
-          "pairing"
-        ],
-        "summary": "New device: uploads its name and browser, sealed under a key from the pairing\ncode's secret (which the server never sees), so the approver can show them.",
-        "operationId": "device_info",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-Pairing-Secret",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PairingDeviceInfo"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Unknown or expired",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/v1/pairing/{id}/join": {
       "post": {
         "tags": [
           "pairing"
         ],
-        "summary": "Existing device: joins a channel, binding it to its account.",
+        "summary": "New device: joins a channel with the join token from the pairing code.",
         "operationId": "join",
         "parameters": [
           {
             "name": "id",
             "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Pairing-Join",
+            "in": "header",
             "required": true,
             "schema": {
               "type": "string"
@@ -1056,8 +1041,18 @@
               }
             }
           },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "404": {
-            "description": "Unknown or expired",
+            "description": "Unknown or expired, or the wrong join token",
             "content": {
               "application/json": {
                 "schema": {
@@ -1067,7 +1062,7 @@
             }
           },
           "409": {
-            "description": "Already joined by a device",
+            "description": "Already joined by a device, or the token is in use",
             "content": {
               "application/json": {
                 "schema": {
@@ -1076,12 +1071,56 @@
               }
             }
           }
-        },
-        "security": [
+        }
+      }
+    },
+    "/v1/pairing/{id}/result": {
+      "get": {
+        "tags": [
+          "pairing"
+        ],
+        "summary": "New device: polls for approval with the device token it made. Once\napproved, returns the sealed account key and its session, then deletes the channel.",
+        "operationId": "result",
+        "parameters": [
           {
-            "device_token": []
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Pairing-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
-        ]
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown, expired or cancelled, or the wrong token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
       }
     }
   },
@@ -1384,13 +1423,19 @@
           }
         }
       },
-      "PairingCreate": {
+      "PairingJoin": {
         "type": "object",
         "required": [
           "public_key",
-          "token_hash"
+          "token_hash",
+          "meta"
         ],
         "properties": {
+          "meta": {
+            "type": "string",
+            "format": "byte",
+            "description": "The new device's name and browser, sealed under the code's secret."
+          },
           "public_key": {
             "type": "string",
             "format": "byte"
@@ -1398,15 +1443,56 @@
           "token_hash": {
             "type": "string",
             "format": "byte",
-            "description": "SHA-256 of the device token the new device made for itself. The server\nnever sees the token, only this hash."
+            "description": "SHA-256 of the device token the new device made for itself. The server\nnever sees the token until the device uses it."
           }
         }
       },
-      "PairingCreated": {
+      "PairingJoined": {
+        "type": "object",
+        "required": [
+          "existing_public_key",
+          "existing_meta"
+        ],
+        "properties": {
+          "existing_meta": {
+            "type": "string",
+            "format": "byte",
+            "description": "The existing device's sealed details, from its offer."
+          },
+          "existing_public_key": {
+            "type": "string",
+            "format": "byte"
+          }
+        }
+      },
+      "PairingOffer": {
+        "type": "object",
+        "required": [
+          "public_key",
+          "meta",
+          "join_hash"
+        ],
+        "properties": {
+          "join_hash": {
+            "type": "string",
+            "format": "byte",
+            "description": "SHA-256 of the code's join token, which a joiner must present."
+          },
+          "meta": {
+            "type": "string",
+            "format": "byte",
+            "description": "The existing device's login, name and browser, sealed under the code's secret."
+          },
+          "public_key": {
+            "type": "string",
+            "format": "byte"
+          }
+        }
+      },
+      "PairingOffered": {
         "type": "object",
         "required": [
           "channel_id",
-          "secret",
           "expires"
         ],
         "properties": {
@@ -1415,69 +1501,13 @@
           },
           "expires": {
             "$ref": "#/components/schemas/i64"
-          },
-          "secret": {
-            "type": "string",
-            "description": "Send as `X-Pairing-Secret` when polling the channel."
           }
         }
       },
-      "PairingDeviceInfo": {
+      "PairingResult": {
         "type": "object",
-        "description": "The new device's name and browser, sealed under a key derived from the\npairing code's secret, so the server cannot read them.",
-        "required": [
-          "meta"
-        ],
+        "description": "What the new device sees while it waits for approval; all set once approved.",
         "properties": {
-          "meta": {
-            "type": "string",
-            "format": "byte"
-          }
-        }
-      },
-      "PairingJoin": {
-        "type": "object",
-        "required": [
-          "public_key"
-        ],
-        "properties": {
-          "public_key": {
-            "type": "string",
-            "format": "byte"
-          }
-        }
-      },
-      "PairingJoined": {
-        "type": "object",
-        "required": [
-          "new_public_key"
-        ],
-        "properties": {
-          "new_device_meta": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "byte",
-            "description": "Sealed under the pairing code's secret; absent until the new device uploads it."
-          },
-          "new_public_key": {
-            "type": "string",
-            "format": "byte"
-          }
-        }
-      },
-      "PairingView": {
-        "type": "object",
-        "description": "What the new device sees while polling.",
-        "properties": {
-          "existing_public_key": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "byte"
-          },
           "keys": {
             "oneOf": [
               {
@@ -1504,6 +1534,26 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "PairingStatus": {
+        "type": "object",
+        "description": "What the existing device sees while it waits for a joiner.",
+        "properties": {
+          "new_meta": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "byte"
+          },
+          "new_public_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "byte"
           }
         }
       },

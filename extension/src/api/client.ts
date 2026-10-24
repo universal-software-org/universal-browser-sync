@@ -30,9 +30,12 @@ export type Device = Schemas['Device'];
 export type Command = Omit<Schemas['Command'], 'payload'> & { payload: Uint8Array };
 export type AccountKeys = Schemas['AccountKeys'];
 export type NewPassphrase = Schemas['NewPassphrase'];
-export type PairingView = Schemas['PairingView'];
+export type PairingOffer = Schemas['PairingOffer'];
+export type PairingOffered = Schemas['PairingOffered'];
+export type PairingJoin = Schemas['PairingJoin'];
 export type PairingJoined = Schemas['PairingJoined'];
-export type PairingCreated = Schemas['PairingCreated'];
+export type PairingStatus = Schemas['PairingStatus'];
+export type PairingResult = Schemas['PairingResult'];
 
 // Plain CBOR maps and byte strings only: cbor-x's record extension and typed
 // array tags are not understood by the server's decoder. Server timestamps are
@@ -178,35 +181,41 @@ export class SyncClient {
     return this.unwrap(this.json.POST('/v1/auth/recover/finish', { body }));
   }
 
-  /** `tokenHash`: base64 SHA-256 of the device token the new device made for itself. */
-  pairingCreate(publicKey: string, tokenHash: string): Promise<PairingCreated> {
-    return this.unwrap(this.json.POST('/v1/pairing', { body: { public_key: publicKey, token_hash: tokenHash } }));
+  /** Signed-in device: opens a pairing for a new device to join. */
+  pairingOffer(body: PairingOffer): Promise<PairingOffered> {
+    return this.unwrap(this.json.POST('/v1/pairing', { body }));
   }
 
-  async pairingDevice(channel: string, secret: string, meta: string): Promise<void> {
-    await this.unwrap(
-      this.json.PUT('/v1/pairing/{id}/device', {
-        params: { path: { id: channel }, header: { 'X-Pairing-Secret': secret } },
-        body: { meta },
+  /** New device: `joinToken` comes from the pairing code. */
+  pairingJoin(channel: string, joinToken: string, body: PairingJoin): Promise<PairingJoined> {
+    return this.unwrap(
+      this.json.POST('/v1/pairing/{id}/join', {
+        params: { path: { id: channel }, header: { 'X-Pairing-Join': joinToken } },
+        body,
       }),
     );
   }
 
-  pairingPoll(channel: string, secret: string): Promise<PairingView> {
-    return this.unwrap(
-      this.json.GET('/v1/pairing/{id}', { params: { path: { id: channel }, header: { 'X-Pairing-Secret': secret } } }),
-    );
-  }
-
-  pairingJoin(channel: string, publicKey: string): Promise<PairingJoined> {
-    return this.unwrap(
-      this.json.POST('/v1/pairing/{id}/join', { params: { path: { id: channel } }, body: { public_key: publicKey } }),
-    );
+  pairingStatus(channel: string): Promise<PairingStatus> {
+    return this.unwrap(this.json.GET('/v1/pairing/{id}', { params: { path: { id: channel } } }));
   }
 
   async pairingComplete(channel: string, sealed: string): Promise<void> {
     await this.unwrap(
       this.json.POST('/v1/pairing/{id}/complete', { params: { path: { id: channel } }, body: { sealed } }),
+    );
+  }
+
+  async pairingCancel(channel: string): Promise<void> {
+    await this.unwrap(this.json.DELETE('/v1/pairing/{id}', { params: { path: { id: channel } } }));
+  }
+
+  /** New device: `token` is the device token it made for itself. */
+  pairingResult(channel: string, token: string): Promise<PairingResult> {
+    return this.unwrap(
+      this.json.GET('/v1/pairing/{id}/result', {
+        params: { path: { id: channel }, header: { 'X-Pairing-Token': token } },
+      }),
     );
   }
 

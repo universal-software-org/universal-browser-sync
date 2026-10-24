@@ -1,16 +1,21 @@
 //! Device pairing: an existing device hands the account key to a new device
 //! through the server's relay, without the server being able to read or alter it.
 //!
-//! 1. The new device generates a [`PairingKeypair`] and a [`PairingCode`] (relay
-//!    channel ID + 128-bit secret) and shows the code as a QR code or text.
-//! 2. Both devices post their public keys to the relay channel.
+//! 1. The existing (signed-in) device generates a [`PairingKeypair`] and a
+//!    [`PairingCode`] (relay channel ID + 128-bit secret) and shows the code as a
+//!    QR code or text. It registers the channel with the hash of the code's
+//!    [`join_token`](PairingCode::join_token), so a channel ID alone can't join.
+//! 2. The new device scans or types the code and joins with its own public key.
 //! 3. Each side calls [`PairingKeypair::finish`]. The shared key mixes the X25519
 //!    result with the code secret. The server never sees the code secret, so a
 //!    server that swaps in its own public keys derives different keys and every
 //!    message fails to authenticate.
-//! 4. Both devices show [`PairingChannel::sas`] so the user can confirm they match.
+//! 4. The new device shows [`PairingChannel::sas`] and the user types it on the
+//!    existing device, which checks it against its own.
 //! 5. The existing device sends the account key with [`PairingChannel::seal`].
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use data_encoding::BASE32_NOPAD;
 use hkdf::Hkdf;
 use sha2::Sha256;
@@ -22,8 +27,9 @@ use crate::{Error, KEY_LEN, Result, aead};
 const CODE_SECRET_LEN: usize = 16;
 const MESSAGE_AAD_LABEL: &str = "ubs/v1/pair/msg";
 const DEVICE_INFO_LABEL: &str = "ubs/v1/pair/device-info";
+const JOIN_LABEL: &str = "ubs/v1/pair/join";
 
-/// What the new device shows: `<channel_id>.<base32 secret>`.
+/// What the existing device shows: `<channel_id>.<base32 secret>`.
 #[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct PairingCode {
     #[zeroize(skip)]
@@ -32,43 +38,79 @@ pub struct PairingCode {
 }
 
 impl PairingCode {
-    /// `channel_id` is assigned by the server and must not contain `.`. Codes
+    /// A fresh secret whose channel the server has not assigned yet. The join
+    /// token and device info need only the secret, so the offering device can
+    /// send both when it asks for the channel, then [`assign`](Self::assign) it.
+    pub fn generate() -> Self {
+        let mut secret = [0u8; CODE_SECRET_LEN];
+        getrandom::fill(&mut secret).expect("system random number generator");
+        PairingCode {
+            channel_id: String::new(),
+            secret,
+        }
+    }
+
+    /// Sets the channel ID the server assigned. It must not contain `.`. Codes
     /// are case-insensitive, so it is normalized to upper case.
-    pub fn new(channel_id: &str) -> Result<Self> {
+    pub fn assign(&mut self, channel_id: &str) -> Result<()> {
         if channel_id.is_empty() || channel_id.contains('.') {
             return Err(Error::MalformedPairingCode);
         }
-        let mut secret = [0u8; CODE_SECRET_LEN];
-        getrandom::fill(&mut secret).expect("system random number generator");
-        Ok(PairingCode {
-            channel_id: channel_id.to_ascii_uppercase(),
-            secret,
-        })
+        self.channel_id = channel_id.to_ascii_uppercase();
+        Ok(())
+    }
+
+    /// [`generate`](Self::generate) then [`assign`](Self::assign).
+    pub fn new(channel_id: &str) -> Result<Self> {
+        let mut code = Self::generate();
+        code.assign(channel_id)?;
+        Ok(code)
     }
 
     pub fn channel_id(&self) -> &str {
         &self.channel_id
     }
 
-    /// Seals the new device's name and browser for the approving device, which has
-    /// the same code. The key comes from the code's secret alone, because the two
-    /// devices have not exchanged keys yet; the server never sees the secret.
-    /// The plaintext is padded, and the channel ID is bound in as associated data.
-    pub fn seal_device_info(&self, plaintext: &[u8]) -> Vec<u8> {
+    /// What the new device presents to join the channel. The existing device
+    /// registers only its SHA-256, so the server can check a joiner without
+    /// learning the secret, and knowing the channel ID alone is not enough.
+    pub fn join_token(&self) -> String {
+        let mut token = [0u8; KEY_LEN];
+        Hkdf::<Sha256>::new(None, &self.secret)
+            .expand(JOIN_LABEL.as_bytes(), &mut token)
+            .expect("32 bytes is a valid HKDF-SHA256 output length");
+        URL_SAFE_NO_PAD.encode(token)
+    }
+
+    /// Seals what `role`'s device tells the other one about itself (its name and
+    /// browser; the existing device adds the account's login). The key comes from
+    /// the code's secret alone, because the two devices have not exchanged keys
+    /// yet; the server never sees the secret. The plaintext is padded, and the
+    /// role is bound in as associated data, so one side's blob can't be passed
+    /// off as the other's. (The key is already unique to this code.)
+    pub fn seal_device_info(&self, role: Role, plaintext: &[u8]) -> Vec<u8> {
         aead::seal_padded(
             &self.device_info_key(),
-            &aead::aad(DEVICE_INFO_LABEL, &[self.channel_id.as_bytes()]),
+            &Self::device_info_aad(role),
             plaintext,
         )
     }
 
-    /// Opens what [`seal_device_info`](Self::seal_device_info) produced.
-    pub fn open_device_info(&self, envelope: &[u8]) -> Result<Vec<u8>> {
+    /// Opens what [`seal_device_info`](Self::seal_device_info) produced for `role`.
+    pub fn open_device_info(&self, role: Role, envelope: &[u8]) -> Result<Vec<u8>> {
         aead::open(
             &self.device_info_key(),
-            &aead::aad(DEVICE_INFO_LABEL, &[self.channel_id.as_bytes()]),
+            &Self::device_info_aad(role),
             envelope,
         )
+    }
+
+    fn device_info_aad(role: Role) -> Vec<u8> {
+        let role: &[u8] = match role {
+            Role::NewDevice => b"new",
+            Role::ExistingDevice => b"existing",
+        };
+        aead::aad(DEVICE_INFO_LABEL, &[role])
     }
 
     fn device_info_key(&self) -> [u8; KEY_LEN] {

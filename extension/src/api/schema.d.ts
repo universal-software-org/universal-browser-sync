@@ -323,8 +323,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** New device: opens a pairing channel. */
-        post: operations["create"];
+        /** Signed-in device: opens a pairing channel for a new device to join. */
+        post: operations["offer"];
         delete?: never;
         options?: never;
         head?: never;
@@ -338,14 +338,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * New device: polls the channel. Once the pairing is complete, returns the
-         *     sealed account key and the new device's session, then deletes the channel.
-         */
-        get: operations["poll"];
+        /** Signed-in device: polls its channel to see whether a device has joined. */
+        get: operations["status"];
         put?: never;
         post?: never;
-        delete?: never;
+        /** Signed-in device: withdraws its offer, for instance after the short code was mistyped. */
+        delete: operations["cancel"];
         options?: never;
         head?: never;
         patch?: never;
@@ -360,28 +358,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Existing device: delivers the sealed account key; the server registers the new device. */
+        /** Signed-in device: delivers the sealed account key; the server registers the new device. */
         post: operations["complete"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/pairing/{id}/device": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * New device: uploads its name and browser, sealed under a key from the pairing
-         *     code's secret (which the server never sees), so the approver can show them.
-         */
-        put: operations["device_info"];
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -397,8 +375,28 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Existing device: joins a channel, binding it to its account. */
+        /** New device: joins a channel with the join token from the pairing code. */
         post: operations["join"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pairing/{id}/result": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * New device: polls for approval with the device token it made. Once
+         *     approved, returns the sealed account key and its session, then deletes the channel.
+         */
+        get: operations["result"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -517,51 +515,61 @@ export interface components {
             /** Format: byte */
             sealed: string;
         };
-        PairingCreate: {
+        PairingJoin: {
+            /**
+             * Format: byte
+             * @description The new device's name and browser, sealed under the code's secret.
+             */
+            meta: string;
             /** Format: byte */
             public_key: string;
             /**
              * Format: byte
              * @description SHA-256 of the device token the new device made for itself. The server
-             *     never sees the token, only this hash.
+             *     never sees the token until the device uses it.
              */
             token_hash: string;
-        };
-        PairingCreated: {
-            channel_id: string;
-            expires: components["schemas"]["i64"];
-            /** @description Send as `X-Pairing-Secret` when polling the channel. */
-            secret: string;
-        };
-        /**
-         * @description The new device's name and browser, sealed under a key derived from the
-         *     pairing code's secret, so the server cannot read them.
-         */
-        PairingDeviceInfo: {
-            /** Format: byte */
-            meta: string;
-        };
-        PairingJoin: {
-            /** Format: byte */
-            public_key: string;
         };
         PairingJoined: {
             /**
              * Format: byte
-             * @description Sealed under the pairing code's secret; absent until the new device uploads it.
+             * @description The existing device's sealed details, from its offer.
              */
-            new_device_meta?: string | null;
+            existing_meta: string;
             /** Format: byte */
-            new_public_key: string;
+            existing_public_key: string;
         };
-        /** @description What the new device sees while polling. */
-        PairingView: {
+        PairingOffer: {
+            /**
+             * Format: byte
+             * @description SHA-256 of the code's join token, which a joiner must present.
+             */
+            join_hash: string;
+            /**
+             * Format: byte
+             * @description The existing device's login, name and browser, sealed under the code's secret.
+             */
+            meta: string;
             /** Format: byte */
-            existing_public_key?: string | null;
+            public_key: string;
+        };
+        PairingOffered: {
+            channel_id: string;
+            expires: components["schemas"]["i64"];
+        };
+        /** @description What the new device sees while it waits for approval; all set once approved. */
+        PairingResult: {
             keys?: components["schemas"]["AccountKeys"] | null;
             /** Format: byte */
             sealed?: string | null;
             session?: components["schemas"]["PairedSession"] | null;
+        };
+        /** @description What the existing device sees while it waits for a joiner. */
+        PairingStatus: {
+            /** Format: byte */
+            new_meta?: string | null;
+            /** Format: byte */
+            new_public_key?: string | null;
         };
         PreloginRequest: {
             login: string;
@@ -1264,7 +1272,7 @@ export interface operations {
             };
         };
     };
-    create: {
+    offer: {
         parameters: {
             query?: never;
             header?: never;
@@ -1273,7 +1281,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["PairingCreate"];
+                "application/json": components["schemas"]["PairingOffer"];
             };
         };
         responses: {
@@ -1283,17 +1291,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PairingCreated"];
+                    "application/json": components["schemas"]["PairingOffered"];
                 };
             };
         };
     };
-    poll: {
+    status: {
         parameters: {
             query?: never;
-            header: {
-                "X-Pairing-Secret": string;
-            };
+            header?: never;
             path: {
                 id: string;
             };
@@ -1307,10 +1313,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PairingView"];
+                    "application/json": components["schemas"]["PairingStatus"];
                 };
             };
-            /** @description Unknown or expired */
+            /** @description Unknown, expired or cancelled */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unknown, expired, already approved, or not this device's */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -1343,51 +1378,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Unknown, expired, or not joined by this device */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    device_info: {
-        parameters: {
-            query?: never;
-            header: {
-                "X-Pairing-Secret": string;
-            };
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PairingDeviceInfo"];
-            };
-        };
-        responses: {
-            /** @description No Content */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Unknown or expired */
+            /** @description Unknown, expired, not joined yet, or not this device's */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -1401,7 +1392,9 @@ export interface operations {
     join: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                "X-Pairing-Join": string;
+            };
             path: {
                 id: string;
             };
@@ -1422,7 +1415,16 @@ export interface operations {
                     "application/json": components["schemas"]["PairingJoined"];
                 };
             };
-            /** @description Unknown or expired */
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unknown or expired, or the wrong join token */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -1431,8 +1433,41 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Already joined by a device */
+            /** @description Already joined by a device, or the token is in use */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    result: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Pairing-Token": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingResult"];
+                };
+            };
+            /** @description Unknown, expired or cancelled, or the wrong token */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

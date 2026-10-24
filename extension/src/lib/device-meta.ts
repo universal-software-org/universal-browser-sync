@@ -75,17 +75,35 @@ export function openDevices(key: AccountKey, devices: Device[]): DeviceInfo[] {
   }
 }
 
-/** The new device's details for the approving device, under the pairing code's secret. Returns base64. */
-export function sealPairingMeta(code: PairingCode, meta: DeviceMetaData): string {
-  return toBase64(code.sealDeviceInfo(encodeJson(meta)));
+/** What a signed-in device offering a pairing tells the joining one (`PairingOfferMeta` in Rust). */
+export interface OfferMetaData extends DeviceMetaData {
+  login: string;
 }
 
-/** What the new device said it is called, or null if it said nothing readable. */
+/**
+ * One side's details for the other, under the pairing code's secret. `isNewDevice` names the
+ * side that seals. Returns base64.
+ */
+export function sealPairingMeta(code: PairingCode, isNewDevice: boolean, meta: DeviceMetaData | OfferMetaData): string {
+  return toBase64(code.sealDeviceInfo(isNewDevice, encodeJson(meta)));
+}
+
+/** What the joining device said it is called, or null if it said nothing readable. */
 export function openPairingMeta(code: PairingCode, sealed: string | null | undefined): DeviceMetaData | null {
   if (!sealed) return null;
   try {
-    const data = decodeJson<unknown>(code.openDeviceInfo(fromBase64(sealed)));
+    const data = decodeJson<unknown>(code.openDeviceInfo(true, fromBase64(sealed)));
     return valid(data) ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What the offering device said, or null if it doesn't open: then the code isn't from this offer. */
+export function openOfferMeta(code: PairingCode, sealed: string): OfferMetaData | null {
+  try {
+    const data = decodeJson<unknown>(code.openDeviceInfo(false, fromBase64(sealed)));
+    return valid(data) && typeof (data as Partial<OfferMetaData>).login === 'string' ? (data as OfferMetaData) : null;
   } catch {
     return null;
   }

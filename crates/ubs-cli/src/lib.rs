@@ -181,39 +181,52 @@ impl Client {
             .await
     }
 
-    pub async fn pairing_create(&self, req: &PairingCreate) -> Result<PairingCreated> {
+    /// The server origin this client talks to.
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    pub async fn pairing_offer(&self, req: &PairingOffer) -> Result<PairingOffered> {
         self.json(self.request(Method::POST, "/pairing").json(req))
             .await
     }
 
-    pub async fn pairing_device(&self, channel: &str, secret: &str, meta: Vec<u8>) -> Result<()> {
-        let req = self
-            .request(Method::PUT, &format!("/pairing/{channel}/device"))
-            .header("X-Pairing-Secret", secret)
-            .json(&PairingDeviceInfo { meta });
-        self.empty(req).await
-    }
-
-    pub async fn pairing_poll(&self, channel: &str, secret: &str) -> Result<PairingView> {
-        self.json(
-            self.request(Method::GET, &format!("/pairing/{channel}"))
-                .header("X-Pairing-Secret", secret),
-        )
-        .await
-    }
-
-    pub async fn pairing_join(&self, channel: &str, public_key: Vec<u8>) -> Result<PairingJoined> {
+    pub async fn pairing_join(
+        &self,
+        channel: &str,
+        join_token: &str,
+        req: &PairingJoin,
+    ) -> Result<PairingJoined> {
         self.json(
             self.request(Method::POST, &format!("/pairing/{channel}/join"))
-                .json(&PairingJoin { public_key }),
+                .header("X-Pairing-Join", join_token)
+                .json(req),
         )
         .await
+    }
+
+    pub async fn pairing_status(&self, channel: &str) -> Result<PairingStatus> {
+        self.json(self.request(Method::GET, &format!("/pairing/{channel}")))
+            .await
     }
 
     pub async fn pairing_complete(&self, channel: &str, sealed: Vec<u8>) -> Result<()> {
         self.empty(
             self.request(Method::POST, &format!("/pairing/{channel}/complete"))
                 .json(&PairingComplete { sealed }),
+        )
+        .await
+    }
+
+    pub async fn pairing_cancel(&self, channel: &str) -> Result<()> {
+        self.empty(self.request(Method::DELETE, &format!("/pairing/{channel}")))
+            .await
+    }
+
+    pub async fn pairing_result(&self, channel: &str, token: &str) -> Result<PairingResult> {
+        self.json(
+            self.request(Method::GET, &format!("/pairing/{channel}/result"))
+                .header("X-Pairing-Token", token),
         )
         .await
     }
@@ -315,6 +328,7 @@ pub struct Pulled {
 /// An authenticated device holding the unlocked account key.
 pub struct Session {
     pub client: Client,
+    pub login: String,
     pub device_id: String,
     pub device_token: String,
     pub account_key: AccountKey,
@@ -380,6 +394,7 @@ impl Session {
             .await?;
         let session = Session {
             client: client.with_token(&resp.device_token),
+            login: login.into(),
             device_id: resp.device_id,
             device_token: resp.device_token,
             account_key,
@@ -412,6 +427,7 @@ impl Session {
         let account_key = keys.kek.unwrap(&resp.wrapped_ak)?;
         let session = Session {
             client: client.with_token(&resp.device_token),
+            login: login.into(),
             device_id: resp.device_id,
             device_token: resp.device_token,
             account_key,
@@ -447,6 +463,7 @@ impl Session {
             .await?;
         let session = Session {
             client: client.with_token(&resp.device_token),
+            login: login.into(),
             device_id: resp.device_id,
             device_token: resp.device_token,
             account_key,
@@ -531,31 +548,34 @@ impl Session {
             .await
     }
 
-    /// Existing device: joins the pairing shown on a new device. Returns the
-    /// short code to compare; call [`PairingApproval::approve`] once they match.
-    pub async fn join_pairing(&self, code: &str) -> Result<PairingApproval<'_>> {
-        let code = PairingCode::parse(code)?;
+    /// Offers a pairing: show [`OfferedPairing::link`] or its code to the new
+    /// device, wait for it to join, then approve it with the number it shows.
+    pub async fn offer_pairing(&self, device: DeviceMeta) -> Result<OfferedPairing<'_>> {
         let keypair = PairingKeypair::generate();
-        let joined = self
+        let mut code = PairingCode::generate();
+        let meta = PairingOfferMeta {
+            login: self.login.clone(),
+            device,
+        };
+        let offered = self
             .client
-            .pairing_join(code.channel_id(), keypair.public_bytes().to_vec())
+            .pairing_offer(&PairingOffer {
+                public_key: keypair.public_bytes().to_vec(),
+                meta: code.seal_device_info(
+                    Role::ExistingDevice,
+                    &serde_json::to_vec(&meta).expect("PairingOfferMeta serializes"),
+                ),
+                join_hash: Sha256::digest(code.join_token().as_bytes()).to_vec(),
+            })
             .await?;
-        let peer: [u8; 32] = joined
-            .new_public_key
-            .as_slice()
-            .try_into()
-            .map_err(|_| ClientError::Protocol("bad public key"))?;
-        let channel = keypair.finish(Role::ExistingDevice, &code, &peer)?;
-        // The new device sealed its name under the code's secret; unreadable means unnamed.
-        let new_device = joined
-            .new_device_meta
-            .and_then(|sealed| code.open_device_info(&sealed).ok())
-            .and_then(|json| serde_json::from_slice(&json).ok());
-        Ok(PairingApproval {
+        code.assign(&offered.channel_id)?;
+        Ok(OfferedPairing {
             session: self,
+            keypair: Some(keypair),
+            channel: None,
             code,
-            channel,
-            new_device,
+            expires: offered.expires,
+            new_device: None,
         })
     }
 
@@ -706,126 +726,178 @@ fn new_passphrase_material(account_key: &AccountKey, passphrase: &str) -> Result
     })
 }
 
-/// Existing device's side of a pairing, after joining.
-pub struct PairingApproval<'a> {
+/// What the code's QR shows: a link to the server's `/pair` help page, with the
+/// code in the fragment so it never reaches a server.
+pub fn pairing_link(server: &str, code: &PairingCode) -> String {
+    format!("{}/pair#{code}", server.trim_end_matches('/'))
+}
+
+/// Splits a scanned link into its server and code; a bare code has no server.
+pub fn parse_pairing_link(input: &str) -> (Option<&str>, &str) {
+    match input.trim().split_once("/pair#") {
+        Some((server, code)) => (Some(server), code),
+        None => (None, input.trim()),
+    }
+}
+
+/// The signed-in device's side of a pairing it offered.
+pub struct OfferedPairing<'a> {
     session: &'a Session,
-    code: PairingCode,
-    channel: PairingChannel,
-    /// What the new device says it is called, if it said and it could be read.
+    keypair: Option<PairingKeypair>,
+    channel: Option<PairingChannel>,
+    pub code: PairingCode,
+    /// When the server drops the offer (ms since the epoch).
+    pub expires: Timestamp,
+    /// What the joining device says it is called, once one has joined and if it could be read.
     pub new_device: Option<DeviceMeta>,
 }
 
-impl PairingApproval<'_> {
-    /// Must match the code the new device shows.
-    pub fn sas(&self) -> &str {
-        self.channel.sas()
+impl OfferedPairing<'_> {
+    pub fn link(&self) -> String {
+        pairing_link(self.session.client.base(), &self.code)
     }
 
-    /// Sends the account key, sealed to the new device.
+    /// Whether a device has joined. Fails with 404 once the offer expires.
+    pub async fn poll(&mut self) -> Result<bool> {
+        if self.channel.is_some() {
+            return Ok(true);
+        }
+        let status = self
+            .session
+            .client
+            .pairing_status(self.code.channel_id())
+            .await?;
+        let Some(peer) = status.new_public_key else {
+            return Ok(false);
+        };
+        let peer: [u8; 32] = peer
+            .as_slice()
+            .try_into()
+            .map_err(|_| ClientError::Protocol("bad public key"))?;
+        let keypair = self
+            .keypair
+            .take()
+            .ok_or(ClientError::Protocol("pairing already finished"))?;
+        self.channel = Some(keypair.finish(Role::ExistingDevice, &self.code, &peer)?);
+        // Sealed under the code's secret; unreadable means unnamed.
+        self.new_device = status
+            .new_meta
+            .and_then(|sealed| self.code.open_device_info(Role::NewDevice, &sealed).ok())
+            .and_then(|json| serde_json::from_slice(&json).ok());
+        Ok(true)
+    }
+
+    /// Whether `typed` is the number the joined device shows (spaces ignored).
+    pub fn check_sas(&self, typed: &str) -> bool {
+        let typed: String = typed.chars().filter(|c| !c.is_whitespace()).collect();
+        self.channel.as_ref().is_some_and(|c| c.sas() == typed)
+    }
+
+    /// Sends the account key, sealed to the joined device. Check its number first.
     pub async fn approve(self) -> Result<()> {
-        let sealed = self.channel.seal(self.session.account_key.as_bytes());
+        let channel = self
+            .channel
+            .as_ref()
+            .ok_or(ClientError::Protocol("no device has joined"))?;
+        let sealed = channel.seal(self.session.account_key.as_bytes());
         self.session
             .client
             .pairing_complete(self.code.channel_id(), sealed)
             .await
     }
+
+    pub async fn cancel(self) -> Result<()> {
+        self.session
+            .client
+            .pairing_cancel(self.code.channel_id())
+            .await
+    }
 }
 
-/// New device's side of a pairing.
-pub struct NewDevicePairing {
+/// The new device's side of a pairing, after joining an offer.
+pub struct JoinedPairing {
     client: Client,
-    keypair: Option<PairingKeypair>,
-    channel: Option<PairingChannel>,
-    pub code: PairingCode,
-    secret: String,
+    channel: PairingChannel,
+    code: PairingCode,
     /// The token this device made for itself; the server only ever sees its hash.
     token: String,
     device: DeviceMeta,
+    /// The account and device that offered, as they describe themselves.
+    pub offer: PairingOfferMeta,
 }
 
-pub enum PairingProgress {
-    /// No device has joined yet.
-    Waiting,
-    /// A device joined; show this code so the user can compare it.
-    Joined {
-        sas: String,
-    },
-    Done(Session, AccountKeys),
-}
-
-impl NewDevicePairing {
-    pub async fn start(client: Client, device: DeviceMeta) -> Result<NewDevicePairing> {
+impl JoinedPairing {
+    /// Joins the offer behind `code` (the text code, or the link without its server).
+    pub async fn join(client: Client, code: &str, device: DeviceMeta) -> Result<JoinedPairing> {
+        let code = PairingCode::parse(code)?;
         let keypair = PairingKeypair::generate();
         let mut raw = [0u8; 32];
         getrandom::fill(&mut raw).expect("system random number generator");
         let token = URL_SAFE_NO_PAD.encode(raw);
-        let token_hash = Sha256::digest(token.as_bytes()).to_vec();
-        let created = client
-            .pairing_create(&PairingCreate {
-                public_key: keypair.public_bytes().to_vec(),
-                token_hash,
-            })
+        let joined = client
+            .pairing_join(
+                code.channel_id(),
+                &code.join_token(),
+                &PairingJoin {
+                    public_key: keypair.public_bytes().to_vec(),
+                    token_hash: Sha256::digest(token.as_bytes()).to_vec(),
+                    meta: code.seal_device_info(
+                        Role::NewDevice,
+                        &serde_json::to_vec(&device).expect("DeviceMeta serializes"),
+                    ),
+                },
+            )
             .await?;
-        let code = PairingCode::new(&created.channel_id)?;
-        // Sealed under the code's secret, so the approving device can show the name and the server cannot read it.
-        let info =
-            code.seal_device_info(&serde_json::to_vec(&device).expect("DeviceMeta serializes"));
-        client
-            .pairing_device(code.channel_id(), &created.secret, info)
-            .await?;
-        Ok(NewDevicePairing {
+        // A server without the code can't write this, so it also proves the offer is genuine.
+        let offer = code
+            .open_device_info(Role::ExistingDevice, &joined.existing_meta)
+            .ok()
+            .and_then(|json| serde_json::from_slice(&json).ok())
+            .ok_or(ClientError::Protocol("unreadable pairing offer"))?;
+        let peer: [u8; 32] = joined
+            .existing_public_key
+            .as_slice()
+            .try_into()
+            .map_err(|_| ClientError::Protocol("bad public key"))?;
+        let channel = keypair.finish(Role::NewDevice, &code, &peer)?;
+        Ok(JoinedPairing {
             client,
-            keypair: Some(keypair),
-            channel: None,
+            channel,
             code,
-            secret: created.secret,
             token,
             device,
+            offer,
         })
     }
 
-    /// The secret for polling the channel (sent as `X-Pairing-Secret`).
-    pub fn poll_secret(&self) -> &str {
-        &self.secret
+    /// The number to enter on the offering device.
+    pub fn sas(&self) -> &str {
+        self.channel.sas()
     }
 
-    pub async fn poll(&mut self) -> Result<PairingProgress> {
-        let view = self
+    /// The session once the offering device approves. Fails with 404 if it
+    /// cancelled or the offer expired.
+    pub async fn poll(&self) -> Result<Option<(Session, AccountKeys)>> {
+        let result = self
             .client
-            .pairing_poll(self.code.channel_id(), &self.secret)
+            .pairing_result(self.code.channel_id(), &self.token)
             .await?;
-        if self.channel.is_none() {
-            let Some(peer) = view.existing_public_key else {
-                return Ok(PairingProgress::Waiting);
-            };
-            let peer: [u8; 32] = peer
-                .as_slice()
-                .try_into()
-                .map_err(|_| ClientError::Protocol("bad public key"))?;
-            let keypair = self
-                .keypair
-                .take()
-                .ok_or(ClientError::Protocol("pairing already finished"))?;
-            self.channel = Some(keypair.finish(Role::NewDevice, &self.code, &peer)?);
-        }
-        let channel = self.channel.as_ref().expect("set above");
-        match (view.sealed, view.session, view.keys) {
-            (Some(sealed), Some(session), Some(keys)) => {
-                let account_key = AccountKey::from_slice(&channel.open(&sealed)?)?;
-                let session = Session {
-                    client: self.client.clone().with_token(&self.token),
-                    device_id: session.device_id,
-                    device_token: self.token.clone(),
-                    account_key,
-                };
-                session
-                    .set_device_meta(&session.device_id, &self.device)
-                    .await?;
-                Ok(PairingProgress::Done(session, keys))
-            }
-            _ => Ok(PairingProgress::Joined {
-                sas: channel.sas().to_owned(),
-            }),
-        }
+        let (Some(sealed), Some(session), Some(keys)) =
+            (result.sealed, result.session, result.keys)
+        else {
+            return Ok(None);
+        };
+        let account_key = AccountKey::from_slice(&self.channel.open(&sealed)?)?;
+        let session = Session {
+            client: self.client.clone().with_token(&self.token),
+            login: self.offer.login.clone(),
+            device_id: session.device_id,
+            device_token: self.token.clone(),
+            account_key,
+        };
+        session
+            .set_device_meta(&session.device_id, &self.device)
+            .await?;
+        Ok(Some((session, keys)))
     }
 }

@@ -54,7 +54,7 @@ Manager otherwise tries to pull it first.
 | `UBS_INVITE_FAILURES_PER_MIN` | `60` | Wrong invite codes per minute across the whole server (per replica), from any address. Past it, sign-ups wait for the rest of the minute. |
 | `UBS_QUOTA_MIB` | `100` | Default storage per account. |
 | `UBS_TRUST_PROXY` | off | Take client IPs from `X-Forwarded-For`. Turn on only behind a proxy that sets it (compose does), and never with the app port reachable directly: clients could then pick their own rate-limit key. |
-| `UBS_AUTH_RATE_PER_MIN` | `30` | Per-IP limit on sign-up, login, recovery and opening a pairing. |
+| `UBS_AUTH_RATE_PER_MIN` | `30` | Per-IP limit on sign-up, login, recovery and joining a pairing. |
 | `UBS_RATE_PER_MIN` | `1200` | Per-IP limit on everything else. IPv6 clients are limited per /64. |
 | `UBS_LOGIN_FAILURES_PER_MIN` | `10` | Failed passphrase or recovery checks per login per minute; further attempts are refused until the minute is up, from any address. |
 | `UBS_METRICS_BIND` | off | Address for Prometheus `/metrics`. Keep it private. |

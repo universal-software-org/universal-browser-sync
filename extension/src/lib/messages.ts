@@ -62,16 +62,26 @@ interface Protocol {
   /** Permanently deletes the account and all its data from the server. */
   deleteAccount: { req: { confirmLogin: string; passphrase: string }; res: object };
   changePassphrase: { req: { current: string; next: string; signOutOthers: boolean }; res: object };
-  /** New device: open a pairing and get the code to show. */
-  pairStart: {
-    req: { serverUrl: string; deviceName: string; replaceLocal?: boolean };
-    res: { code: string; expires: number };
+  /** Signed-in device: offer the account to a new device; show `code` and a QR of `link`. */
+  offerStart: { req: object; res: { code: string; link: string; expires: number } };
+  /** `gone`: the offer expired or was withdrawn. */
+  offerPoll: { req: object; res: { state: 'waiting' | 'gone' | 'none' } | { state: 'joined'; deviceName: string } };
+  /** Checks the number the new device shows and, if right, adds it. */
+  offerConfirm: {
+    req: { sas: string };
+    res: { state: 'added'; deviceName: string } | { state: 'wrong'; left: number } | { state: 'cancelled' };
   };
-  pairPoll: { req: object; res: { state: 'waiting' | 'joined' | 'done' | 'none'; sas?: string } };
-  pairCancel: { req: object; res: object };
-  /** Existing device: join with a code; returns the short code to compare. */
-  pairJoin: { req: { code: string }; res: { sas: string; deviceName: string } };
-  pairApprove: { req: object; res: object };
+  offerCancel: { req: object; res: object };
+  /** New device: join the offer behind a code. Returns who is offering. */
+  joinStart: {
+    req: { serverUrl: string; code: string; deviceName: string; replaceLocal?: boolean };
+    res: { login: string; deviceName: string };
+  };
+  /** New device: the user confirmed the account; returns the number to type on the other device. */
+  joinAccept: { req: object; res: { sas: string } };
+  /** `gone`: the other device withdrew the offer, or it expired. */
+  joinPoll: { req: object; res: { state: 'waiting' | 'done' | 'gone' | 'none' } };
+  joinCancel: { req: object; res: object };
   setSettings: { req: { settings: CollectionSettings }; res: CollectionSettings };
   /** The account's bookmarks, kept in the background's memory until `refresh` or lock. */
   browseBookmarks: { req: { refresh?: boolean }; res: BookmarksView };

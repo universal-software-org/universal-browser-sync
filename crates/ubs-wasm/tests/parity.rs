@@ -68,10 +68,13 @@ fn full_flow_in_wasm() {
     assert_eq!(a.sas(), b.sas());
     assert_eq!(a.open(&b.seal(&ak.to_bytes())).unwrap(), ak.to_bytes());
 
-    // The new device's name travels under the code's secret before any keys are exchanged.
+    // Each side's details travel under the code's secret before any keys are
+    // exchanged, bound to the side that sealed them.
     let typed = PairingCode::parse(&code.to_string_js()).unwrap();
-    let info = code.seal_device_info(b"device");
-    assert_eq!(typed.open_device_info(&info).unwrap(), b"device");
+    let info = code.seal_device_info(true, b"device");
+    assert_eq!(typed.open_device_info(true, &info).unwrap(), b"device");
+    assert!(typed.open_device_info(false, &info).is_err());
+    assert_eq!(typed.join_token(), code.join_token());
 }
 
 #[wasm_bindgen_test]

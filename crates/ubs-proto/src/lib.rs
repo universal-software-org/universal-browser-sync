@@ -177,43 +177,41 @@ pub struct RecoverFinishRequest {
 
 // ---- device pairing (JSON) ----
 //
-// 1. New device: POST /pairing -> channel ID + a secret only it knows.
-// 2. Existing device (signed in): POST /pairing/{id}/join with its public key.
-// 3. Both show the short code derived from the exchange; the user compares.
+// The signed-in device offers, the new device joins (as Firefox does: the
+// signed-in device shows the code, the new one scans it).
+//
+// 1. Existing device: POST /pairing with its public key, its details sealed
+//    under the code secret, and the hash of the code's join token. It shows the
+//    code `CHANNEL.SECRET`; the server never sees the secret.
+// 2. New device: POST /pairing/{id}/join (X-Pairing-Join: join token) with its
+//    public key, its sealed details and the hash of a device token it made.
+// 3. The new device shows the short code; the user types it on the existing
+//    device, which polls GET /pairing/{id} to see the joiner.
 // 4. Existing device: POST /pairing/{id}/complete with the account key sealed
 //    to the new device; the server registers the new device.
-// 5. New device: GET /pairing/{id} (with the secret) to receive the sealed
-//    key and its device session. The channel is then deleted.
+// 5. New device: GET /pairing/{id}/result (X-Pairing-Token: its device token)
+//    receives the sealed key and its session. The channel is then deleted.
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct PairingCreate {
+pub struct PairingOffer {
     #[serde(with = "b64")]
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub public_key: Vec<u8>,
-    /// SHA-256 of the device token the new device made for itself. The server
-    /// never sees the token, only this hash.
-    #[serde(with = "b64")]
-    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
-    pub token_hash: Vec<u8>,
-}
-
-/// The new device's name and browser, sealed under a key derived from the
-/// pairing code's secret, so the server cannot read them.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct PairingDeviceInfo {
+    /// The existing device's login, name and browser, sealed under the code's secret.
     #[serde(with = "b64")]
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub meta: Vec<u8>,
+    /// SHA-256 of the code's join token, which a joiner must present.
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub join_hash: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct PairingCreated {
+pub struct PairingOffered {
     pub channel_id: String,
-    /// Send as `X-Pairing-Secret` when polling the channel.
-    pub secret: String,
     pub expires: Timestamp,
 }
 
@@ -223,6 +221,15 @@ pub struct PairingJoin {
     #[serde(with = "b64")]
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub public_key: Vec<u8>,
+    /// SHA-256 of the device token the new device made for itself. The server
+    /// never sees the token until the device uses it.
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub token_hash: Vec<u8>,
+    /// The new device's name and browser, sealed under the code's secret.
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub meta: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -230,11 +237,23 @@ pub struct PairingJoin {
 pub struct PairingJoined {
     #[serde(with = "b64")]
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
-    pub new_public_key: Vec<u8>,
-    /// Sealed under the pairing code's secret; absent until the new device uploads it.
+    pub existing_public_key: Vec<u8>,
+    /// The existing device's sealed details, from its offer.
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub existing_meta: Vec<u8>,
+}
+
+/// What the existing device sees while it waits for a joiner.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PairingStatus {
     #[serde(default, with = "b64_opt")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = Byte))]
-    pub new_device_meta: Option<Vec<u8>>,
+    pub new_public_key: Option<Vec<u8>>,
+    #[serde(default, with = "b64_opt")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = Byte))]
+    pub new_meta: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -245,13 +264,10 @@ pub struct PairingComplete {
     pub sealed: Vec<u8>,
 }
 
-/// What the new device sees while polling.
+/// What the new device sees while it waits for approval; all set once approved.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct PairingView {
-    #[serde(default, with = "b64_opt")]
-    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = Byte))]
-    pub existing_public_key: Option<Vec<u8>>,
+pub struct PairingResult {
     #[serde(default, with = "b64_opt")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = Byte))]
     pub sealed: Option<Vec<u8>>,
@@ -286,6 +302,15 @@ pub enum Browser {
 pub struct DeviceMeta {
     pub name: String,
     pub browser: Browser,
+}
+
+/// What a signed-in device offering a pairing tells the joining device: its own
+/// details and the account's login. Sealed under the pairing code's secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingOfferMeta {
+    pub login: String,
+    #[serde(flatten)]
+    pub device: DeviceMeta,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

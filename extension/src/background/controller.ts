@@ -3,6 +3,7 @@
 // "Send to device" menu.
 import { browser } from 'wxt/browser';
 
+import { ApiError } from '@/api/client';
 import { isSyncableUrl } from '@/collections/tabs';
 import { type DeviceInfo, UNNAMED_DEVICE, openDevices } from '@/lib/device-meta';
 import type { Handlers } from '@/lib/messages';
@@ -20,7 +21,7 @@ import { SendQueue, sendOrQueue } from '@/sync/send-queue';
 
 import { AccountManager, type BrowserName, NotUnlockedError } from './account';
 import { BrowseCache } from './browse';
-import { ApprovalFlow, NewDeviceFlow } from './pairing';
+import { JoinFlow, OfferFlow } from './pairing';
 import { PushChannel } from './push';
 import { checkServer } from './server';
 import { Syncer } from './sync';
@@ -48,8 +49,10 @@ export class Controller {
   private changeTimer: ReturnType<typeof setTimeout> | undefined;
   /** Collections the push channel said changed, waiting for the debounce; empty means all. */
   private changed: Set<string> | undefined;
-  private newDevice: { flow: NewDeviceFlow; serverUrl: string; deviceName: string; replaceLocal: boolean } | undefined;
-  private approval: ApprovalFlow | undefined;
+  private offer: OfferFlow | undefined;
+  private joining:
+    | { flow: JoinFlow; serverUrl: string; deviceName: string; replaceLocal: boolean; accepted: boolean }
+    | undefined;
 
   constructor(private readonly browserName: BrowserName) {
     this.account = new AccountManager(browserName);
@@ -213,19 +216,61 @@ export class Controller {
         await this.account.changePassphrase(current, next, signOutOthers);
         return {};
       },
-      pairStart: async ({ serverUrl, deviceName, replaceLocal }) => {
-        this.newDevice?.flow.dispose();
-        const flow = await NewDeviceFlow.start(serverUrl, { name: deviceName, browser: this.browserName });
-        this.newDevice = { flow, serverUrl, deviceName, replaceLocal: replaceLocal === true };
-        return { code: flow.code, expires: flow.expires };
+      offerStart: async () => {
+        const { account, client } = await this.account.requireUnlocked();
+        this.endOffer();
+        const meta = { login: account.login, name: account.deviceName, browser: this.browserName };
+        this.offer = await OfferFlow.start(client, account.serverUrl, meta);
+        return { code: this.offer.code, link: this.offer.link, expires: this.offer.expires };
       },
-      pairPoll: async () => {
-        const pending = this.newDevice;
-        if (!pending) return { state: 'none' };
-        const progress = await pending.flow.poll();
+      offerPoll: async () => {
+        if (!this.offer) return { state: 'none' };
+        const progress = await this.offer.poll();
+        if (progress.state === 'gone') this.endOffer();
+        if (progress.state !== 'joined') return { state: progress.state };
+        return { state: 'joined', deviceName: progress.device?.name ?? UNNAMED_DEVICE };
+      },
+      offerConfirm: async ({ sas }) => {
+        const offer = this.offer;
+        if (!offer) return { state: 'cancelled' };
+        const { key } = await this.account.requireUnlocked();
+        const result = await offer.confirm(sas, key);
+        if (result.state === 'wrong') return result;
+        this.endOffer();
+        if (result.state === 'cancelled') return result;
+        void this.refreshDevices();
+        return { state: 'added', deviceName: offer.device?.name ?? UNNAMED_DEVICE };
+      },
+      offerCancel: async () => {
+        const offer = this.offer;
+        this.endOffer();
+        await offer?.cancel();
+        return {};
+      },
+      joinStart: async ({ serverUrl, code, deviceName, replaceLocal }) => {
+        this.endJoin();
+        const flow = await JoinFlow.join(serverUrl, code, { name: deviceName, browser: this.browserName });
+        this.joining = { flow, serverUrl, deviceName, replaceLocal: replaceLocal === true, accepted: false };
+        return { login: flow.offer.login, deviceName: flow.offer.name };
+      },
+      joinAccept: async () => {
+        if (!this.joining) throw new Error('No pairing in progress');
+        this.joining.accepted = true;
+        return { sas: this.joining.flow.sas };
+      },
+      joinPoll: async () => {
+        const pending = this.joining;
+        if (!pending?.accepted) return { state: 'none' };
+        let progress;
+        try {
+          progress = await pending.flow.poll();
+        } catch (err) {
+          if (!(err instanceof ApiError && err.status === 404)) throw err;
+          this.endJoin();
+          return { state: 'gone' };
+        }
         if (progress.state !== 'done') return progress;
-        this.newDevice = undefined;
-        pending.flow.dispose();
+        this.endJoin();
         await this.account.adoptPairedSession(
           pending.serverUrl,
           pending.deviceName,
@@ -237,27 +282,8 @@ export class Controller {
         await this.onUnlocked();
         return { state: 'done' };
       },
-      pairCancel: async () => {
-        this.newDevice?.flow.dispose();
-        this.newDevice = undefined;
-        this.approval?.dispose();
-        this.approval = undefined;
-        return {};
-      },
-      pairJoin: async ({ code }) => {
-        const { client } = await this.account.requireUnlocked();
-        this.approval?.dispose();
-        this.approval = await ApprovalFlow.join(client, code);
-        return { sas: this.approval.sas, deviceName: this.approval.newDevice?.name ?? UNNAMED_DEVICE };
-      },
-      pairApprove: async () => {
-        const approval = this.approval;
-        if (!approval) throw new Error('No pairing in progress');
-        const { key } = await this.account.requireUnlocked();
-        await approval.approve(key);
-        approval.dispose();
-        this.approval = undefined;
-        void this.refreshDevices();
+      joinCancel: async () => {
+        this.endJoin();
         return {};
       },
       setSettings: async ({ settings }) => {
@@ -406,6 +432,16 @@ export class Controller {
     const tab = await browser.tabs.update(tabId, { active: true }).catch(() => undefined);
     if (tab?.windowId !== undefined) await browser.windows?.update(tab.windowId, { focused: true });
     await browser.notifications.clear(id);
+  }
+
+  private endOffer(): void {
+    this.offer?.dispose();
+    this.offer = undefined;
+  }
+
+  private endJoin(): void {
+    this.joining?.flow.dispose();
+    this.joining = undefined;
   }
 
   private async refreshDevices(): Promise<void> {

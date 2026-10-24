@@ -1,19 +1,18 @@
 //! Device pairing relay. See the protocol outline in `ubs_proto`.
 //!
-//! The server relays public keys and an encrypted blob. It cannot read the
+//! A signed-in device offers a channel and shows its code; a new device joins.
+//! The server relays public keys and encrypted blobs. It cannot read the
 //! account key: the blob is sealed under a key derived from both devices'
 //! X25519 keys *and* a secret in the pairing code, which the server never sees.
 
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use data_encoding::BASE32_NOPAD;
 use sha2::{Digest, Sha256};
 use ubs_proto::{
-    PairingComplete, PairingCreate, PairingCreated, PairingDeviceInfo, PairingJoin, PairingJoined,
-    PairingView,
+    PairingComplete, PairingJoin, PairingJoined, PairingOffer, PairingOffered, PairingResult,
+    PairingStatus,
 };
 
 use crate::AppState;
@@ -21,152 +20,142 @@ use crate::auth::DeviceAuth;
 use crate::error::{ApiError, ApiResult, ErrorBody};
 use crate::store::{DeviceStore, PairingStore};
 
-const TTL_SECS: i64 = 5 * 60;
+/// Short: the code on screen is an offer of the account to whoever scans it.
+const TTL_SECS: i64 = 2 * 60;
 const PUBLIC_KEY_LEN: usize = 32;
-const TOKEN_HASH_LEN: usize = 32;
-/// A sealed `DeviceMeta`: version (1) + nonce (24) + padded plaintext + tag (16), at most 1 KiB.
+const HASH_LEN: usize = 32;
+/// Sealed device details: version (1) + nonce (24) + padded plaintext + tag (16), at most 1 KiB.
 const META_MIN_LEN: usize = 1 + 24 + 16;
 const META_MAX_LEN: usize = 1024;
 /// The sealed account key: version (1) + nonce (24) + 32-byte key + tag (16).
 const SEALED_LEN: usize = 73;
-pub const SECRET_HEADER: &str = "x-pairing-secret";
+pub const JOIN_HEADER: &str = "x-pairing-join";
+pub const TOKEN_HEADER: &str = "x-pairing-token";
 
 /// 80-bit channel IDs in unpadded base32: short enough to type, long enough
-/// that guessing one inside its five-minute life is hopeless.
+/// that guessing one inside its two-minute life is hopeless.
 fn new_channel_id() -> String {
     let mut bytes = [0u8; 10];
     getrandom::fill(&mut bytes).expect("system random number generator");
     BASE32_NOPAD.encode(&bytes)
 }
 
-fn secret_hash(secret: &str) -> Vec<u8> {
-    Sha256::digest(secret.as_bytes()).to_vec()
+/// SHA-256 of a header's value, or not found if it is missing: the caller
+/// can't tell a missing header from a wrong one.
+fn header_hash(headers: &HeaderMap, name: &str) -> ApiResult<Vec<u8>> {
+    let value = headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .ok_or(ApiError::NotFound)?;
+    Ok(Sha256::digest(value.as_bytes()).to_vec())
 }
 
-/// New device: opens a pairing channel.
-#[utoipa::path(post, path = "/pairing", tag = "pairing", request_body = PairingCreate,
-    responses((status = 201, body = PairingCreated)))]
-pub async fn create(
-    State(state): State<AppState>,
-    Json(req): Json<PairingCreate>,
-) -> ApiResult<(StatusCode, Json<PairingCreated>)> {
-    if req.public_key.len() != PUBLIC_KEY_LEN {
+fn check_public_key(key: &[u8]) -> ApiResult<()> {
+    if key.len() != PUBLIC_KEY_LEN {
         return Err(ApiError::bad_request("public_key must be 32 bytes"));
     }
-    if req.token_hash.len() != TOKEN_HASH_LEN {
-        return Err(ApiError::bad_request("token_hash must be 32 bytes"));
-    }
-    let taken = state.store.token_in_use(&req.token_hash).await?;
-    if taken {
-        return Err(ApiError::Conflict(
-            "token_in_use",
-            "this device token is already in use".into(),
+    Ok(())
+}
+
+fn check_meta(meta: &[u8]) -> ApiResult<()> {
+    if !(META_MIN_LEN..=META_MAX_LEN).contains(&meta.len()) || meta[0] != 2 {
+        return Err(ApiError::bad_request(
+            "meta must be an encrypted envelope of at most 1024 bytes",
         ));
     }
+    Ok(())
+}
+
+/// Signed-in device: opens a pairing channel for a new device to join.
+#[utoipa::path(post, path = "/pairing", tag = "pairing", security(("device_token" = [])),
+    request_body = PairingOffer, responses((status = 201, body = PairingOffered)))]
+pub async fn offer(
+    State(state): State<AppState>,
+    auth: DeviceAuth,
+    Json(req): Json<PairingOffer>,
+) -> ApiResult<(StatusCode, Json<PairingOffered>)> {
+    check_public_key(&req.public_key)?;
+    check_meta(&req.meta)?;
+    if req.join_hash.len() != HASH_LEN {
+        return Err(ApiError::bad_request("join_hash must be 32 bytes"));
+    }
     let id = new_channel_id();
-    let mut raw = [0u8; 32];
-    getrandom::fill(&mut raw).expect("system random number generator");
-    let secret = URL_SAFE_NO_PAD.encode(raw);
     let expires = state
         .store
-        .create_pairing(
+        .offer_pairing(
             &id,
-            &secret_hash(&secret),
+            auth.account_id,
+            auth.device_id,
+            &req.join_hash,
             &req.public_key,
-            &req.token_hash,
+            &req.meta,
             TTL_SECS,
         )
         .await?;
     Ok((
         StatusCode::CREATED,
-        Json(PairingCreated {
+        Json(PairingOffered {
             channel_id: id,
-            secret,
             expires,
         }),
     ))
 }
 
-/// New device: uploads its name and browser, sealed under a key from the pairing
-/// code's secret (which the server never sees), so the approver can show them.
-#[utoipa::path(put, path = "/pairing/{id}/device", tag = "pairing",
-    params(("id" = String, Path), ("X-Pairing-Secret" = String, Header)), request_body = PairingDeviceInfo,
-    responses((status = 204), (status = 400, body = ErrorBody), (status = 404, body = ErrorBody, description = "Unknown or expired")))]
-pub async fn device_info(
+/// New device: joins a channel with the join token from the pairing code.
+#[utoipa::path(post, path = "/pairing/{id}/join", tag = "pairing",
+    params(("id" = String, Path), ("X-Pairing-Join" = String, Header)), request_body = PairingJoin,
+    responses(
+        (status = 200, body = PairingJoined),
+        (status = 400, body = ErrorBody),
+        (status = 404, body = ErrorBody, description = "Unknown or expired, or the wrong join token"),
+        (status = 409, body = ErrorBody, description = "Already joined by a device, or the token is in use"),
+    ))]
+pub async fn join(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    Json(req): Json<PairingDeviceInfo>,
-) -> ApiResult<StatusCode> {
-    let secret = headers
-        .get(SECRET_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .ok_or(ApiError::NotFound)?;
-    if !(META_MIN_LEN..=META_MAX_LEN).contains(&req.meta.len()) || req.meta[0] != 2 {
-        return Err(ApiError::bad_request(
-            "meta must be an encrypted envelope of at most 1024 bytes",
+    Json(req): Json<PairingJoin>,
+) -> ApiResult<Json<PairingJoined>> {
+    let join_hash = header_hash(&headers, JOIN_HEADER)?;
+    check_public_key(&req.public_key)?;
+    check_meta(&req.meta)?;
+    if req.token_hash.len() != HASH_LEN {
+        return Err(ApiError::bad_request("token_hash must be 32 bytes"));
+    }
+    if state.store.token_in_use(&req.token_hash).await? {
+        return Err(ApiError::Conflict(
+            "token_in_use",
+            "this device token is already in use".into(),
         ));
     }
-    let updated = state
-        .store
-        .set_pairing_meta(&id, &secret_hash(secret), &req.meta)
-        .await?;
-    if !updated {
-        Err(ApiError::NotFound)
-    } else {
-        Ok(StatusCode::NO_CONTENT)
-    }
-}
-
-/// New device: polls the channel. Once the pairing is complete, returns the
-/// sealed account key and the new device's session, then deletes the channel.
-#[utoipa::path(get, path = "/pairing/{id}", tag = "pairing",
-    params(("id" = String, Path), ("X-Pairing-Secret" = String, Header)),
-    responses((status = 200, body = PairingView), (status = 404, body = ErrorBody, description = "Unknown or expired")))]
-pub async fn poll(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> ApiResult<Json<PairingView>> {
-    let secret = headers
-        .get(SECRET_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .ok_or(ApiError::NotFound)?;
     state
         .store
-        .poll_pairing(&id, &secret_hash(secret))
+        .join_pairing(&id, &join_hash, &req.public_key, &req.token_hash, &req.meta)
+        .await
+        .map(Json)
+}
+
+/// Signed-in device: polls its channel to see whether a device has joined.
+#[utoipa::path(get, path = "/pairing/{id}", tag = "pairing", security(("device_token" = [])),
+    params(("id" = String, Path)),
+    responses((status = 200, body = PairingStatus), (status = 404, body = ErrorBody, description = "Unknown, expired or cancelled")))]
+pub async fn status(
+    State(state): State<AppState>,
+    auth: DeviceAuth,
+    Path(id): Path<String>,
+) -> ApiResult<Json<PairingStatus>> {
+    state
+        .store
+        .pairing_status(&id, auth.device_id)
         .await?
         .map(Json)
         .ok_or(ApiError::NotFound)
 }
 
-/// Existing device: joins a channel, binding it to its account.
-#[utoipa::path(post, path = "/pairing/{id}/join", tag = "pairing", security(("device_token" = [])),
-    params(("id" = String, Path)), request_body = PairingJoin, responses(
-        (status = 200, body = PairingJoined),
-        (status = 404, body = ErrorBody, description = "Unknown or expired"),
-        (status = 409, body = ErrorBody, description = "Already joined by a device"),
-    ))]
-pub async fn join(
-    State(state): State<AppState>,
-    auth: DeviceAuth,
-    Path(id): Path<String>,
-    Json(req): Json<PairingJoin>,
-) -> ApiResult<Json<PairingJoined>> {
-    if req.public_key.len() != PUBLIC_KEY_LEN {
-        return Err(ApiError::bad_request("public_key must be 32 bytes"));
-    }
-    state
-        .store
-        .join_pairing(&id, auth.account_id, auth.device_id, &req.public_key)
-        .await
-        .map(Json)
-}
-
-/// Existing device: delivers the sealed account key; the server registers the new device.
+/// Signed-in device: delivers the sealed account key; the server registers the new device.
 #[utoipa::path(post, path = "/pairing/{id}/complete", tag = "pairing", security(("device_token" = [])),
     params(("id" = String, Path)), request_body = PairingComplete,
-    responses((status = 204), (status = 404, body = ErrorBody, description = "Unknown, expired, or not joined by this device")))]
+    responses((status = 204), (status = 404, body = ErrorBody, description = "Unknown, expired, not joined yet, or not this device's")))]
 pub async fn complete(
     State(state): State<AppState>,
     auth: DeviceAuth,
@@ -189,4 +178,39 @@ pub async fn complete(
         )
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Signed-in device: withdraws its offer, for instance after the short code was mistyped.
+#[utoipa::path(delete, path = "/pairing/{id}", tag = "pairing", security(("device_token" = [])),
+    params(("id" = String, Path)),
+    responses((status = 204), (status = 404, body = ErrorBody, description = "Unknown, expired, already approved, or not this device's")))]
+pub async fn cancel(
+    State(state): State<AppState>,
+    auth: DeviceAuth,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    if state.store.cancel_pairing(&id, auth.device_id).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::NotFound)
+    }
+}
+
+/// New device: polls for approval with the device token it made. Once
+/// approved, returns the sealed account key and its session, then deletes the channel.
+#[utoipa::path(get, path = "/pairing/{id}/result", tag = "pairing",
+    params(("id" = String, Path), ("X-Pairing-Token" = String, Header)),
+    responses((status = 200, body = PairingResult), (status = 404, body = ErrorBody, description = "Unknown, expired or cancelled, or the wrong token")))]
+pub async fn result(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<Json<PairingResult>> {
+    let token_hash = header_hash(&headers, TOKEN_HEADER)?;
+    state
+        .store
+        .pairing_result(&id, &token_hash)
+        .await?
+        .map(Json)
+        .ok_or(ApiError::NotFound)
 }

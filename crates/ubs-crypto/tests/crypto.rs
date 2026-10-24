@@ -341,30 +341,73 @@ fn new_records_are_padded_to_a_bucket() {
 }
 
 #[test]
+fn join_token_comes_from_the_code_secret() {
+    let code = PairingCode::new("CHANNEL").unwrap();
+    let typed = PairingCode::parse(&code.to_string()).unwrap();
+    assert_eq!(code.join_token(), typed.join_token());
+    assert_eq!(code.join_token().len(), 43, "32 bytes, base64url");
+    // Same channel, different secret: the server's guess doesn't match.
+    assert_ne!(
+        PairingCode::new("CHANNEL").unwrap().join_token(),
+        code.join_token()
+    );
+    // Nothing of the secret shows in the code's other uses.
+    assert!(!code.to_string().contains(&code.join_token()));
+}
+
+#[test]
+fn a_code_seals_before_its_channel_is_assigned() {
+    let mut code = PairingCode::generate();
+    let token = code.join_token();
+    let sealed = code.seal_device_info(Role::ExistingDevice, b"me");
+    assert!(code.assign("has.dot").is_err());
+    code.assign("chan").unwrap();
+    assert_eq!(code.channel_id(), "CHAN");
+    let typed = PairingCode::parse(&code.to_string()).unwrap();
+    assert_eq!(typed.join_token(), token);
+    assert_eq!(
+        typed
+            .open_device_info(Role::ExistingDevice, &sealed)
+            .unwrap(),
+        b"me"
+    );
+}
+
+#[test]
 fn device_info_travels_under_the_pairing_code() {
     let code = PairingCode::new("CHANNEL").unwrap();
     let typed = PairingCode::parse(&code.to_string()).unwrap();
-    let sealed = code.seal_device_info(b"{\"name\":\"Work laptop\",\"browser\":\"firefox\"}");
+    let sealed = code.seal_device_info(
+        Role::NewDevice,
+        b"{\"name\":\"Work laptop\",\"browser\":\"firefox\"}",
+    );
+    // Bound to the side that sealed it: the server can't pass it off as the other's.
     assert_eq!(
-        typed.open_device_info(&sealed).unwrap(),
+        typed
+            .open_device_info(Role::ExistingDevice, &sealed)
+            .unwrap_err(),
+        Error::Decrypt
+    );
+    assert_eq!(
+        typed.open_device_info(Role::NewDevice, &sealed).unwrap(),
         b"{\"name\":\"Work laptop\",\"browser\":\"firefox\"}"
     );
     assert_eq!(sealed.len(), 1 + 24 + 256 + 16, "padded");
 
     // The server knows the channel but not the secret.
     let guess = PairingCode::new("CHANNEL").unwrap();
-    assert_eq!(guess.open_device_info(&sealed).unwrap_err(), Error::Decrypt);
-    // A sealed blob cannot be replayed on another channel, even with the same secret.
-    let other_channel =
-        PairingCode::parse(&code.to_string().replacen("CHANNEL", "OTHER", 1)).unwrap();
     assert_eq!(
-        other_channel.open_device_info(&sealed).unwrap_err(),
+        guess
+            .open_device_info(Role::NewDevice, &sealed)
+            .unwrap_err(),
         Error::Decrypt
     );
     let mut tampered = sealed.clone();
     *tampered.last_mut().unwrap() ^= 1;
     assert_eq!(
-        typed.open_device_info(&tampered).unwrap_err(),
+        typed
+            .open_device_info(Role::NewDevice, &tampered)
+            .unwrap_err(),
         Error::Decrypt
     );
 }

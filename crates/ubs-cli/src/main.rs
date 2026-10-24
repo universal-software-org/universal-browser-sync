@@ -10,7 +10,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
-use ubs_client::{Client, NewDevicePairing, PairingProgress, Session};
+use ubs_client::{Client, JoinedPairing, Session, parse_pairing_link};
 use ubs_crypto::AccountKey;
 use ubs_proto::{Browser, DeviceMeta};
 
@@ -65,17 +65,19 @@ enum Command {
         #[arg(long)]
         revoke_others: bool,
     },
-    /// Add this machine as a new device by pairing with a signed-in device.
-    PairNew {
+    /// Show a pairing code for a new device, then approve it with the number it shows.
+    PairOffer {
+        /// The number the new device shows (otherwise it is read from stdin).
         #[arg(long)]
-        server: String,
+        sas: Option<String>,
     },
-    /// Approve a pairing code shown on a new device.
-    PairApprove {
-        code: String,
-        /// Skip the prompt to compare codes (for scripts and tests).
+    /// Add this machine as a new device by joining a code shown on a signed-in device.
+    PairJoin {
+        /// Needed for a bare code; a link carries its server.
         #[arg(long)]
-        yes: bool,
+        server: Option<String>,
+        /// The pairing code or link.
+        code: String,
     },
     /// List the account's devices.
     Devices,
@@ -117,6 +119,7 @@ enum Command {
 #[derive(Serialize, Deserialize)]
 struct SavedSession {
     server: String,
+    login: String,
     device_id: String,
     device_token: String,
     account_key: String,
@@ -132,6 +135,7 @@ fn device() -> DeviceMeta {
 fn save(path: &PathBuf, server: &str, s: &Session) -> anyhow::Result<()> {
     let saved = SavedSession {
         server: server.into(),
+        login: s.login.clone(),
         device_id: s.device_id.clone(),
         device_token: s.device_token.clone(),
         account_key: STANDARD.encode(s.account_key.as_bytes()),
@@ -149,6 +153,7 @@ fn load(path: &PathBuf) -> anyhow::Result<Session> {
         serde_json::from_slice(&std::fs::read(path).context("no session; run signup or login")?)?;
     Ok(Session {
         client: Client::new(&saved.server).with_token(&saved.device_token),
+        login: saved.login,
         device_id: saved.device_id,
         device_token: saved.device_token,
         account_key: AccountKey::from_slice(&STANDARD.decode(saved.account_key)?)?,
@@ -205,43 +210,60 @@ async fn main() -> anyhow::Result<()> {
                 .await?;
             println!("Passphrase changed.");
         }
-        Command::PairNew { server } => {
-            let mut pairing = NewDevicePairing::start(Client::new(&server), device()).await?;
-            println!("Pairing code: {}", pairing.code);
-            let mut shown = false;
-            loop {
-                match pairing.poll().await? {
-                    PairingProgress::Waiting => {}
-                    PairingProgress::Joined { sas } if !shown => {
-                        println!("Confirm the other device shows: {sas}");
-                        shown = true;
-                    }
-                    PairingProgress::Joined { .. } => {}
-                    PairingProgress::Done(session, _) => {
-                        println!("Paired.");
-                        save(&cli.session, &server, &session)?;
-                        break;
-                    }
-                }
+        Command::PairOffer { sas } => {
+            let session = load(&cli.session)?;
+            let mut offer = session.offer_pairing(device()).await?;
+            println!(
+                "Pairing link: {}\nPairing code: {}",
+                offer.link(),
+                offer.code
+            );
+            while !offer.poll().await? {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             }
-        }
-        Command::PairApprove { code, yes } => {
-            let session = load(&cli.session)?;
-            let approval = session.join_pairing(&code).await?;
-            let name = approval
+            let name = offer
                 .new_device
                 .as_ref()
                 .map_or("Unnamed device", |d| d.name.as_str());
-            println!("New device: {name}\nCode: {}", approval.sas());
-            if !yes {
-                eprint!("Does the new device show the same code? [y/N] ");
-                let mut answer = String::new();
-                std::io::stdin().read_line(&mut answer)?;
-                anyhow::ensure!(answer.trim().eq_ignore_ascii_case("y"), "pairing cancelled");
+            println!("{name} wants to join.");
+            let typed = match sas {
+                Some(sas) => sas,
+                None => {
+                    eprint!("Enter the number it shows: ");
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line)?;
+                    line
+                }
+            };
+            if !offer.check_sas(&typed) {
+                offer.cancel().await?;
+                anyhow::bail!("wrong number; pairing cancelled");
             }
-            approval.approve().await?;
+            offer.approve().await?;
             println!("Approved.");
+        }
+        Command::PairJoin { server, code } => {
+            let (linked, code) = parse_pairing_link(&code);
+            let server = server
+                .as_deref()
+                .or(linked)
+                .context("give --server or the pairing link")?
+                .to_owned();
+            let pairing = JoinedPairing::join(Client::new(&server), code, device()).await?;
+            println!(
+                "Joining {}'s account from {}.\nEnter this number on the other device: {}",
+                pairing.offer.login,
+                pairing.offer.device.name,
+                pairing.sas()
+            );
+            let session = loop {
+                if let Some((session, _)) = pairing.poll().await? {
+                    break session;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            };
+            println!("Paired.");
+            save(&cli.session, &server, &session)?;
         }
         Command::Devices => {
             for d in load(&cli.session)?.devices().await? {

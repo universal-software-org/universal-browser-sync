@@ -7,6 +7,7 @@ import { brandTitle, busy, h, render, timeAgo } from '@/lib/dom';
 import { knownServers } from '@/lib/known-servers';
 import { renderViews } from '@/lib/data-views';
 import { OPTIONAL_PERMISSIONS, type OptionalPermission, availableCollections } from '@/lib/optional-permissions';
+import { parsePairingLink } from '@/lib/pairing-link';
 import { scanQr } from '@/lib/qr-scan';
 import type { Registration, ServerCheck } from '@/background/server';
 import { type Credentials, type SignedInStatus, WRONG_LOGIN, send } from '@/lib/messages';
@@ -238,94 +239,129 @@ async function renderCollectionToggles(): Promise<HTMLElement> {
   );
 }
 
-/** Existing device: approve a new one by its pairing code. */
+const PAIRING_WARNING =
+  "Anyone who scans this can ask to join your account. Don't show it on a call or screen share.";
+
+/** Signed-in device: show a code for a new device, then check the number it shows. */
 function renderAddDevice(onAdded: () => void): HTMLElement {
   const section = h('fieldset', { className: 'stack' });
-  const showForm = () => {
-    const code = h('input', {
-      type: 'text',
-      placeholder: 'Code shown on the new device',
-      required: true,
-      autocomplete: 'off',
-    });
+  const legend = () => h('legend', { textContent: 'Add a device' });
+  let stopped = true;
+  const stop = () => {
+    stopped = true;
+  };
+  const cancelOffer = () => {
+    stop();
+    void send('offerCancel', {}).catch(() => undefined);
+  };
+
+  const showStart = (note = '') => {
+    stop();
     const error = h('div', { className: 'error' });
-    const scanButton = h('button', { type: 'button', textContent: 'Scan QR code' });
-    const scanner = h('div', { className: 'scanner', hidden: true });
-    const video = h('video', { playsInline: true, muted: true });
-    const scanCancel = h('button', { type: 'button', textContent: 'Cancel scan' });
-    scanner.append(video, scanCancel);
-    const form = h(
-      'form',
-      {},
-      h('label', {}, 'Pairing code', code),
-      h('div', { className: 'row' }, h('button', { type: 'submit', textContent: 'Continue' }), scanButton),
-      scanner,
-      error,
-    );
-    let scanning: AbortController | undefined;
-    const stopScan = () => {
-      scanning?.abort();
-      scanning = undefined;
-      scanner.hidden = true;
-      scanButton.hidden = false;
-    };
-    scanButton.onclick = () => {
-      error.textContent = '';
-      scanning = new AbortController();
-      scanner.hidden = false;
-      scanButton.hidden = true;
-      const { signal } = scanning;
-      scanQr(video, signal).then(
-        (text) => {
-          stopScan();
-          code.value = text.trim();
-          form.requestSubmit();
-        },
-        (err: unknown) => {
-          stopScan();
-          if (!signal.aborted) error.textContent = cameraMessage(err);
-        },
-      );
-    };
-    scanCancel.onclick = stopScan;
-    form.onsubmit = (e) => {
-      e.preventDefault();
-      stopScan();
-      void busy(form, error, async () => showConfirm(await send('pairJoin', { code: code.value })));
-    };
+    const start = h('button', { className: 'primary', type: 'button', textContent: 'Show a code for a new device' });
+    start.onclick = () => void busy(start, error, async () => showCode(await send('offerStart', {})));
     render(
       section,
-      h('legend', { textContent: 'Add a device' }),
+      legend(),
+      note ? h('p', { textContent: note }) : null,
       h('p', {
         className: 'muted',
-        textContent: 'On the new device, choose "Pair with a device" and enter its code here.',
+        textContent: 'On the new device, choose "Pair with a device" and scan or type the code shown here.',
       }),
-      form,
-    );
-  };
-  const showConfirm = ({ sas, deviceName }: { sas: string; deviceName: string }) => {
-    const error = h('div', { className: 'error' });
-    const approve = h('button', { className: 'primary', textContent: 'Codes match, add device' });
-    const cancel = h('button', { textContent: 'Cancel' });
-    const buttons = h('div', { className: 'row' }, approve, cancel);
-    approve.onclick = () =>
-      void busy(buttons, error, async () => {
-        await send('pairApprove', {});
-        render(section, h('legend', { textContent: 'Add a device' }), h('p', { textContent: `Added ${deviceName}.` }));
-        onAdded();
-      });
-    cancel.onclick = () => void send('pairCancel', {}).then(showForm);
-    render(
-      section,
-      h('legend', { textContent: 'Add a device' }),
-      h('p', {}, 'Check that ', h('strong', { textContent: deviceName }), ' shows this code:'),
-      h('div', { className: 'sas', textContent: formatSas(sas) }),
-      h('p', { className: 'muted', textContent: 'If it differs, cancel: someone may be interfering.' }),
-      buttons,
+      h('div', { className: 'row' }, start),
       error,
     );
   };
-  showForm();
+
+  const showCode = ({ code, link, expires }: { code: string; link: string; expires: number }) => {
+    const countdown = h('p', { className: 'muted' });
+    const status = h('p', { className: 'muted', textContent: 'Waiting for the new device…' });
+    const error = h('div', { className: 'error' });
+    const cancel = h('button', { type: 'button', textContent: 'Cancel', onclick: () => (cancelOffer(), showStart()) });
+    render(
+      section,
+      legend(),
+      h('p', { textContent: 'On the new device, choose "Pair with a device" and scan this code:' }),
+      qrFor(link),
+      h('p', { className: 'error', textContent: PAIRING_WARNING }),
+      h('p', { className: 'muted', textContent: 'Or enter this code there, with this server:' }),
+      h('div', { className: 'pairing-code', textContent: code }),
+      h('div', { className: 'row' }, copyButton(code), cancel),
+      countdown,
+      status,
+      error,
+    );
+    stopped = false;
+    stopPolling = stop;
+    const showTimeLeft = () => {
+      if (stopped) return;
+      const left = Math.ceil((expires - Date.now()) / 1000);
+      if (left <= 0) return expired();
+      countdown.textContent = `Code expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+      setTimeout(showTimeLeft, 1000);
+    };
+    showTimeLeft();
+    const tick = async () => {
+      if (stopped) return;
+      try {
+        const progress = await send('offerPoll', {});
+        if (stopped) return;
+        if (progress.state === 'joined') return showConfirm(progress.deviceName);
+        if (progress.state === 'gone' || progress.state === 'none') return expired();
+        error.textContent = '';
+      } catch (err) {
+        error.textContent = message(err);
+      }
+      setTimeout(() => void tick(), POLL_MS);
+    };
+    void tick();
+  };
+
+  const expired = () => {
+    cancelOffer();
+    showStart('That code has expired.');
+  };
+
+  const showConfirm = (deviceName: string) => {
+    const sas = h('input', {
+      type: 'text',
+      inputMode: 'numeric',
+      autocomplete: 'off',
+      required: true,
+      maxLength: 7,
+      placeholder: '123 456',
+    });
+    const error = h('div', { className: 'error' });
+    const approve = h('button', { className: 'primary', type: 'submit', textContent: 'Add device' });
+    const cancel = h('button', { type: 'button', textContent: 'Cancel', onclick: () => (cancelOffer(), showStart()) });
+    const form = h(
+      'form',
+      { className: 'stack' },
+      h('p', {}, h('strong', { textContent: deviceName }), ' wants to join your account.'),
+      h('label', {}, 'Enter the 6-digit number it shows', sas),
+      h('div', { className: 'row' }, approve, cancel),
+      error,
+    );
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      void busy(form, error, async () => {
+        const result = await send('offerConfirm', { sas: sas.value });
+        if (result.state === 'wrong') {
+          sas.value = '';
+          throw new Error(`That isn't the number it shows. ${result.left} ${result.left === 1 ? 'try' : 'tries'} left.`);
+        }
+        stop();
+        if (result.state === 'cancelled') return showStart('Too many wrong numbers, so the pairing was cancelled.');
+        render(section, legend(), h('p', { textContent: `Added ${result.deviceName}.` }));
+        onAdded();
+      });
+    };
+    stop();
+    render(section, legend(), form);
+    sas.focus();
+  };
+
+  showStart();
   return section;
 }
 
@@ -783,34 +819,121 @@ function renderRecoveryKey(recoveryKey: string): void {
   );
 }
 
-/** New device: show a code for a signed-in device to approve. */
+/** New device: join a code shown on a signed-in device. */
 function renderPairNew(): void {
+  stopPolling?.();
+  const code = h('input', {
+    type: 'text',
+    placeholder: 'Code shown on your other device',
+    required: true,
+    autocomplete: 'off',
+    spellcheck: false,
+  });
   const serverUrl = serverField();
   const server = serverBlock(serverUrl);
   const deviceName = deviceNameField();
   const replace = replaceLocalField();
   const error = h('div', { className: 'error' });
+  const submit = h('button', { className: 'primary', type: 'submit', textContent: 'Continue' });
+  const scanButton = h('button', { type: 'button', textContent: 'Scan QR code' });
+  const scanner = h('div', { className: 'scanner', hidden: true });
+  const video = h('video', { playsInline: true, muted: true });
+  const scanCancel = h('button', { type: 'button', textContent: 'Cancel scan' });
+  scanner.append(video, scanCancel);
   const form = h(
     'form',
     {},
+    h('label', {}, 'Pairing code', code),
+    h('div', { className: 'row' }, scanButton),
+    scanner,
     server.element,
     h('label', {}, 'Name for this device', deviceName),
     replace.element,
-    h('button', { className: 'primary', type: 'submit', textContent: 'Get pairing code' }),
+    h('div', { className: 'row' }, submit),
     error,
   );
+
+  /** A link carries its server: fill it in, so only the code needs typing otherwise. */
+  const useLink = (): string => {
+    const parsed = parsePairingLink(code.value);
+    if (parsed.serverUrl && parsed.serverUrl !== serverUrl.value) {
+      serverUrl.value = parsed.serverUrl;
+      serverUrl.dispatchEvent(new Event('input'));
+      serverUrl.dispatchEvent(new Event('change'));
+    }
+    return parsed.code;
+  };
+  const labelSubmit = () => {
+    let host = '';
+    try {
+      host = new URL(serverUrl.value).host;
+    } catch {
+      // not a URL yet
+    }
+    submit.textContent = host ? `Continue to ${host}` : 'Continue';
+  };
+  code.addEventListener('change', () => {
+    try {
+      useLink();
+      error.textContent = '';
+    } catch (err) {
+      error.textContent = message(err);
+    }
+    labelSubmit();
+  });
+  serverUrl.addEventListener('input', labelSubmit);
+
+  let scanning: AbortController | undefined;
+  const stopScan = () => {
+    scanning?.abort();
+    scanning = undefined;
+    scanner.hidden = true;
+    scanButton.hidden = false;
+  };
+  scanButton.onclick = () => {
+    error.textContent = '';
+    scanning = new AbortController();
+    scanner.hidden = false;
+    scanButton.hidden = true;
+    const { signal } = scanning;
+    scanQr(video, signal).then(
+      (text) => {
+        stopScan();
+        code.value = text.trim();
+        code.dispatchEvent(new Event('change'));
+        // Asking for the server's permission needs a click, so the user continues from here.
+        submit.focus();
+      },
+      (err: unknown) => {
+        stopScan();
+        if (!signal.aborted) error.textContent = cameraMessage(err);
+      },
+    );
+  };
+  scanCancel.onclick = stopScan;
+
   form.onsubmit = (e) => {
     e.preventDefault();
+    stopScan();
+    let pairingCode: string;
+    try {
+      pairingCode = useLink();
+    } catch (err) {
+      error.textContent = message(err);
+      return;
+    }
     if (!replace.confirmed()) return;
+    // permissions.request must run synchronously inside the click's user gesture.
     const access = requestServerAccess(serverUrl.value, replace.checkbox.checked);
     void busy(form, error, async () => {
       await access;
-      const request = {
+      const offer = await send('joinStart', {
         serverUrl: serverUrl.value,
+        code: pairingCode,
         deviceName: deviceName.value.trim(),
         replaceLocal: replace.checkbox.checked,
-      };
-      showCode(await send('pairStart', request), request);
+      });
+      showAccount(offer);
     });
   };
   render(
@@ -818,76 +941,66 @@ function renderPairNew(): void {
     h('h1', { textContent: 'Pair with a device' }),
     h('p', {
       className: 'muted',
-      textContent: 'Adds this browser using a device that is already signed in. No passphrase needed.',
+      textContent:
+        'Adds this browser using a device that is already signed in. On that device, open these settings and choose "Show a code for a new device". No passphrase needed.',
     }),
     form,
     otherWays('pair'),
   );
+  labelSubmit();
 
-  const showCode = (
-    { code, expires }: { code: string; expires: number },
-    request: Parameters<typeof send<'pairStart'>>[1],
-  ) => {
-    const status = h('p', { className: 'muted', textContent: 'Waiting for your other device…' });
-    const countdown = h('p', { className: 'muted' });
-    const renew = h('button', { className: 'primary', textContent: 'Get a new code', hidden: true });
-    const sasBox = h('div', {});
+  const showAccount = ({ login, deviceName: from }: { login: string; deviceName: string }) => {
+    const error = h('div', { className: 'error' });
+    const join = h('button', { className: 'primary', textContent: 'Join' });
+    const cancel = h('button', { textContent: 'Cancel', onclick: () => void send('joinCancel', {}).then(renderPairNew) });
+    const buttons = h('div', { className: 'row' }, join, cancel);
+    join.onclick = () => void busy(buttons, error, async () => showSas((await send('joinAccept', {})).sas, from));
+    render(
+      root,
+      h('h1', { textContent: 'Pair with a device' }),
+      h('p', {}, 'Join ', h('strong', { textContent: login }), "'s account from ", h('strong', { textContent: from }), '?'),
+      h('p', { className: 'muted', textContent: "Only join if it's your account and you started this yourself." }),
+      buttons,
+      error,
+    );
+  };
+
+  const showSas = (sas: string, from: string) => {
+    const status = h('p', { className: 'muted', textContent: 'Waiting for approval…' });
     const error = h('div', { className: 'error' });
     const cancel = h('button', {
       textContent: 'Cancel',
-      onclick: () => void send('pairCancel', {}).then(renderPairNew),
+      onclick: () => void send('joinCancel', {}).then(renderPairNew),
     });
     render(
       root,
       h('h1', { textContent: 'Pair with a device' }),
-      h('p', { textContent: 'On a signed-in device, open these settings, choose "Add a device" and enter:' }),
-      h('div', { className: 'pairing-code', textContent: code }),
-      h('div', { className: 'row' }, copyButton(code)),
-      qrFor(code),
-      countdown,
+      h('p', {}, 'Enter this number on ', h('strong', { textContent: from }), ':'),
+      h('div', { className: 'sas', textContent: formatSas(sas) }),
       status,
-      sasBox,
       error,
-      h('div', { className: 'row' }, cancel, renew),
+      h('div', { className: 'row' }, cancel),
     );
-
     let stopped = false;
     stopPolling = () => (stopped = true);
-    const expire = () => {
-      stopped = true;
-      void send('pairCancel', {}).catch(() => undefined);
-      countdown.textContent = 'This code has expired.';
-      status.textContent = '';
-      sasBox.replaceChildren();
-      renew.hidden = false;
-    };
-    renew.onclick = () =>
-      void busy(root, error, async () => {
-        showCode(await send('pairStart', request), request);
-      });
-    const showTimeLeft = () => {
-      if (stopped) return;
-      const left = Math.ceil((expires - Date.now()) / 1000);
-      if (left <= 0) return expire();
-      countdown.textContent = `Code expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
-      setTimeout(showTimeLeft, 1000);
-    };
-    showTimeLeft();
     const tick = async () => {
       if (stopped) return;
       try {
-        const progress = await send('pairPoll', {});
+        const progress = await send('joinPoll', {});
         if (progress.state === 'done') {
           stopped = true;
           return void refresh();
         }
-        if (progress.state === 'joined' && progress.sas) {
-          status.textContent = 'Your other device should show this code. If it does, approve there.';
-          render(sasBox, h('div', { className: 'sas', textContent: formatSas(progress.sas) }));
+        if (progress.state === 'gone' || progress.state === 'none') {
+          stopped = true;
+          status.textContent = '';
+          error.textContent = 'The other device cancelled, or the code expired.';
+          cancel.textContent = 'Start over';
+          return;
         }
+        error.textContent = '';
       } catch (err) {
         error.textContent = message(err);
-        if (/not.?found/i.test(message(err))) return; // expired or cancelled
       }
       setTimeout(() => void tick(), POLL_MS);
     };
@@ -950,7 +1063,7 @@ function formatSas(sas: string): string {
   return `${sas.slice(0, 3)} ${sas.slice(3)}`;
 }
 
-/** QR code of the pairing code, for phones and future mobile clients. */
+/** QR code of the pairing link, for the new device to scan. */
 function qrFor(text: string): Node {
   const qr = qrcode(0, 'M');
   qr.addData(text);

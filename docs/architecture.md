@@ -64,7 +64,7 @@ can share one database behind a load balancer with no sticky sessions.
 **Layers**, in request order:
 
 1. Rate limiting (per client IP, with a stricter budget for sign-up, login,
-   recovery and opening a pairing) and metrics.
+   recovery and joining a pairing) and metrics.
 2. Body-size limit.
 3. Authentication: an `Authorization: Bearer` device token, looked up by its
    SHA-256 hash. Failed passphrase checks are additionally throttled per
@@ -95,7 +95,7 @@ apply the same way (monotonic timestamps, quota accounting) live in
 | `collections` | Name and last-modified time per account and collection |
 | `records` | `(account, collection, id)` → ciphertext, timestamp, tombstone flag, optional expiry |
 | `commands` | Encrypted send-tab messages waiting for a target device |
-| `pairing_channels` | Short-lived relay for adding a device (five minutes): public keys, the new device's sealed name and the hash of its self-made token |
+| `pairing_channels` | Short-lived relay for adding a device (two minutes): public keys, both sides' sealed details, the hash of the join token and of the new device's self-made token |
 | `invites` | Hashed single-use sign-up codes |
 
 **Concurrency.** Writes lock the account row, which serialises writers per
@@ -174,11 +174,12 @@ Two routes, both ending with the new device holding the account key:
 
 - **Passphrase**: the new device fetches the salt, derives keys, logs in and
   unwraps the account key the server stored.
-- **Pairing**: the new device opens a channel on the server and shows a code.
-  An existing device enters it; both derive a shared key from an X25519
-  exchange mixed with a secret in the code, which the server never sees, and
-  compare a six-digit check code. The existing device then seals the account
-  key through the relay. See [crypto.md](crypto.md#device-pairing).
+- **Pairing**: a signed-in device opens a channel on the server and shows a
+  code (and a QR code of a link to it). The new device scans or types it; both
+  derive a shared key from an X25519 exchange mixed with a secret in the code,
+  which the server never sees. The new device shows a six-digit check code that
+  the user types on the signed-in device, which then seals the account key
+  through the relay. See [crypto.md](crypto.md#device-pairing).
 
 A printable **recovery key** is a third route back in if the passphrase is
 forgotten.

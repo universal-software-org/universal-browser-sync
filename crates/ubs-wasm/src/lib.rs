@@ -188,6 +188,15 @@ impl PairingCode {
             .map_err(js_err)
     }
 
+    /// A fresh secret for an offer; [`assign`](Self::assign) the server's channel ID once known.
+    pub fn generate() -> PairingCode {
+        PairingCode(p::PairingCode::generate())
+    }
+
+    pub fn assign(&mut self, channel_id: &str) -> Result<(), JsError> {
+        self.0.assign(channel_id).map_err(js_err)
+    }
+
     pub fn parse(input: &str) -> Result<PairingCode, JsError> {
         p::PairingCode::parse(input)
             .map(PairingCode)
@@ -204,15 +213,37 @@ impl PairingCode {
         self.0.to_string()
     }
 
-    /// Seals the new device's name and browser under a key from this code's secret.
-    #[wasm_bindgen(js_name = sealDeviceInfo)]
-    pub fn seal_device_info(&self, plaintext: &[u8]) -> Vec<u8> {
-        self.0.seal_device_info(plaintext)
+    /// What the new device presents to join; the existing device registers its SHA-256.
+    #[wasm_bindgen(js_name = joinToken)]
+    pub fn join_token(&self) -> String {
+        self.0.join_token()
     }
 
+    /// Seals what one side tells the other about itself, under a key from this
+    /// code's secret. `is_new_device` names the side that seals.
+    #[wasm_bindgen(js_name = sealDeviceInfo)]
+    pub fn seal_device_info(&self, is_new_device: bool, plaintext: &[u8]) -> Vec<u8> {
+        self.0.seal_device_info(role(is_new_device), plaintext)
+    }
+
+    /// `is_new_device` names the side that sealed it.
     #[wasm_bindgen(js_name = openDeviceInfo)]
-    pub fn open_device_info(&self, envelope: &[u8]) -> Result<Vec<u8>, JsError> {
-        self.0.open_device_info(envelope).map_err(js_err)
+    pub fn open_device_info(
+        &self,
+        is_new_device: bool,
+        envelope: &[u8],
+    ) -> Result<Vec<u8>, JsError> {
+        self.0
+            .open_device_info(role(is_new_device), envelope)
+            .map_err(js_err)
+    }
+}
+
+fn role(is_new_device: bool) -> p::Role {
+    if is_new_device {
+        p::Role::NewDevice
+    } else {
+        p::Role::ExistingDevice
     }
 }
 
@@ -241,13 +272,8 @@ impl PairingKeypair {
         let peer: [u8; 32] = peer_public
             .try_into()
             .map_err(|_| js_err(c::Error::MalformedKey))?;
-        let role = if is_new_device {
-            p::Role::NewDevice
-        } else {
-            p::Role::ExistingDevice
-        };
         self.0
-            .finish(role, &code.0, &peer)
+            .finish(role(is_new_device), &code.0, &peer)
             .map(PairingChannel)
             .map_err(js_err)
     }

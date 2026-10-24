@@ -17,7 +17,7 @@ pub mod rules;
 
 use ubs_proto::{
     AccountKeys, CollectionInfo, Command, Device, KdfParams, NewPassphrase, PairingJoined,
-    PairingView, Record, RecordOrder, RecordUpload,
+    PairingResult, PairingStatus, Record, RecordOrder, RecordUpload,
 };
 use uuid::Uuid;
 
@@ -235,35 +235,34 @@ pub trait CommandStore {
 }
 
 pub trait PairingStore {
-    /// Opens a channel; returns its expiry in unix milliseconds.
-    fn create_pairing(
-        &self,
-        id: &str,
-        secret_hash: &[u8],
-        public_key: &[u8],
-        token_hash: &[u8],
-        ttl_secs: i64,
-    ) -> impl Future<Output = ApiResult<i64>> + Send;
-    /// False if the channel is unknown, expired or the secret is wrong.
-    fn set_pairing_meta(
-        &self,
-        id: &str,
-        secret_hash: &[u8],
-        meta: &[u8],
-    ) -> impl Future<Output = ApiResult<bool>> + Send;
-    /// The channel's state; once complete, hands it out and deletes the channel.
-    fn poll_pairing(
-        &self,
-        id: &str,
-        secret_hash: &[u8],
-    ) -> impl Future<Output = ApiResult<Option<PairingView>>> + Send;
-    fn join_pairing(
+    /// Opens a channel offered by a signed-in device; returns its expiry in unix milliseconds.
+    #[allow(clippy::too_many_arguments)]
+    fn offer_pairing(
         &self,
         id: &str,
         account_id: Uuid,
         device_id: Uuid,
+        join_hash: &[u8],
         public_key: &[u8],
+        meta: &[u8],
+        ttl_secs: i64,
+    ) -> impl Future<Output = ApiResult<i64>> + Send;
+    /// Binds a new device to the channel. Not found if the channel is unknown or
+    /// expired or the join hash is wrong; a conflict if another device joined first.
+    fn join_pairing(
+        &self,
+        id: &str,
+        join_hash: &[u8],
+        public_key: &[u8],
+        token_hash: &[u8],
+        meta: &[u8],
     ) -> impl Future<Output = ApiResult<PairingJoined>> + Send;
+    /// What the offering device sees; `None` if the channel is unknown, expired or not its own.
+    fn pairing_status(
+        &self,
+        id: &str,
+        device_id: Uuid,
+    ) -> impl Future<Output = ApiResult<Option<PairingStatus>>> + Send;
     /// Stores the sealed key and registers the new device.
     fn complete_pairing(
         &self,
@@ -273,6 +272,19 @@ pub trait PairingStore {
         sealed: &[u8],
         max_devices: i64,
     ) -> impl Future<Output = ApiResult<()>> + Send;
+    /// Deletes a channel its offering device gives up on; false if there was none.
+    fn cancel_pairing(
+        &self,
+        id: &str,
+        device_id: Uuid,
+    ) -> impl Future<Output = ApiResult<bool>> + Send;
+    /// What the new device sees; once approved, hands it out and deletes the
+    /// channel. `None` if the channel is unknown or expired or the token is wrong.
+    fn pairing_result(
+        &self,
+        id: &str,
+        token_hash: &[u8],
+    ) -> impl Future<Output = ApiResult<Option<PairingResult>>> + Send;
 }
 
 pub trait OpsStore {

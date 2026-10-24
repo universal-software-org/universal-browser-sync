@@ -28,8 +28,8 @@ encryption and merging; a Rust server stores only ciphertext.
    **recovery key** it shows: it is the only way back in if you forget the
    passphrase.
 3. On your other browsers, either sign in with the passphrase or choose
-   **Pair with a device** and approve the code from a browser that is already
-   signed in.
+   **Pair with a device** and scan (or type) the code that a signed-in browser
+   shows under **Add a device**.
 
 What syncs, per device (each can be switched off in settings):
 

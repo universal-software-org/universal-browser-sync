@@ -345,56 +345,69 @@ test('the options page shows the account bookmarks and history', async () => {
   await expect(popup.getByRole('tab', { name: 'History' })).toHaveAttribute('aria-selected', 'true');
 });
 
-test('pairing: Chromium joins as a new device, approved from the CLI', async () => {
+test('pairing: Chromium shows a code, the CLI joins with its link', async () => {
   const server = process.env.UBS_E2E_SERVER!;
-  const login = `e2e-pair-new-${Date.now()}@example.com`;
+  const login = `e2e-pair-offer-${Date.now()}@example.com`;
+  const extensionUrl = await signUpInBrowser(server, login);
   const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
-  ubs(session, 'signup', '--server', server, '--login', login);
 
-  const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
   const options = await context.newPage();
-  await options.goto(`chrome-extension://${new URL(worker.url()).host}/options.html`);
-  await options.getByRole('button', { name: 'Pair with a device' }).click();
-  await options.getByLabel('Server').fill(server);
-  await options.getByRole('button', { name: 'Get pairing code' }).click();
-  const code = (await options.locator('.pairing-code').textContent())!.trim();
+  await options.goto(`${extensionUrl}/options.html`);
+  await options.getByRole('button', { name: 'Show a code for a new device' }).click();
   await expect(options.locator('.qr svg')).toBeVisible();
+  await expect(options.getByText(/Anyone who scans this can ask to join your account/)).toBeVisible();
+  const code = (await options.locator('.pairing-code').textContent())!.trim();
 
-  const approve = ubsLive(session, 'pair-approve', code);
-  const sas = await approve.waitFor(/Code: (\d{6})/);
-  // The browser shows the same short code before the user approves on the CLI.
-  await expect(options.locator('.sas')).toHaveText(`${sas.slice(0, 3)} ${sas.slice(3)}`);
-  approve.child.stdin.write('y\n');
-  expect(await approve.exited).toBe(0);
-  await expect(options.getByText(`Signed in as ${login}`)).toBeVisible({ timeout: 20_000 });
+  const joining = ubsLive(session, 'pair-join', `${server}/pair#${code}`);
+  expect(await joining.waitFor(/Joining (\S+)'s account/)).toBe(login);
+  const sas = await joining.waitFor(/Enter this number on the other device: (\d{6})/);
+  await expect(options.getByText(/wants to join your account/)).toBeVisible();
+  const number = options.getByLabel('Enter the 6-digit number it shows');
+  // A wrong number costs one of three tries.
+  await number.fill(String((Number(sas) + 1) % 1_000_000).padStart(6, '0'));
+  await options.getByRole('button', { name: 'Add device' }).click();
+  await expect(options.getByText(/2 tries left/)).toBeVisible();
+  await number.fill(`${sas.slice(0, 3)} ${sas.slice(3)}`);
+  await options.getByRole('button', { name: 'Add device' }).click();
+  await expect(options.getByText(/^Added /)).toBeVisible();
+
+  expect(await joining.exited).toBe(0);
+  expect(ubs(session, 'devices')).toContain('E2E Chromium');
 });
 
 for (const entry of ['typed', 'scanned'] as const) {
-  test(`pairing: the CLI joins as a new device, approved in Chromium (code ${entry})`, async () => {
+  test(`pairing: the CLI shows a code, Chromium joins (code ${entry})`, async () => {
     const server = process.env.UBS_E2E_SERVER!;
-    const login = `e2e-pair-approve-${entry}-${Date.now()}@example.com`;
-    const extensionUrl = await signUpInBrowser(server, login);
+    const login = `e2e-pair-join-${entry}-${Date.now()}@example.com`;
     const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+    ubs(session, 'signup', '--server', server, '--login', login);
 
-    const pairing = ubsLive(session, 'pair-new', '--server', server);
-    const code = await pairing.waitFor(/Pairing code: (\S+)/);
+    const offer = ubsLive(session, 'pair-offer');
+    const link = await offer.waitFor(/Pairing link: (\S+)/);
+    const code = await offer.waitFor(/Pairing code: (\S+)/);
+    const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
     const options = await context.newPage();
-    await options.goto(`${extensionUrl}/options.html`);
+    await options.goto(`chrome-extension://${new URL(worker.url()).host}/options.html`);
+    await options.getByRole('button', { name: 'Pair with a device' }).click();
     if (entry === 'typed') {
       await options.getByLabel('Pairing code').fill(code);
-      await options.getByRole('button', { name: 'Continue' }).click();
+      await options.getByLabel('Server').fill(server);
     } else {
       // Chromium on Linux has no native QR detector, so this runs ZXing from the extension.
-      showOnCamera(code);
+      showOnCamera(link);
       await options.getByRole('button', { name: 'Scan QR code' }).click();
+      // The link carries the server, so nothing needs typing.
+      await expect(options.getByLabel('Server')).toHaveValue(server);
     }
-    const shown = (await options.locator('.sas').textContent())!.replace(/\s/g, '');
-    expect(await pairing.waitFor(/Confirm the other device shows: (\d{6})/)).toBe(shown);
-    await options.getByRole('button', { name: 'Codes match, add device' }).click();
-    await expect(options.getByText(/^Added /)).toBeVisible();
+    await options.getByRole('button', { name: /^Continue to / }).click();
 
-    expect(await pairing.exited).toBe(0);
-    expect(ubs(session, 'devices')).toContain('E2E Chromium');
+    await expect(options.getByText(/'s account from /)).toContainText(login);
+    await options.getByRole('button', { name: 'Join', exact: true }).click();
+    const shown = (await options.locator('.sas').textContent())!.replace(/\s/g, '');
+    await offer.waitFor(/wants to join/);
+    offer.child.stdin.write(`${shown}\n`);
+    expect(await offer.exited).toBe(0);
+    await expect(options.getByText(`Signed in as ${login}`)).toBeVisible({ timeout: 20_000 });
   });
 }
 

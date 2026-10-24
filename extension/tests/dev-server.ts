@@ -11,7 +11,7 @@ export interface DevServer {
 }
 
 export async function startDevServer(): Promise<DevServer> {
-  execFileSync('cargo', ['build', '--release', '-q', '-p', 'ubs-server', '--example', 'dev_server', '-p', 'ubs-cli'], {
+  execFileSync('cargo', ['build', '--release', '-q', '-p', 'ubs-server', '--example', 'dev_server', '-p', 'ubs-cli', '--bin', 'ubs'], {
     cwd: repoRoot,
     stdio: 'inherit',
   });

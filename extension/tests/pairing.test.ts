@@ -3,13 +3,14 @@ import { fakeBrowser } from 'wxt/testing/fake-browser';
 
 import { SyncClient } from '@/api/client';
 import { AccountManager } from '@/background/account';
-import { ApprovalFlow, NewDeviceFlow } from '@/background/pairing';
+import { JoinFlow, OfferFlow } from '@/background/pairing';
 import { LoginKeys, generateSalt } from '@/crypto';
 import { fromBase64, toBase64 } from '@/lib/bytes';
 import { openDevices } from '@/lib/device-meta';
+import { parsePairingLink } from '@/lib/pairing-link';
 import { accountItem } from '@/lib/storage';
 
-import { FAST_KDF, PASSPHRASE, addDevice, serverUrl, signupDevice, uniqueLogin } from './helpers';
+import { FAST_KDF, PASSPHRASE, serverUrl, signupDevice, uniqueLogin } from './helpers';
 
 const creds = (login: string, passphrase = PASSPHRASE) => ({
   serverUrl: serverUrl(),
@@ -18,19 +19,34 @@ const creds = (login: string, passphrase = PASSPHRASE) => ({
   deviceName: 'Test browser',
 });
 
+const offerMeta = (login: string) => ({ login, name: 'Desktop', browser: 'firefox' as const });
+
+/** An offer from `existing` and a new device that joined it. */
+async function offerAndJoin(existing: Awaited<ReturnType<typeof signupDevice>>, name = 'New laptop') {
+  const offer = await OfferFlow.start(existing.client, serverUrl(), offerMeta(existing.login));
+  const join = await JoinFlow.join(serverUrl(), offer.code, { name, browser: 'chrome' });
+  return { offer, join };
+}
+
 describe('device pairing through the real server', () => {
-  it('hands the account key to the new device once both show the same code', async () => {
+  it('hands the account key to the new device once its number is typed on the offering one', async () => {
     const existing = await signupDevice();
-    const flow = await NewDeviceFlow.start(serverUrl(), { name: 'New laptop', browser: 'chrome' });
-    expect(await flow.poll()).toEqual({ state: 'waiting' });
+    const offer = await OfferFlow.start(existing.client, serverUrl(), offerMeta(existing.login));
+    expect(await offer.poll()).toEqual({ state: 'waiting' });
+    expect(offer.link).toBe(`${serverUrl()}/pair#${offer.code}`);
 
-    const approval = await ApprovalFlow.join(existing.client, flow.code.toLowerCase());
-    expect(approval.newDevice).toEqual({ name: 'New laptop', browser: 'chrome' });
-    const joined = await flow.poll();
-    expect(joined).toEqual({ state: 'joined', sas: approval.sas });
+    // The link works as well as the code, in any case.
+    const { serverUrl: linked, code } = parsePairingLink(offer.link);
+    expect(linked).toBe(serverUrl());
+    const join = await JoinFlow.join(linked!, code.toLowerCase(), { name: 'New laptop', browser: 'chrome' });
+    expect(join.offer).toEqual(offerMeta(existing.login));
+    expect(await join.poll()).toEqual({ state: 'waiting' });
 
-    await approval.approve(existing.key);
-    const done = await flow.poll();
+    expect(await offer.poll()).toEqual({ state: 'joined', device: { name: 'New laptop', browser: 'chrome' } });
+    expect(await offer.confirm(`${join.sas.slice(0, 3)} ${join.sas.slice(3)}`, existing.key)).toEqual({
+      state: 'added',
+    });
+    const done = await join.poll();
     if (done.state !== 'done') throw new Error(`expected done, got ${done.state}`);
     expect(done.accountKey.toBytes()).toEqual(existing.key.toBytes());
     expect(done.keys.login).toBe(existing.login);
@@ -39,22 +55,52 @@ describe('device pairing through the real server', () => {
     expect((await paired.devices()).find((d) => d.current)).toBeDefined();
   });
 
-  it('rejects malformed codes and a second approver', async () => {
+  it('cancels after three wrong numbers', async () => {
     const existing = await signupDevice();
-    const other = await addDevice(existing);
-    await expect(ApprovalFlow.join(existing.client, 'not a code')).rejects.toThrow(/not a valid pairing code/);
-    const flow = await NewDeviceFlow.start(serverUrl(), { name: 'n', browser: 'firefox' });
-    await ApprovalFlow.join(existing.client, flow.code);
-    await expect(ApprovalFlow.join(other.client, flow.code)).rejects.toMatchObject({ code: 'already_joined' });
+    const { offer, join } = await offerAndJoin(existing);
+    await offer.poll();
+    const wrong = String((Number(join.sas) + 1) % 1_000_000).padStart(6, '0');
+    expect(await offer.confirm(wrong, existing.key)).toEqual({ state: 'wrong', left: 2 });
+    expect(await offer.confirm(wrong, existing.key)).toEqual({ state: 'wrong', left: 1 });
+    expect(await offer.confirm(wrong, existing.key)).toEqual({ state: 'cancelled' });
+    // Even the right number is too late now, and the new device hears the offer is gone.
+    expect(await offer.confirm(join.sas, existing.key)).toEqual({ state: 'cancelled' });
+    await expect(join.poll()).rejects.toMatchObject({ status: 404 });
+    expect(await offer.poll()).toEqual({ state: 'gone' });
+  });
+
+  it('rejects malformed codes and a second joiner', async () => {
+    const existing = await signupDevice();
+    const device = { name: 'n', browser: 'firefox' as const };
+    await expect(JoinFlow.join(serverUrl(), 'not a code', device)).rejects.toThrow(/not a valid pairing code/);
+    const { offer } = await offerAndJoin(existing);
+    await expect(JoinFlow.join(serverUrl(), offer.code, device)).rejects.toThrow(/Another device already used/);
+    // A code for a channel that isn't there.
+    const other = await OfferFlow.start(existing.client, serverUrl(), offerMeta(existing.login));
+    await other.cancel();
+    await expect(JoinFlow.join(serverUrl(), other.code, device)).rejects.toThrow(/expired or is wrong/);
+  });
+
+  it('parses pairing links', () => {
+    expect(parsePairingLink(' https://sync.example.com/pair#ABC.DEF ')).toEqual({
+      serverUrl: 'https://sync.example.com',
+      code: 'ABC.DEF',
+    });
+    expect(parsePairingLink('http://tower:8080/sync/pair#A.B')).toEqual({
+      serverUrl: 'http://tower:8080/sync',
+      code: 'A.B',
+    });
+    expect(parsePairingLink('ABC.DEF')).toEqual({ serverUrl: null, code: 'ABC.DEF' });
+    expect(() => parsePairingLink('https://evil.example.com/login#ABC.DEF')).toThrow(/not a pairing link/);
+    expect(() => parsePairingLink('javascript:alert(1)/pair#A.B')).toThrow(/not a pairing link/);
   });
 
   it('signs the new device in through the account manager', async () => {
     const existing = await signupDevice();
-    const flow = await NewDeviceFlow.start(serverUrl(), { name: 'n', browser: 'firefox' });
-    const approval = await ApprovalFlow.join(existing.client, flow.code);
-    await flow.poll();
-    await approval.approve(existing.key);
-    const done = await flow.poll();
+    const { offer, join } = await offerAndJoin(existing, 'n');
+    await offer.poll();
+    await offer.confirm(join.sas, existing.key);
+    const done = await join.poll();
     if (done.state !== 'done') throw new Error('expected done');
 
     const account = new AccountManager('firefox');
