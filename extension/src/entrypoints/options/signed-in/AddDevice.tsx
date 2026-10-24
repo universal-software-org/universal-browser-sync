@@ -14,11 +14,7 @@ interface Offer {
   expires: number;
 }
 
-type Step =
-  | { step: 'start'; note?: string }
-  | ({ step: 'code' } & Offer)
-  | { step: 'confirm'; deviceName: string }
-  | { step: 'added'; deviceName: string };
+type Step = { step: 'start'; note?: string } | ({ step: 'code' } & Offer) | { step: 'confirm'; deviceName: string };
 
 /** Signed-in device: show a code for a new device, then check the number it shows. */
 export function AddDevice({ onAdded }: { onAdded: () => void }) {
@@ -43,14 +39,14 @@ export function AddDevice({ onAdded }: { onAdded: () => void }) {
         <Confirm
           deviceName={step.deviceName}
           onAdded={(deviceName) => {
-            setStep({ step: 'added', deviceName });
+            // Back to the start, so another device can be added without reloading.
+            setStep({ step: 'start', note: `Added ${deviceName}.` });
             onAdded();
           }}
           onGaveUp={() => setStep({ step: 'start', note: 'Too many wrong numbers, so the pairing was cancelled.' })}
           onCancel={() => cancel()}
         />
       )}
-      {step.step === 'added' && <p>Added {step.deviceName}.</p>}
     </fieldset>
   );
 }

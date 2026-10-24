@@ -426,6 +426,8 @@ test('pairing: Chromium shows a code, the CLI joins with its link', async () => 
   await number.fill(`${sas.slice(0, 3)} ${sas.slice(3)}`);
   await options.getByRole('button', { name: 'Add device' }).click();
   await expect(options.getByText(/^Added /)).toBeVisible();
+  // Another device can be added without reloading.
+  await expect(options.getByRole('button', { name: 'Show a code for a new device' })).toBeVisible();
 
   expect(await joining.exited).toBe(0);
   expect(ubs(session, 'devices')).toContain('E2E Chromium');
