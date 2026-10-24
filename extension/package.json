@@ -29,9 +29,9 @@
     "wxt": "^0.21.4"
   },
   "dependencies": {
+    "barcode-detector": "3.2.2",
     "cbor-x": "^1.6.8",
     "idb": "^8.0.4",
-    "jsqr": "^1.4.0",
     "openapi-fetch": "^0.17.0",
     "qrcode-generator": "^2.0.4"
   }

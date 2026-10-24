@@ -1,10 +1,36 @@
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import qrcode from 'qrcode-generator';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
-import { decodeQr } from '@/lib/qr-scan';
+import { type Detector, readQr, zxingDetector } from '@/lib/qr-scan';
+
+// Browser types the ponyfill takes and returns, which Node lacks.
+globalThis.ImageData ??= class {
+  constructor(
+    readonly data: Uint8ClampedArray,
+    readonly width: number,
+    readonly height: number,
+  ) {}
+} as unknown as typeof ImageData;
+globalThis.DOMRectReadOnly ??= class {
+  constructor(
+    readonly x = 0,
+    readonly y = 0,
+    readonly width = 0,
+    readonly height = 0,
+  ) {}
+} as unknown as typeof DOMRectReadOnly;
+
+let detector: Detector;
+beforeAll(async () => {
+  // Node can't fetch a file path, so the WebAssembly is passed in directly.
+  const wasm = readFileSync(createRequire(import.meta.url).resolve('zxing-wasm/reader/zxing_reader.wasm'));
+  detector = await zxingDetector({ wasmBinary: wasm.buffer.slice(wasm.byteOffset, wasm.byteOffset + wasm.byteLength) });
+});
 
 /** Renders a QR code as RGBA pixels, black on white, with the standard quiet zone. */
-function render(text: string, scale = 6): { data: Uint8ClampedArray; size: number } {
+function render(text: string, scale = 6): ImageData {
   const qr = qrcode(0, 'M');
   qr.addData(text);
   qr.make();
@@ -21,18 +47,17 @@ function render(text: string, scale = 6): { data: Uint8ClampedArray; size: numbe
       }
     }
   }
-  return { data, size };
+  return new ImageData(data, size, size);
 }
 
 describe('QR decoding', () => {
-  it('reads back a pairing code', () => {
+  it('reads back a pairing code', async () => {
     const code = 'Ab3d-Ef6g-Hj8k-Mn2p-Qr4s';
-    const { data, size } = render(code);
-    expect(decodeQr(data, size, size)).toBe(code);
+    expect(await readQr(detector, render(code))).toBe(code);
   });
 
-  it('returns null when there is no code', () => {
-    const blank = new Uint8ClampedArray(200 * 200 * 4).fill(255);
-    expect(decodeQr(blank, 200, 200)).toBeNull();
+  it('returns null when there is no code', async () => {
+    const blank = new ImageData(new Uint8ClampedArray(200 * 200 * 4).fill(255), 200, 200);
+    expect(await readQr(detector, blank)).toBeNull();
   });
 });

@@ -1,23 +1,52 @@
 // Reads a QR code from the camera, for entering a pairing code without typing it.
-// Uses the browser's BarcodeDetector where it exists (Chrome) and jsQR elsewhere (Firefox).
-import jsQR from 'jsqr';
+//
+// Uses the browser's BarcodeDetector where it reads QR codes (Chrome on macOS, Android and
+// ChromeOS), and otherwise the same API from the barcode-detector ponyfill: ZXing compiled to
+// WebAssembly, loaded only when the camera opens.
+import type { setZXingModuleOverrides } from 'barcode-detector/ponyfill';
+import zxingWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 
-/** Frames are scaled to this width before decoding; QR codes survive it and it keeps jsQR quick. */
-const MAX_WIDTH = 640;
 const INTERVAL_MS = 120;
 
-export function decodeQr(data: Uint8ClampedArray, width: number, height: number): string | null {
-  return jsQR(data, width, height, { inversionAttempts: 'dontInvert' })?.data ?? null;
+type ZXingModuleOverrides = Parameters<typeof setZXingModuleOverrides>[0];
+
+export interface Detector {
+  detect(source: ImageBitmapSource): Promise<{ rawValue: string }[]>;
 }
 
-interface Detector {
-  detect(source: HTMLVideoElement): Promise<{ rawValue: string }[]>;
+interface DetectorClass {
+  new (opts: { formats: string[] }): Detector;
+  getSupportedFormats(): Promise<string[]>;
 }
 
-function nativeDetector(): Detector | null {
-  const Ctor = (globalThis as { BarcodeDetector?: new (opts: { formats: string[] }) => Detector }).BarcodeDetector;
+/**
+ * ZXing's detector. Its WebAssembly comes from the extension itself: by default the library
+ * fetches it from a CDN, and an extension must not run code it downloads.
+ */
+export async function zxingDetector(overrides?: ZXingModuleOverrides): Promise<Detector> {
+  const { BarcodeDetector, setZXingModuleOverrides } = await import('barcode-detector/ponyfill');
+  setZXingModuleOverrides(
+    overrides ?? {
+      locateFile: (path: string, prefix: string) => (path.endsWith('.wasm') ? zxingWasmUrl : prefix + path),
+    },
+  );
+  return new BarcodeDetector({ formats: ['qr_code'] });
+}
+
+async function detector(): Promise<Detector> {
+  const Native = (globalThis as { BarcodeDetector?: DetectorClass }).BarcodeDetector;
   try {
-    return Ctor ? new Ctor({ formats: ['qr_code'] }) : null;
+    if (Native && (await Native.getSupportedFormats()).includes('qr_code')) return new Native({ formats: ['qr_code'] });
+  } catch {
+    // Fall back to ZXing.
+  }
+  return zxingDetector();
+}
+
+/** The first QR code in `source`, or null if there is none (or the frame can't be read). */
+export async function readQr(detector: Detector, source: ImageBitmapSource): Promise<string | null> {
+  try {
+    return (await detector.detect(source))[0]?.rawValue ?? null;
   } catch {
     return null;
   }
@@ -33,14 +62,11 @@ export async function scanQr(video: HTMLVideoElement, signal: AbortSignal): Prom
   try {
     video.srcObject = stream;
     video.muted = true;
-    await video.play();
-    const detector = nativeDetector();
-    const canvas = document.createElement('canvas');
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const [qr] = await Promise.all([detector(), video.play()]);
     for (;;) {
       if (signal.aborted) throw new DOMException('Scan cancelled', 'AbortError');
       if (video.videoWidth > 0) {
-        const found = detector ? await detectNative(detector, video) : decodeFrame(video, canvas, ctx);
+        const found = await readQr(qr, video);
         if (found) return found;
       }
       await new Promise((r) => setTimeout(r, INTERVAL_MS));
@@ -49,26 +75,4 @@ export async function scanQr(video: HTMLVideoElement, signal: AbortSignal): Prom
     stop();
     video.srcObject = null;
   }
-}
-
-async function detectNative(detector: Detector, video: HTMLVideoElement): Promise<string | null> {
-  try {
-    return (await detector.detect(video))[0]?.rawValue ?? null;
-  } catch {
-    return null;
-  }
-}
-
-function decodeFrame(
-  video: HTMLVideoElement,
-  canvas: HTMLCanvasElement,
-  ctx: CanvasRenderingContext2D | null,
-): string | null {
-  if (!ctx) return null;
-  const scale = Math.min(1, MAX_WIDTH / video.videoWidth);
-  canvas.width = Math.round(video.videoWidth * scale);
-  canvas.height = Math.round(video.videoHeight * scale);
-  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-  const frame = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  return decodeQr(frame.data, frame.width, frame.height);
 }

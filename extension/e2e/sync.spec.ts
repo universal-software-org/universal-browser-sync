@@ -4,11 +4,13 @@
 // with the native client through the real server.
 import { type BrowserContext, chromium, expect, test } from '@playwright/test';
 import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+
+import qrcode from 'qrcode-generator';
 
 import { repoRoot } from '../tests/dev-server';
 
@@ -25,6 +27,31 @@ declare const chrome: {
 
 const extensionPath = path.resolve(import.meta.dirname, '../.output/chrome-mv3-e2e');
 const PASSPHRASE = 'correct horse battery staple';
+/** What Chromium's fake camera shows; a test writes a QR code here before scanning. */
+const fakeCamera = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-camera-')), 'camera.y4m');
+
+/** Writes `text` as a QR code, black on white, in the YUV4MPEG2 format the fake camera reads. */
+function showOnCamera(text: string): void {
+  const qr = qrcode(0, 'M');
+  qr.addData(text);
+  qr.make();
+  const modules = qr.getModuleCount();
+  const scale = 8;
+  const side = 480; // even, as 4:2:0 chroma needs
+  const offset = Math.floor((side - modules * scale) / 2);
+  const luma = Buffer.alloc(side * side, 255);
+  for (let y = 0; y < modules * scale; y++) {
+    for (let x = 0; x < modules * scale; x++) {
+      if (qr.isDark(Math.floor(y / scale), Math.floor(x / scale))) luma[(y + offset) * side + x + offset] = 0;
+    }
+  }
+  const chroma = Buffer.alloc((side / 2) * (side / 2) * 2, 128);
+  const frame = Buffer.concat([Buffer.from('FRAME\n'), luma, chroma]);
+  writeFileSync(
+    fakeCamera,
+    Buffer.concat([Buffer.from(`YUV4MPEG2 W${side} H${side} F30:1 Ip A1:1 C420jpeg\n`), frame, frame]),
+  );
+}
 
 function ubs(sessionFile: string, ...args: string[]): string {
   return execFileSync(path.join(repoRoot, 'target/release/ubs'), args, {
@@ -89,7 +116,14 @@ async function signUpInBrowser(server: string, login: string): Promise<string> {
 test.beforeEach(async () => {
   context = await chromium.launchPersistentContext('', {
     channel: 'chromium',
-    args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
+    args: [
+      `--disable-extensions-except=${extensionPath}`,
+      `--load-extension=${extensionPath}`,
+      // A camera that shows whatever showOnCamera() last wrote, allowed without a prompt.
+      '--use-fake-ui-for-media-stream',
+      '--use-fake-device-for-media-stream',
+      `--use-file-for-fake-video-capture=${fakeCamera}`,
+    ],
   });
 });
 
@@ -335,26 +369,34 @@ test('pairing: Chromium joins as a new device, approved from the CLI', async () 
   await expect(options.getByText(`Signed in as ${login}`)).toBeVisible({ timeout: 20_000 });
 });
 
-test('pairing: the CLI joins as a new device, approved in Chromium', async () => {
-  const server = process.env.UBS_E2E_SERVER!;
-  const login = `e2e-pair-approve-${Date.now()}@example.com`;
-  const extensionUrl = await signUpInBrowser(server, login);
-  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+for (const entry of ['typed', 'scanned'] as const) {
+  test(`pairing: the CLI joins as a new device, approved in Chromium (code ${entry})`, async () => {
+    const server = process.env.UBS_E2E_SERVER!;
+    const login = `e2e-pair-approve-${entry}-${Date.now()}@example.com`;
+    const extensionUrl = await signUpInBrowser(server, login);
+    const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
 
-  const pairing = ubsLive(session, 'pair-new', '--server', server);
-  const code = await pairing.waitFor(/Pairing code: (\S+)/);
-  const options = await context.newPage();
-  await options.goto(`${extensionUrl}/options.html`);
-  await options.getByLabel('Pairing code').fill(code);
-  await options.getByRole('button', { name: 'Continue' }).click();
-  const shown = (await options.locator('.sas').textContent())!.replace(/\s/g, '');
-  expect(await pairing.waitFor(/Confirm the other device shows: (\d{6})/)).toBe(shown);
-  await options.getByRole('button', { name: 'Codes match, add device' }).click();
-  await expect(options.getByText(/^Added /)).toBeVisible();
+    const pairing = ubsLive(session, 'pair-new', '--server', server);
+    const code = await pairing.waitFor(/Pairing code: (\S+)/);
+    const options = await context.newPage();
+    await options.goto(`${extensionUrl}/options.html`);
+    if (entry === 'typed') {
+      await options.getByLabel('Pairing code').fill(code);
+      await options.getByRole('button', { name: 'Continue' }).click();
+    } else {
+      // Chromium on Linux has no native QR detector, so this runs ZXing from the extension.
+      showOnCamera(code);
+      await options.getByRole('button', { name: 'Scan QR code' }).click();
+    }
+    const shown = (await options.locator('.sas').textContent())!.replace(/\s/g, '');
+    expect(await pairing.waitFor(/Confirm the other device shows: (\d{6})/)).toBe(shown);
+    await options.getByRole('button', { name: 'Codes match, add device' }).click();
+    await expect(options.getByText(/^Added /)).toBeVisible();
 
-  expect(await pairing.exited).toBe(0);
-  expect(ubs(session, 'devices')).toContain('E2E Chromium');
-});
+    expect(await pairing.exited).toBe(0);
+    expect(ubs(session, 'devices')).toContain('E2E Chromium');
+  });
+}
 
 test('the sign-in form marks the server reachable or not', async () => {
   const stub = createServer((_req, res) => res.end('ok'));
