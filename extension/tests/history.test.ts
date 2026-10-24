@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import type { AccountManager } from '@/background/account';
 import { BrowseCache } from '@/background/browse';
+import { Syncer } from '@/background/sync';
 import {
   EchoGuard,
   HISTORY_WINDOW_MS,
@@ -10,10 +12,12 @@ import {
   parseHistoryRecord,
 } from '@/collections/history';
 import { encodeJson } from '@/lib/bytes';
-import { createHistoryStore } from '@/lib/db';
+import { cursorsItem } from '@/lib/storage';
+import { createHistoryStore, openUbsDb } from '@/lib/db';
+import { HistoryQueueKey, type QueueKeyPair, type QueueOpener } from '@/lib/history-queue-key';
 import { type RecordApi, SyncEngine } from '@/sync/engine';
 
-import { type TestDevice, addDevice, memoryCursors, restorableServer, signupDevice } from './helpers';
+import { type TestDevice, addDevice, memoryCursors, memoryItem, restorableServer, signupDevice } from './helpers';
 
 const NOW = Date.now();
 const MIN = 60_000;
@@ -63,9 +67,21 @@ class FakeHistory implements HistoryApi {
 }
 
 /** A simulated browser profile: its own history, IndexedDB, cursors and engine. */
+/** A queue key of the device's own, as each browser profile has; ready before the first visit. */
+function queueKeyFor(device: TestDevice) {
+  const key = new HistoryQueueKey(memoryItem<QueueKeyPair | null>(null));
+  const ready = key.ensure(device.key);
+  const opener = ready.then(() => key.opener(device.key));
+  return {
+    sealer: { seal: async (plain: Uint8Array) => (await ready, key.seal(plain)) },
+    opener: { open: async (entry) => (await opener).open(entry) } satisfies QueueOpener,
+  };
+}
+
 function browserDevice(device: TestDevice, kind: 'firefox' | 'chrome', name: string, api: RecordApi = device.client) {
   const history = new FakeHistory(kind === 'firefox', () => NOW + 30 * MIN);
-  const store = createHistoryStore(`test-${name}-${crypto.randomUUID()}`);
+  const queue = queueKeyFor(device);
+  const store = createHistoryStore(`test-${name}-${crypto.randomUUID()}`, queue.sealer);
   const guard = new EchoGuard();
   const tracker = new HistoryTracker(store, guard);
   history.events = { onVisited: (item) => tracker.visited(item), onVisitRemoved: (r) => tracker.removed(r) };
@@ -75,6 +91,7 @@ function browserDevice(device: TestDevice, kind: 'firefox' | 'chrome', name: str
   const collection = new HistoryCollection({
     history,
     store,
+    opener: queue.opener,
     recordId: (url) => keys.recordId(url),
     guard,
     canSetVisitTime: kind === 'firefox',
@@ -263,12 +280,67 @@ describe('history sync through the real server', () => {
 
 describe('history dirty tracking', () => {
   it('does not lose a visit that lands while its upload is in flight', async () => {
-    const store = createHistoryStore(`test-race-${crypto.randomUUID()}`);
+    const queue = queueKeyFor(await signupDevice());
+    const store = createHistoryStore(`test-race-${crypto.randomUUID()}`, queue.sealer);
     await store.markDirty({ url: 'https://x.example/', title: 'X' });
-    const [read] = await store.dirty(10);
-    await store.markDirty({ url: 'https://x.example/' }); // a new visit mid-upload
+    const [read] = await store.dirty(10, queue.opener);
+    await store.markDirty({ url: 'https://x.example/', title: 'X2' }); // a new visit mid-upload
     await store.clearDirty([read!]);
-    expect(await store.dirty(10)).toEqual([expect.objectContaining({ url: 'https://x.example/', title: 'X' })]);
+    expect(await store.dirty(10, queue.opener)).toEqual([
+      expect.objectContaining({ url: 'https://x.example/', title: 'X2' }),
+    ]);
+  });
+
+  it('merges marks of one URL, a later visit cancelling an earlier removal', async () => {
+    const queue = queueKeyFor(await signupDevice());
+    const store = createHistoryStore(`test-merge-${crypto.randomUUID()}`, queue.sealer);
+    await store.markDirty({ url: 'https://a.example/', title: 'A' });
+    await store.markDirty({ url: 'https://b.example/', removed: true });
+    await store.markDirty({ url: 'https://a.example/', removed: true });
+    await store.markDirty({ url: 'https://a.example/' });
+    const entries = await store.dirty(10, queue.opener);
+    // In the order last marked; A keeps its title and is no longer a removal.
+    expect(entries.map(({ url, title, removed }) => ({ url, title, removed }))).toEqual([
+      { url: 'https://b.example/', title: undefined, removed: true },
+      { url: 'https://a.example/', title: 'A', removed: undefined },
+    ]);
+    await store.clearDirty(entries);
+    expect(await store.countDirty()).toBe(0);
+  });
+
+  it('keeps no URL or title readable on disk, and queues nothing without a key', async () => {
+    const device = await signupDevice();
+    const name = `test-sealed-${crypto.randomUUID()}`;
+    const queue = queueKeyFor(device);
+    const store = createHistoryStore(name, queue.sealer);
+    await store.markDirty({ url: 'https://secret.example/page', title: 'Secret title' });
+    const raw = await (await openUbsDb(name)).getAll('historyDirty');
+    const text = new TextDecoder().decode(raw[0]!.ct);
+    expect(JSON.stringify(raw)).not.toContain('secret');
+    expect(text).not.toContain('secret');
+    // Another device's key can't open it.
+    const other = queueKeyFor(await signupDevice());
+    expect(await store.dirty(10, other.opener)).toEqual([]);
+
+    const keyless = createHistoryStore(`test-keyless-${crypto.randomUUID()}`, new HistoryQueueKey(memoryItem(null)));
+    expect(await keyless.markDirty({ url: 'https://a.example/' })).toBe(false);
+    expect(await keyless.countDirty()).toBe(0);
+  });
+});
+
+describe('switching history sync off', () => {
+  it('forgets the queue, the mirror and where the pull had got to', async () => {
+    const device = await signupDevice();
+    const queue = queueKeyFor(device);
+    const store = createHistoryStore(`test-off-${crypto.randomUUID()}`, queue.sealer);
+    await store.markDirty({ url: 'https://a.example/', title: 'A' });
+    await store.putMirror('id-a', [NOW]);
+    await cursorsItem.setValue({ history: { since: 5, lastModified: 5 }, tabs: { since: 7, lastModified: 7 } });
+
+    await new Syncer({} as AccountManager, 'firefox', store).forgetHistory();
+    expect(await store.countDirty()).toBe(0);
+    expect(await store.getMirror('id-a')).toBeUndefined();
+    expect(await cursorsItem.getValue()).toEqual({ tabs: { since: 7, lastModified: 7 } });
   });
 });
 

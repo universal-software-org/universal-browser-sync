@@ -3,6 +3,7 @@
 // Open tabs view fetches the others' when it opens (see background/browse.ts),
 // so it works even where tabs sync is off. Turning tabs sync off deletes this
 // device's snapshot from the server. Tabs are never mirrored into local windows.
+import { toBase64 } from '@/lib/bytes';
 import type { Collection, Outgoing } from '@/sync/engine';
 
 export interface TabEntry {
@@ -79,8 +80,7 @@ export class TabsCollection implements Collection {
       return [{ id: this.deps.deviceId, data: null }];
     }
     const windows = snapshotWindows(await this.deps.readTabs());
-    const key = JSON.stringify([this.deps.deviceName, windows]);
-    if (key === (await this.deps.lastUpload.getValue())) return [];
+    if ((await snapshotDigest(this.deps.deviceName, windows)) === (await this.deps.lastUpload.getValue())) return [];
     const record: TabsRecord = {
       deviceId: this.deps.deviceId,
       deviceName: this.deps.deviceName,
@@ -98,8 +98,14 @@ export class TabsCollection implements Collection {
   async onUploaded(records: Outgoing[]): Promise<void> {
     const record = records[0]?.data as TabsRecord | null | undefined;
     if (record === null) await this.deps.lastUpload.setValue(null);
-    else if (record) await this.deps.lastUpload.setValue(JSON.stringify([record.deviceName, record.windows]));
+    else if (record) await this.deps.lastUpload.setValue(await snapshotDigest(record.deviceName, record.windows));
   }
+}
+
+/** Identifies a snapshot without keeping its URLs and titles on disk. */
+async function snapshotDigest(deviceName: string, windows: TabEntry[][]): Promise<string> {
+  const json = new TextEncoder().encode(JSON.stringify([deviceName, windows]));
+  return toBase64(new Uint8Array(await crypto.subtle.digest('SHA-256', json)));
 }
 
 /** Groups syncable, non-private tabs by window in tab order, dropping the

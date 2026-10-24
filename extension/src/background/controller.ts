@@ -2,6 +2,7 @@
 // events drive syncs and command processing, and the device list drives the
 // "Send to device" menu.
 import { browser } from 'wxt/browser';
+import { storage } from 'wxt/utils/storage';
 
 import { ApiError } from '@/api/client';
 import { isSyncableUrl } from '@/collections/tabs';
@@ -72,6 +73,8 @@ export class Controller {
     void this.refreshPush();
     void this.updateBadge();
     void devicesItem.getValue().then((d) => this.rebuildMenus(d));
+    // Earlier versions kept other devices' open tabs here, decrypted. Nothing reads it now.
+    void storage.removeItem('local:remoteTabs');
   }
 
   /** Revoking history or bookmarks in the browser's own settings turns that collection off. */
@@ -85,6 +88,7 @@ export class Controller {
     if (next.history !== current.history || next.bookmarks !== current.bookmarks) {
       await collectionSettingsItem.setValue(next);
     }
+    if (current.history && !next.history) await this.syncer.forgetHistory();
   }
 
   /**
@@ -288,6 +292,7 @@ export class Controller {
         await collectionSettingsItem.setValue(settings);
         // Turning history back on re-queues local history that changed meanwhile.
         if (settings.history && !previous.history) await historyImportedItem.setValue(false);
+        if (!settings.history && previous.history) await this.syncer.forgetHistory();
         void this.syncer.syncAll();
         return settings;
       },

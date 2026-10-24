@@ -11,7 +11,8 @@ import { ApiError, isNetworkError, isRevoked } from '@/api/client';
 import { type BookmarkNode, BookmarksCollection, type BookmarksApi } from '@/collections/bookmarks';
 import { EchoGuard, HistoryCollection, type HistoryApi, HistoryTracker } from '@/collections/history';
 import { TabsCollection, type RawTab } from '@/collections/tabs';
-import { type BookmarkStore, type HistoryStore, idbBookmarkStore, idbHistoryStore } from '@/lib/db';
+import { type HistoryStore, LOCAL_BOOKMARKS, createBookmarkStore, idbHistoryStore } from '@/lib/db';
+import { type HistoryQueueKey, historyQueueKey } from '@/lib/history-queue-key';
 import {
   type LastSync,
   accountItem,
@@ -64,9 +65,24 @@ export class Syncer {
     private readonly account: AccountManager,
     private readonly browserName: BrowserName,
     private readonly historyStore: HistoryStore = idbHistoryStore,
-    private readonly bookmarkStore: BookmarkStore = idbBookmarkStore,
+    private readonly queueKey: HistoryQueueKey = historyQueueKey,
   ) {
-    this.historyTracker = new HistoryTracker(historyStore, this.historyGuard);
+    this.historyTracker = new HistoryTracker(historyStore, this.historyGuard, () =>
+      historyImportedItem.setValue(false),
+    );
+  }
+
+  /**
+   * History sync was switched off: forget the queue and the mirror, so no record of it stays on
+   * this device. Switching it back on reads the collection from the start and queues local history
+   * again. Bookmark state is kept: it is sealed, and without it the next sync could not tell
+   * deletions made elsewhere meanwhile from local additions.
+   */
+  async forgetHistory(): Promise<void> {
+    await this.historyStore.clearQueue();
+    await this.historyStore.clearMirror();
+    const { history: _, ...rest } = await cursorsItem.getValue();
+    await cursorsItem.setValue(rest);
   }
 
   /** Registers alarms and browser event listeners. Call once at background startup. */
@@ -244,6 +260,7 @@ export class Syncer {
         );
       }
       if (settings.history && wanted('history') && (await hasPermission('history'))) {
+        await this.queueKey.ensure(key);
         if (!(await historyImportedItem.getValue())) {
           await this.historyTracker.importExisting((q) => browser.history.search(q));
           await historyImportedItem.setValue(true);
@@ -254,6 +271,7 @@ export class Syncer {
           new HistoryCollection({
             history: this.historyApi(),
             store: this.historyStore,
+            opener: await this.queueKey.opener(key),
             recordId: (url) => historyKeys.recordId(url),
             guard: this.historyGuard,
             canSetVisitTime: this.browserName === 'firefox',
@@ -262,10 +280,12 @@ export class Syncer {
         );
       }
       if (settings.bookmarks && wanted('bookmarks') && (await hasPermission('bookmarks'))) {
+        const localKeys = key.collection(LOCAL_BOOKMARKS);
+        freeLater.push(localKeys);
         collections.push(
           new BookmarksCollection({
             api: this.bookmarksApi(),
-            store: this.bookmarkStore,
+            store: createBookmarkStore(localKeys),
             flavor: this.browserName === 'firefox' ? 'firefox' : 'chrome',
           }),
         );

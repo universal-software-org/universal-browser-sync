@@ -106,6 +106,30 @@ A copied profile folder alone does not reveal the key, but code running in that
 browser profile can use it. Locking, signing out and turning the setting off
 all delete the sealed key and the WebCrypto key.
 
+## What stays on the device
+
+The extension keeps sync state in IndexedDB between syncs. None of it names a
+page or a bookmark in plaintext:
+
+- **Bookmark merge state** (the last synced copy of every bookmark, and pulled
+  changes not yet applied) is sealed like a record, under the account key's
+  `local/bookmarks` collection key, with the store and GUID as the record ID.
+  It is only touched while syncing, when the key is unlocked.
+- **The history queue** (visits and deletions waiting to upload) is written on
+  every visit, also while locked, so it can't use the account key. Each entry
+  is sealed to the device's own P-256 public key: ECDH with an ephemeral key
+  made once per background lifetime, HKDF-SHA256, AES-256-GCM, all WebCrypto.
+  The private key is stored sealed under the account key, so only an unlocked
+  device reads the queue. Switching history sync off empties the queue.
+- **The history mirror and Chrome's synthetic visits** are keyed by record ID
+  (the HMAC of the URL) and hold only visit times.
+- **The last tabs upload** is kept as a SHA-256, only to skip unchanged
+  uploads.
+
+Locked, or without "stay signed in" after a restart, a copied profile shows
+none of this. The browser's own history and bookmarks are stored in the
+profile in plaintext regardless.
+
 ## What a malicious server can still do
 
 Each ciphertext is bound to its place, but not to a version. A server that

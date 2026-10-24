@@ -1,7 +1,8 @@
 # Security audit, October 2026
 
 What the server and the extension store, what was found and fixed, and how
-the cryptography compares with current guidance. Audited at commit `ee5cd07`.
+the cryptography compares with current guidance. Audited at commit `ee5cd07`;
+the extension's on-disk state was sealed afterwards (see findings 2 to 4).
 
 The end-to-end encryption holds: nothing the server stores reveals a URL,
 title, bookmark, tab or device name, and every encryption path in the code
@@ -32,14 +33,16 @@ matches [crypto.md](crypto.md). The weak spots were on devices.
 | `local:account` | By design | Login, device token, salt, wrapped account key; a copied profile allows offline passphrase guessing against Argon2id |
 | `local:sendQueue` | Encrypted | |
 | `local:devices` | Decrypted | Device names and browsers |
-| `local:lastTabsUpload` | Plain | This device's last tabs snapshot, until sign-out |
-| IndexedDB `bookmarkMirror`, `bookmarkStaged` | Plain | Kept after Bookmarks is switched off, until sign-out |
-| IndexedDB `historyDirty`, `historySynthetic` | Plain | Same lifetime |
+| `local:lastTabsUpload` | Hashed | SHA-256 of this device's last tabs snapshot |
+| `local:historyQueueKey` | Public key, sealed private key | Opens the history queue; the private key needs the account key |
+| IndexedDB `bookmarkMirror`, `bookmarkStaged` | Sealed | Under the account key; kept when Bookmarks is switched off, so a later sync can still tell deletions from additions |
+| IndexedDB `historyDirty` | Sealed | To the device's public key, so visits queue while locked; emptied when History is switched off |
+| IndexedDB `historyMirror`, `historySynthetic` | Times only | Keyed by record ID; the mirror is emptied when History is switched off |
+| IndexedDB `bookmarkMap` | Plain | Sync GUID to the browser's bookmark ID; no titles or URLs |
 | Open tabs, History, Bookmarks views | Memory only | Cleared on lock; a test checks nothing reaches storage |
 
-Synced history and bookmarks also live unencrypted in the browser's own
-history and bookmarks, so the extension's copies matter mostly once a
-collection is off or the data is deleted from the browser.
+See "What stays on the device" in [crypto.md](crypto.md). The browser's own
+history and bookmarks are stored in the profile in plaintext regardless.
 
 ## Findings
 
@@ -47,13 +50,14 @@ None of these let the server read anything.
 
 1. **Fixed (`ee5cd07`).** The CLI wrote its session file, which holds the
    unlocked account key, with the default mode. It is now owner-only.
-2. **Open.** Installs from before October 24 keep other devices' tabs
-   decrypted in `local:remoteTabs` until sign-out. Current code no longer uses
-   it; removing it at startup is one line.
-3. **Open.** `local:lastTabsUpload` keeps the full snapshot only to skip
-   unchanged uploads; a SHA-256 would do.
-4. **Open.** Switching History or Bookmarks off leaves their IndexedDB copies
-   until sign-out.
+2. **Fixed.** Installs from before October 24 kept other devices' tabs
+   decrypted in `local:remoteTabs`. The extension now deletes it at startup.
+3. **Fixed.** `local:lastTabsUpload` kept the full snapshot to skip unchanged
+   uploads; it now keeps a SHA-256.
+4. **Fixed.** The IndexedDB copies of history and bookmarks were plaintext
+   and outlived switching a collection off. Bookmark state and the history
+   queue are now sealed, the history stores are keyed by record ID, and
+   switching History off empties its queue and mirror.
 5. **Fixed (`ee5cd07`).** A history record the browser refused was logged
    with its URL; it is now logged by record ID.
 6. **Fixed (`ee5cd07`).** A removed device's tabs snapshot stayed on the

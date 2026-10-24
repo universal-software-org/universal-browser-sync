@@ -6,6 +6,7 @@
 import { storage } from 'wxt/utils/storage';
 
 import { clearUbsDb } from './db';
+import { historyQueueKeyItem } from './history-queue-key';
 import { clearPersistedKey, persistedKeyItem, staySignedInItem } from './keystore';
 import { accountItem, devicesItem, lastSyncItem } from './page-state';
 
@@ -27,7 +28,7 @@ export const accountKeyItem = storage.defineItem<string | null>('session:account
 
 export const cursorsItem = storage.defineItem<Record<string, Cursor>>('local:cursors', { fallback: {} });
 
-/** JSON of the tabs snapshot last uploaded, to skip no-op uploads. */
+/** SHA-256 of the tabs snapshot last uploaded, to skip no-op uploads; null when none is on the server. */
 export const lastTabsUploadItem = storage.defineItem<string | null>('local:lastTabsUpload', { fallback: null });
 
 /** IDs of commands already handled, to ignore replays. */
@@ -70,6 +71,7 @@ export async function clearAccountData(): Promise<void> {
     seenCommandsItem,
     sendQueueItem,
     historyImportedItem,
+    historyQueueKeyItem,
     persistedKeyItem,
     staySignedInItem,
   ]);

@@ -7,7 +7,7 @@ import {
   applyOrder,
   parseBookmarkRecord,
 } from '@/collections/bookmarks';
-import { createBookmarkStore } from '@/lib/db';
+import { LOCAL_BOOKMARKS, createBookmarkStore, openUbsDb } from '@/lib/db';
 import { type RecordApi, SyncEngine } from '@/sync/engine';
 
 import { FakeBookmarks } from './fake-bookmarks';
@@ -22,15 +22,17 @@ import {
 
 function browserProfile(device: TestDevice, flavor: Flavor, name: string, api: RecordApi = device.client) {
   const bookmarks = new FakeBookmarks(flavor);
+  const dbName = `test-${name}-${crypto.randomUUID()}`;
   const cursors = memoryCursors();
   const engine = new SyncEngine(api, device.key, cursors, {}, name);
   const collection = new BookmarksCollection({
     api: bookmarks,
-    store: createBookmarkStore(`test-${name}-${crypto.randomUUID()}`),
+    store: createBookmarkStore(device.key.collection(LOCAL_BOOKMARKS), dbName),
     flavor,
   });
   return {
     bookmarks,
+    dbName,
     sync: () => engine.sync(collection),
     readUpTo: () => cursors.all.get('bookmarks')?.lastModified ?? 0,
   };
@@ -303,6 +305,24 @@ describe('bookmark sync through the real server', () => {
     expect(b.bookmarks.shape(b.bookmarks.root('toolbar'))).toEqual(['Web <https://web.example/>']);
     expect(a.bookmarks.shape(a.bookmarks.root('toolbar'))).toHaveLength(4);
     await expectStable(a, b);
+  });
+});
+
+describe('bookmark state on disk', () => {
+  it('is sealed, so no title or URL is readable', async () => {
+    const { a, b } = await twoProfiles('chrome', 'firefox');
+    await a.bookmarks.create({
+      parentId: a.bookmarks.root('toolbar'),
+      title: 'Secret',
+      url: 'https://secret.example/',
+    });
+    await settle(a, b);
+    for (const p of [a, b]) {
+      const db = await openUbsDb(p.dbName);
+      const stored = [...(await db.getAll('bookmarkMirror')), ...(await db.getAll('bookmarkStaged'))];
+      expect(stored.length).toBeGreaterThan(0);
+      for (const value of stored) expect(new TextDecoder().decode(value)).not.toMatch(/secret/i);
+    }
   });
 });
 

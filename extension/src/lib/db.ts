@@ -1,17 +1,27 @@
 // IndexedDB for per-record state that is too large for storage.local
 // (which reads and writes whole values at once).
+//
+// Nothing here names a page or a bookmark in plaintext. Bookmark state is sealed under a key
+// derived from the account key, since it is only touched while syncing. The history queue is
+// written on every visit, locked or not, so its entries are sealed to a public key (see
+// `history-queue-key.ts`). The history mirror and the list of synthetic visits are keyed by record
+// ID, an HMAC of the URL, and hold only visit times.
 import { type DBSchema, type IDBPDatabase, openDB } from 'idb';
 
+import { decodeJson, encodeJson } from './bytes';
+import { type QueueOpener, type QueueSealer, type SealedEntry, historyQueueKey } from './history-queue-key';
+
 import type { BookmarkRecord } from '@/collections/bookmarks';
+import type { CollectionKeys } from '@/crypto';
 
 export interface DirtyHistoryEntry {
   url: string;
   title?: string;
   /** The URL was deleted locally; upload a deletion. */
   removed?: boolean;
-  /** Increases on every mark: entries upload in this order, and clearing after
-   *  an upload can't erase a newer mark. */
-  seq?: number;
+  /** The queue keys this entry stands for, in the order marked. Clearing after an upload removes
+   *  exactly these, so a mark made meanwhile stays queued. */
+  seqs?: number[];
 }
 
 let lastSeq = 0;
@@ -23,17 +33,18 @@ function nextSeq(): number {
 interface UbsDb extends DBSchema {
   /** Last known remote visit times per history record ID (descending, ms). */
   historyMirror: { key: string; value: number[] };
-  /** Locally changed URLs awaiting upload, keyed by URL, in the order marked. */
-  historyDirty: { key: string; value: DirtyHistoryEntry; indexes: { seq: number } };
+  /** Local history changes awaiting upload, sealed, keyed by an increasing number. A URL marked
+   *  again gets another entry; reads merge them. */
+  historyDirty: { key: number; value: SealedEntry };
   /** Visit times (ms) that exist locally only because sync added them at sync
-   *  time (Chrome cannot backdate visits); never uploaded. Keyed by URL. */
+   *  time (Chrome cannot backdate visits); never uploaded. Keyed by record ID. */
   historySynthetic: { key: string; value: number[] };
   /** Sync GUID -> this browser's bookmark ID. */
   bookmarkMap: { key: string; value: string };
-  /** Sync GUID -> last known remote record. */
-  bookmarkMirror: { key: string; value: BookmarkMirrorEntry };
-  /** Records pulled but not yet applied to the local tree; `null` = deleted. */
-  bookmarkStaged: { key: string; value: BookmarkRecord | null };
+  /** Sync GUID -> last known remote record (a sealed `BookmarkMirrorEntry`). */
+  bookmarkMirror: { key: string; value: Uint8Array };
+  /** Records pulled but not yet applied to the local tree (sealed; `null` = deleted). */
+  bookmarkStaged: { key: string; value: Uint8Array };
 }
 
 export interface BookmarkMirrorEntry {
@@ -48,11 +59,10 @@ const open = new Map<string, Promise<IDBPDatabase<UbsDb>>>();
 export function openUbsDb(name = DEFAULT_NAME): Promise<IDBPDatabase<UbsDb>> {
   let db = open.get(name);
   if (db) return db;
-  db = openDB<UbsDb>(name, 3, {
+  db = openDB<UbsDb>(name, 4, {
     upgrade(database, oldVersion, _newVersion, transaction) {
       if (oldVersion < 1) {
         database.createObjectStore('historyMirror');
-        database.createObjectStore('historyDirty');
         database.createObjectStore('historySynthetic');
       }
       if (oldVersion < 2) {
@@ -60,8 +70,15 @@ export function openUbsDb(name = DEFAULT_NAME): Promise<IDBPDatabase<UbsDb>> {
         database.createObjectStore('bookmarkMirror');
         database.createObjectStore('bookmarkStaged');
       }
-      if (oldVersion < 3) {
-        transaction.objectStore('historyDirty').createIndex('seq', 'seq');
+      if (oldVersion < 4) {
+        // Version 4 seals these; earlier versions held URLs and bookmarks in plaintext.
+        if (database.objectStoreNames.contains('historyDirty')) database.deleteObjectStore('historyDirty');
+        database.createObjectStore('historyDirty');
+        if (oldVersion >= 1) {
+          for (const name of ['historySynthetic', 'bookmarkMirror', 'bookmarkStaged'] as const) {
+            void transaction.objectStore(name).clear();
+          }
+        }
       }
     },
   });
@@ -84,17 +101,20 @@ export interface HistoryStore {
   putMirror(id: string, visits: number[]): Promise<void>;
   deleteMirror(id: string): Promise<void>;
   clearMirror(): Promise<void>;
-  markDirty(entry: DirtyHistoryEntry): Promise<void>;
-  dirty(limit: number): Promise<DirtyHistoryEntry[]>;
-  /** Clears entries that are unchanged since they were read. */
+  /** False if nothing could be queued: there is no queue key yet. */
+  markDirty(entry: DirtyHistoryEntry): Promise<boolean>;
+  /** Up to `limit` queued marks, merged per URL, in the order last marked. */
+  dirty(limit: number, opener: QueueOpener): Promise<DirtyHistoryEntry[]>;
   clearDirty(entries: DirtyHistoryEntry[]): Promise<void>;
+  /** Empties the queue, for when history sync is switched off. */
+  clearQueue(): Promise<void>;
   countDirty(): Promise<number>;
-  getSynthetic(url: string): Promise<number[]>;
-  addSynthetic(url: string, times: number[]): Promise<void>;
+  getSynthetic(id: string): Promise<number[]>;
+  addSynthetic(id: string, times: number[]): Promise<void>;
 }
 
 /** A history store in the named database (tests use one per simulated device). */
-export function createHistoryStore(dbName = DEFAULT_NAME): HistoryStore {
+export function createHistoryStore(dbName = DEFAULT_NAME, sealer: QueueSealer = historyQueueKey): HistoryStore {
   const db = () => openUbsDb(dbName);
   return {
     async getMirror(id) {
@@ -110,34 +130,58 @@ export function createHistoryStore(dbName = DEFAULT_NAME): HistoryStore {
       await (await db()).clear('historyMirror');
     },
     async markDirty(entry) {
-      const tx = (await db()).transaction('historyDirty', 'readwrite');
-      const existing = await tx.store.get(entry.url);
-      // A later visit cancels an earlier removal; keep the newest known title.
-      const next = { url: entry.url, title: entry.title ?? existing?.title, removed: entry.removed || undefined };
-      await tx.store.put({ ...next, seq: nextSeq() }, entry.url);
-      await tx.done;
+      const sealed = await sealer.seal(encodeJson({ url: entry.url, title: entry.title, removed: entry.removed }));
+      if (!sealed) return false;
+      await (await db()).put('historyDirty', sealed, nextSeq());
+      return true;
     },
-    async dirty(limit) {
-      return (await db()).getAllFromIndex('historyDirty', 'seq', undefined, limit);
+    async dirty(limit, opener) {
+      const tx = (await db()).transaction('historyDirty');
+      const [keys, values] = await Promise.all([tx.store.getAllKeys(null, limit), tx.store.getAll(null, limit)]);
+      const merged = new Map<string, DirtyHistoryEntry>();
+      const unreadable: number[] = [];
+      for (const [i, seq] of keys.entries()) {
+        let mark: DirtyHistoryEntry;
+        try {
+          mark = decodeJson<DirtyHistoryEntry>(await opener.open(values[i]!));
+        } catch {
+          // Sealed to a key this device no longer has (signed out meanwhile): it can never be read.
+          unreadable.push(seq);
+          continue;
+        }
+        const earlier = merged.get(mark.url);
+        merged.delete(mark.url); // re-inserted last: the order follows the latest mark
+        merged.set(mark.url, {
+          url: mark.url,
+          // A later visit cancels an earlier removal; keep the newest known title.
+          title: mark.title ?? earlier?.title,
+          removed: mark.removed || undefined,
+          seqs: [...(earlier?.seqs ?? []), seq],
+        });
+      }
+      if (unreadable.length > 0) {
+        const write = (await db()).transaction('historyDirty', 'readwrite');
+        await Promise.all([...unreadable.map((seq) => write.store.delete(seq)), write.done]);
+      }
+      return [...merged.values()];
     },
     async clearDirty(entries) {
       const tx = (await db()).transaction('historyDirty', 'readwrite');
-      for (const e of entries) {
-        const current = await tx.store.get(e.url);
-        if (current && current.seq === e.seq) await tx.store.delete(e.url);
-      }
-      await tx.done;
+      await Promise.all([...entries.flatMap((e) => (e.seqs ?? []).map((seq) => tx.store.delete(seq))), tx.done]);
+    },
+    async clearQueue() {
+      await (await db()).clear('historyDirty');
     },
     async countDirty() {
       return (await db()).count('historyDirty');
     },
-    async getSynthetic(url) {
-      return (await (await db()).get('historySynthetic', url)) ?? [];
+    async getSynthetic(id) {
+      return (await (await db()).get('historySynthetic', id)) ?? [];
     },
-    async addSynthetic(url, times) {
+    async addSynthetic(id, times) {
       const tx = (await db()).transaction('historySynthetic', 'readwrite');
-      const existing = (await tx.store.get(url)) ?? [];
-      await tx.store.put([...new Set([...existing, ...times])].slice(-20), url);
+      const existing = (await tx.store.get(id)) ?? [];
+      await tx.store.put([...new Set([...existing, ...times])].slice(-20), id);
       await tx.done;
     },
   };
@@ -159,6 +203,12 @@ export interface BookmarkStore {
   deleteMap(guid: string): Promise<void>;
 }
 
+/** Seals local values like records; the ID binds each to its store and GUID. */
+export type LocalKeys = Pick<CollectionKeys, 'encrypt' | 'decrypt'>;
+/** The account key's collection for this device's own bookmark state; never uploaded. */
+export const LOCAL_BOOKMARKS = 'local/bookmarks';
+const LOCAL_SCHEMA = 1;
+
 async function allEntries<K extends 'bookmarkMap' | 'bookmarkMirror' | 'bookmarkStaged'>(
   db: IDBPDatabase<UbsDb>,
   store: K,
@@ -168,23 +218,39 @@ async function allEntries<K extends 'bookmarkMap' | 'bookmarkMirror' | 'bookmark
   return new Map(keys.map((k, i) => [k as string, values[i]!]));
 }
 
-export function createBookmarkStore(dbName = DEFAULT_NAME): BookmarkStore {
+/** Opens every sealed value; one that can't be opened counts as absent. */
+function openAll<T>(keys: LocalKeys, prefix: string, sealed: Map<string, Uint8Array>): Map<string, T> {
+  const out = new Map<string, T>();
+  for (const [guid, bytes] of sealed) {
+    try {
+      out.set(guid, decodeJson<T>(keys.decrypt(`${prefix}:${guid}`, LOCAL_SCHEMA, bytes)));
+    } catch {
+      // Sealed under another account's key; the next sync treats it as unknown.
+    }
+  }
+  return out;
+}
+
+/** A bookmark store in the named database, sealing state with `keys` (from `LOCAL_BOOKMARKS`). */
+export function createBookmarkStore(keys: LocalKeys, dbName = DEFAULT_NAME): BookmarkStore {
   const db = () => openUbsDb(dbName);
+  const seal = (prefix: string, guid: string, value: unknown) =>
+    keys.encrypt(`${prefix}:${guid}`, LOCAL_SCHEMA, encodeJson(value));
   return {
     async stage(guid, record) {
-      await (await db()).put('bookmarkStaged', record, guid);
+      await (await db()).put('bookmarkStaged', seal('staged', guid, record), guid);
     },
     async allStaged() {
-      return allEntries(await db(), 'bookmarkStaged');
+      return openAll<BookmarkRecord | null>(keys, 'staged', await allEntries(await db(), 'bookmarkStaged'));
     },
     async clearStaged() {
       await (await db()).clear('bookmarkStaged');
     },
     async allMirror() {
-      return allEntries(await db(), 'bookmarkMirror');
+      return openAll<BookmarkMirrorEntry>(keys, 'mirror', await allEntries(await db(), 'bookmarkMirror'));
     },
     async putMirror(guid, entry) {
-      await (await db()).put('bookmarkMirror', entry, guid);
+      await (await db()).put('bookmarkMirror', seal('mirror', guid, entry), guid);
     },
     async deleteMirror(guid) {
       await (await db()).delete('bookmarkMirror', guid);
@@ -203,5 +269,3 @@ export function createBookmarkStore(dbName = DEFAULT_NAME): BookmarkStore {
     },
   };
 }
-
-export const idbBookmarkStore: BookmarkStore = createBookmarkStore();

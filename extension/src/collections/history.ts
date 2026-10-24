@@ -11,6 +11,7 @@
 // Deletions travel as encrypted records with `deleted: true` (not server
 // tombstones), so receivers learn which URL to delete.
 import type { DirtyHistoryEntry, HistoryStore } from '@/lib/db';
+import type { QueueOpener } from '@/lib/history-queue-key';
 import type { Collection, Incoming, Outgoing } from '@/sync/engine';
 
 import { isSyncableUrl } from './tabs';
@@ -70,6 +71,8 @@ export class EchoGuard {
 export interface HistoryDeps {
   history: HistoryApi;
   store: HistoryStore;
+  /** Opens the sealed queue; made for each sync, while unlocked. */
+  opener: QueueOpener;
   recordId(url: string): string;
   guard: EchoGuard;
   /** Firefox can add visits at past times; Chrome cannot. */
@@ -117,7 +120,7 @@ export class HistoryCollection implements Collection {
           this.deps.guard.expect(rec.url);
           await this.deps.history.addUrl({ url: rec.url, title: rec.title });
           // That visit is stamped "now"; remember it so it is never uploaded as real.
-          await this.deps.store.addSynthetic(rec.url, await localVisits(this.deps.history, rec.url));
+          await this.deps.store.addSynthetic(r.id, await localVisits(this.deps.history, rec.url));
         }
       } catch (err) {
         // The browser refuses some URLs (internal schemes, odd times). One page
@@ -133,7 +136,7 @@ export class HistoryCollection implements Collection {
     const cutoff = this.now() - HISTORY_WINDOW_MS;
     const out: Outgoing[] = [];
     const nothingToSend: DirtyHistoryEntry[] = [];
-    for (const entry of await this.deps.store.dirty(MAX_OUTGOING)) {
+    for (const entry of await this.deps.store.dirty(MAX_OUTGOING, this.deps.opener)) {
       const id = this.deps.recordId(entry.url);
       if (entry.removed) {
         const record: HistoryRecord = { url: entry.url, title: '', visits: [], deleted: true };
@@ -142,7 +145,7 @@ export class HistoryCollection implements Collection {
         continue;
       }
       const remote = (await this.deps.store.getMirror(id)) ?? [];
-      const synthetic = new Set(await this.deps.store.getSynthetic(entry.url));
+      const synthetic = new Set(await this.deps.store.getSynthetic(id));
       const local = (await localVisits(this.deps.history, entry.url)).filter((t) => !synthetic.has(t));
       const visits = mergeVisits(local, remote).filter((t) => t >= cutoff);
       if (visits.length === 0 || sameVisits(visits, remote)) {
@@ -210,20 +213,29 @@ export class HistoryTracker {
   constructor(
     private readonly store: HistoryStore,
     private readonly guard: EchoGuard,
+    /** A change couldn't be queued (no queue key yet, as before the first unlock after signing
+     *  in); the next sync should queue all local history again. Deletions are lost meanwhile. */
+    private readonly missed: () => Promise<void> = async () => undefined,
   ) {}
 
   async visited(item: { url?: string; title?: string }): Promise<boolean> {
     if (!item.url || !isSyncableUrl(item.url) || this.guard.consume(item.url)) return false;
-    await this.store.markDirty({ url: item.url, title: item.title });
-    return true;
+    return this.mark({ url: item.url, title: item.title });
   }
 
   /** `allHistory` (clearing everything) stays local: wiping every device silently is too destructive. */
   async removed(removal: { allHistory: boolean; urls?: string[] }): Promise<boolean> {
     if (removal.allHistory) return false;
     const urls = (removal.urls ?? []).filter((u) => isSyncableUrl(u) && !this.guard.consume(u));
-    for (const url of urls) await this.store.markDirty({ url, removed: true } satisfies DirtyHistoryEntry);
-    return urls.length > 0;
+    let queued = false;
+    for (const url of urls) queued = (await this.mark({ url, removed: true })) || queued;
+    return queued;
+  }
+
+  private async mark(entry: DirtyHistoryEntry): Promise<boolean> {
+    if (await this.store.markDirty(entry)) return true;
+    await this.missed();
+    return false;
   }
 
   /** Queues the last 90 days of local history for the first upload, least recently visited
