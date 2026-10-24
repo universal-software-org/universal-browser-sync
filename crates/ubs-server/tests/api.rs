@@ -200,6 +200,11 @@ async fn api() {
     )
     .await;
     scenario("optimistic concurrency", optimistic_concurrency(&pg)).await;
+    scenario(
+        "restores start a new sync epoch",
+        restores_start_an_epoch(&pg),
+    )
+    .await;
     scenario("timestamps are monotonic", timestamps_are_monotonic(&pg)).await;
     scenario(
         "keyset paging survives concurrent updates",
@@ -743,6 +748,44 @@ async fn purge(pg: &Postgres) {
     };
     assert_eq!(purged("bookmarks").await, gone_modified);
     assert_eq!(purged("history").await, 0);
+}
+
+async fn restores_start_an_epoch(pg: &Postgres) {
+    use ubs_server::store::OpsStore;
+    let srv = TestServer::new(pg).await;
+    let a = srv.signup("epoch@example.com").await;
+    let page = |collection: &'static str| {
+        let client = &a.client;
+        async move {
+            client
+                .get_records(collection, &RecordQuery::default())
+                .await
+                .unwrap()
+        }
+    };
+    let pushed = a.push("bookmarks", &[rec("x", "1")], None).await.unwrap();
+    let before = page("bookmarks").await;
+    assert!(!before.epoch.is_empty());
+    assert_eq!(before.restored_until, 0);
+
+    // A server starting on a database that has an epoch keeps it.
+    assert!(!srv.store().start_sync_epoch(false).await.unwrap());
+    assert_eq!(page("bookmarks").await.epoch, before.epoch);
+
+    // A dump restored without the epoch (or `admin restored`) starts a new one,
+    // and records where each collection stood.
+    sqlx::query("DELETE FROM sync_epoch")
+        .execute(&srv.db)
+        .await
+        .unwrap();
+    assert!(srv.store().start_sync_epoch(false).await.unwrap());
+    let after = page("bookmarks").await;
+    assert_ne!(after.epoch, before.epoch);
+    assert_eq!(after.restored_until, pushed.modified);
+    assert!(srv.store().start_sync_epoch(true).await.unwrap());
+    assert_ne!(page("bookmarks").await.epoch, after.epoch);
+    // Collections that don't exist yet have nothing to restore.
+    assert_eq!(page("history").await.restored_until, 0);
 }
 
 async fn health_metrics_admin(pg: &Postgres) {
@@ -1646,6 +1689,18 @@ async fn optimistic_concurrency(pg: &Postgres) {
     .unwrap();
     // Writes to another collection don't conflict.
     b.push("tabs", &[rec("t", "tabs")], Some(0)).await.unwrap();
+
+    // A baseline the server never reached means it was restored from a backup
+    // and lost writes: the device must pull (and re-upload) first.
+    let current = b.pull("bookmarks", 0, None).await.unwrap().last_modified;
+    for (collection, ahead) in [("bookmarks", current + 1), ("history", 1)] {
+        let err = b
+            .push(collection, &[rec("z", "stale")], Some(ahead))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err.status().map(|s| s.as_u16()), Some(412), "{collection}");
+    }
 }
 
 async fn timestamps_are_monotonic(pg: &Postgres) {

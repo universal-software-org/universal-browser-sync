@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::bus;
 use crate::error::{ApiError, ApiResult};
 use crate::push::Event;
+use crate::store::OpsStore;
 
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
@@ -40,7 +41,11 @@ impl PgStore {
             .await
             .context("connecting to Postgres")?;
         MIGRATOR.run(&pool).await.context("running migrations")?;
-        Ok(PgStore { pool })
+        let store = PgStore { pool };
+        if store.start_sync_epoch(false).await? {
+            tracing::info!("started a new sync epoch: a new database, or one restored from a dump");
+        }
+        Ok(store)
     }
 
     /// The underlying pool, for the push listener and for tests.

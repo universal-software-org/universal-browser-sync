@@ -74,6 +74,8 @@ export interface HistoryDeps {
   guard: EchoGuard;
   /** Firefox can add visits at past times; Chrome cannot. */
   canSetVisitTime: boolean;
+  /** Queues all local history in the sync window for upload. */
+  queueAll(): Promise<unknown>;
   now?(): number;
 }
 
@@ -154,6 +156,11 @@ export class HistoryCollection implements Collection {
     }
     await this.deps.store.clearDirty(nothingToSend);
     return out;
+  }
+
+  async forgetRemote(): Promise<void> {
+    await this.deps.store.clearMirror();
+    await this.deps.queueAll();
   }
 
   async onUploaded(records: Outgoing[]): Promise<void> {

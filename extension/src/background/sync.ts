@@ -255,6 +255,7 @@ export class Syncer {
             recordId: (url) => historyKeys.recordId(url),
             guard: this.historyGuard,
             canSetVisitTime: this.browserName === 'firefox',
+            queueAll: () => this.historyTracker.importExisting((q) => browser.history.search(q)),
           }),
         );
       }

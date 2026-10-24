@@ -18,6 +18,9 @@
 // After a full re-read (the server forgot tombstones this device never saw),
 // mirrored items the server no longer has are staged as deletions, so they go
 // through the same rules.
+//
+// After a restore that lost writes, the mirror is emptied instead: every local
+// item then differs from it, so the local version of each is kept and uploaded.
 import type { BookmarkMirrorEntry, BookmarkStore } from '@/lib/db';
 import type { Collection, Incoming, Outgoing } from '@/sync/engine';
 
@@ -241,6 +244,10 @@ export class BookmarksCollection implements Collection {
     for (const guid of (await this.deps.store.allMirror()).keys()) {
       if (!live.has(guid)) await this.deps.store.stage(guid, null);
     }
+  }
+
+  async forgetRemote(): Promise<void> {
+    await this.deps.store.clearMirror();
   }
 
   async collectOutgoing(): Promise<Outgoing[]> {

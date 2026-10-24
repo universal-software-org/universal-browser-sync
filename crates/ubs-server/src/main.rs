@@ -60,6 +60,10 @@ enum AdminCommand {
     DeleteAccount { login: String },
     /// Run the cleanup of expired data once.
     Purge,
+    /// Tell devices the database was restored from a backup, so they upload
+    /// what it lacks. Needed unless the dump left out the sync epoch (the
+    /// compose backup job's dumps do).
+    Restored,
 }
 
 #[derive(clap::Args)]
@@ -75,7 +79,7 @@ struct ServeArgs {
     #[arg(long, env = "UBS_REGISTRATION", value_enum, default_value = "open")]
     registration: Registration,
     /// Reusable invite codes, comma-separated, accepted with UBS_REGISTRATION=invite
-    /// besides single-use ones. At least 20 characters each.
+    /// besides single-use ones. At least 12 characters each.
     #[arg(
         long,
         env = "UBS_INVITE_CODES",
@@ -181,6 +185,7 @@ async fn run_admin(
         }
         AdminCommand::DeleteAccount { login } => admin::delete_account(db, &login).await?,
         AdminCommand::Purge => println!("{:?}", maintenance::purge(db).await?),
+        AdminCommand::Restored => admin::restored(db).await?,
     }
     Ok(())
 }

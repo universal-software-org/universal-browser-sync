@@ -452,7 +452,7 @@
           "records"
         ],
         "summary": "Upserts a batch of records and tombstones. Every record in the batch gets\nthe same new `modified` timestamp, which is strictly greater than any\nearlier timestamp on the account.",
-        "description": "With `X-If-Unmodified-Since`, the upload is rejected with 412 if another\ndevice wrote to the collection after that time; the client should pull,\nmerge and retry.",
+        "description": "With `X-If-Unmodified-Since`, the upload is rejected with 412 unless it is\nthe collection's current `last_modified` (0 for an empty one): another\ndevice wrote since, or the server was restored to an earlier state. Either\nway the client should pull, merge and retry.",
         "operationId": "upload_records",
         "parameters": [
           {
@@ -466,7 +466,7 @@
           {
             "name": "X-If-Unmodified-Since",
             "in": "header",
-            "description": "Reject if the collection changed after this time",
+            "description": "Reject unless this is the collection's current last_modified",
             "required": false,
             "schema": {
               "type": [
@@ -502,7 +502,7 @@
             }
           },
           "412": {
-            "description": "Collection modified since the given time",
+            "description": "Collection is not at the given time",
             "content": {
               "application/json": {
                 "schema": {
@@ -1621,9 +1621,15 @@
         "required": [
           "records",
           "last_modified",
-          "tombstones_purged_until"
+          "tombstones_purged_until",
+          "epoch",
+          "restored_until"
         ],
         "properties": {
+          "epoch": {
+            "type": "string",
+            "description": "Changes whenever the server is restored from a backup."
+          },
           "last_modified": {
             "$ref": "#/components/schemas/i64",
             "description": "The collection's last-modified time. Use this, not the newest record seen,\nas the `X-If-Unmodified-Since` baseline: expired records are hidden, so\nthe two can differ."
@@ -1644,6 +1650,10 @@
             "items": {
               "$ref": "#/components/schemas/Record"
             }
+          },
+          "restored_until": {
+            "$ref": "#/components/schemas/i64",
+            "description": "The collection's last-modified time when the current epoch began. A\nclient that read past it under an earlier epoch holds writes the restore\nlost: it should upload everything it has again, after re-reading the\ncollection from the start without treating missing records as deleted."
           },
           "tombstones_purged_until": {
             "$ref": "#/components/schemas/i64",

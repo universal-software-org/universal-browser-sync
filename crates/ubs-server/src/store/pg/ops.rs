@@ -143,4 +143,23 @@ impl OpsStore for PgStore {
             .await?;
         Ok(deleted.rows_affected() == 1)
     }
+
+    async fn start_sync_epoch(&self, restored: bool) -> ApiResult<bool> {
+        // One statement, so replicas starting together agree on one epoch.
+        let started: bool = sqlx::query_scalar(
+            "WITH started AS (
+                 INSERT INTO sync_epoch (epoch) VALUES (gen_random_uuid())
+                 ON CONFLICT (only_row) DO UPDATE SET epoch = excluded.epoch WHERE $1
+                 RETURNING 1
+             ), marked AS (
+                 UPDATE collections SET restored_until = last_modified
+                 WHERE EXISTS (SELECT 1 FROM started)
+             )
+             SELECT EXISTS (SELECT 1 FROM started)",
+        )
+        .bind(restored)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(started)
+    }
 }

@@ -65,7 +65,9 @@ before it, even if the server clock goes backwards.
   options page's History tab), not syncing: a record updated mid-paging moves
   above the cursor and is not seen again in that pass.
 - `POST /collections/{name}` with `X-If-Unmodified-Since: <ms>`: upsert a
-  batch (records or tombstones). 412 if another device wrote since then.
+  batch (records or tombstones). 412 unless `<ms>` is the collection's
+  current `last_modified`: another device wrote since then, or the server
+  was restored from a backup and lost writes.
 - `DELETE /collections/{name}`.
 
 ### Client sync loop
@@ -79,6 +81,11 @@ before it, even if the server clock goes backwards.
 
 Use the page's `last_modified`, not the newest record seen, as the
 precondition: expired records are hidden, so the two can differ.
+
+If a page's `last_modified` is earlier than what the client has already read,
+the server was restored from a backup and lost writes the client relies on: it
+forgets what it believed the server held, pulls again from `since=0` and
+uploads everything it has. That full pass deletes nothing locally.
 
 Tombstones are purged after 90 days. If a page's `tombstones_purged_until` is
 later than everything the client has read, the client missed deletions: it

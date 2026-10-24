@@ -11,17 +11,29 @@ import { createBookmarkStore } from '@/lib/db';
 import { type RecordApi, SyncEngine } from '@/sync/engine';
 
 import { FakeBookmarks } from './fake-bookmarks';
-import { type TestDevice, addDevice, forgettingTombstones, memoryCursors, signupDevice } from './helpers';
+import {
+  type TestDevice,
+  addDevice,
+  forgettingTombstones,
+  memoryCursors,
+  restorableServer,
+  signupDevice,
+} from './helpers';
 
 function browserProfile(device: TestDevice, flavor: Flavor, name: string, api: RecordApi = device.client) {
   const bookmarks = new FakeBookmarks(flavor);
-  const engine = new SyncEngine(api, device.key, memoryCursors(), {}, name);
+  const cursors = memoryCursors();
+  const engine = new SyncEngine(api, device.key, cursors, {}, name);
   const collection = new BookmarksCollection({
     api: bookmarks,
     store: createBookmarkStore(`test-${name}-${crypto.randomUUID()}`),
     flavor,
   });
-  return { bookmarks, sync: () => engine.sync(collection) };
+  return {
+    bookmarks,
+    sync: () => engine.sync(collection),
+    readUpTo: () => cursors.all.get('bookmarks')?.lastModified ?? 0,
+  };
 }
 
 async function twoProfiles(fa: Flavor, fb: Flavor) {
@@ -223,6 +235,37 @@ describe('bookmark sync through the real server', () => {
 
     // The untouched deletion lands; the edit still wins over its deletion.
     const expected = ['Keep <https://keep.example/>', 'Edited on B <https://edited.example/>'];
+    for (const p of [a, b]) expect(p.bookmarks.shape(p.bookmarks.root('toolbar'))).toEqual(expected);
+    await expectStable(a, b);
+  });
+
+  it('uploads again what a restore from an older backup lost, deleting nothing', async () => {
+    const da = await signupDevice();
+    const db = await addDevice(da);
+    const serverA = restorableServer(da.client);
+    const serverB = restorableServer(db.client);
+    const a = browserProfile(da, 'chrome', 'a', serverA.api);
+    const b = browserProfile(db, 'firefox', 'b', serverB.api);
+    const bar = a.bookmarks.root('toolbar');
+    const kept = await a.bookmarks.create({ parentId: bar, title: 'Keep', url: 'https://keep.example/' });
+    await a.bookmarks.create({ parentId: bar, title: 'Other', url: 'https://other.example/' });
+    await settle(a, b);
+    const backup = a.readUpTo();
+
+    // After the backup, A adds a bookmark and renames one; then the server is
+    // restored from that backup, losing both.
+    await a.bookmarks.create({ parentId: bar, title: 'Late', url: 'https://late.example/' });
+    await a.bookmarks.update(kept.id, { title: 'Keep v2' });
+    await a.sync();
+    serverA.restore(backup, a.readUpTo());
+    serverB.restore(backup, a.readUpTo());
+    await settle(a, b);
+
+    const expected = [
+      'Keep v2 <https://keep.example/>',
+      'Other <https://other.example/>',
+      'Late <https://late.example/>',
+    ];
     for (const p of [a, b]) expect(p.bookmarks.shape(p.bookmarks.root('toolbar'))).toEqual(expected);
     await expectStable(a, b);
   });

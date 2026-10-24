@@ -79,6 +79,7 @@ export interface HistoryStore {
   getMirror(id: string): Promise<number[] | undefined>;
   putMirror(id: string, visits: number[]): Promise<void>;
   deleteMirror(id: string): Promise<void>;
+  clearMirror(): Promise<void>;
   markDirty(entry: DirtyHistoryEntry): Promise<void>;
   dirty(limit: number): Promise<DirtyHistoryEntry[]>;
   /** Clears entries that are unchanged since they were read. */
@@ -100,6 +101,9 @@ export function createHistoryStore(dbName = DEFAULT_NAME): HistoryStore {
     },
     async deleteMirror(id) {
       await (await db()).delete('historyMirror', id);
+    },
+    async clearMirror() {
+      await (await db()).clear('historyMirror');
     },
     async markDirty(entry) {
       const tx = (await db()).transaction('historyDirty', 'readwrite');
@@ -145,6 +149,7 @@ export interface BookmarkStore {
   allMirror(): Promise<Map<string, BookmarkMirrorEntry>>;
   putMirror(guid: string, entry: BookmarkMirrorEntry): Promise<void>;
   deleteMirror(guid: string): Promise<void>;
+  clearMirror(): Promise<void>;
   allMap(): Promise<Map<string, string>>;
   setMap(guid: string, nativeId: string): Promise<void>;
   deleteMap(guid: string): Promise<void>;
@@ -179,6 +184,9 @@ export function createBookmarkStore(dbName = DEFAULT_NAME): BookmarkStore {
     },
     async deleteMirror(guid) {
       await (await db()).delete('bookmarkMirror', guid);
+    },
+    async clearMirror() {
+      await (await db()).clear('bookmarkMirror');
     },
     async allMap() {
       return allEntries(await db(), 'bookmarkMap');

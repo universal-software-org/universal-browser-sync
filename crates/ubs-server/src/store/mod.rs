@@ -64,6 +64,8 @@ pub struct RecoveryRow {
 pub struct RecordRead {
     pub last_modified: i64,
     pub tombstones_purged_until: i64,
+    pub restored_until: i64,
+    pub epoch: String,
     pub records: Vec<Record>,
 }
 
@@ -312,6 +314,9 @@ pub trait OpsStore {
     fn list_accounts(&self) -> impl Future<Output = ApiResult<Vec<AccountSummary>>> + Send;
     /// False if no account has this login.
     fn delete_account_by_login(&self, login: &str) -> impl Future<Output = ApiResult<bool>> + Send;
+    /// Starts a sync epoch if there is none (a new database, or a dump restored
+    /// without one); with `restored`, starts a new one regardless. True if it did.
+    fn start_sync_epoch(&self, restored: bool) -> impl Future<Output = ApiResult<bool>> + Send;
 }
 
 /// Everything a storage backend provides.

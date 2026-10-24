@@ -193,9 +193,10 @@ export interface paths {
          * Upserts a batch of records and tombstones. Every record in the batch gets
          *     the same new `modified` timestamp, which is strictly greater than any
          *     earlier timestamp on the account.
-         * @description With `X-If-Unmodified-Since`, the upload is rejected with 412 if another
-         *     device wrote to the collection after that time; the client should pull,
-         *     merge and retry.
+         * @description With `X-If-Unmodified-Since`, the upload is rejected with 412 unless it is
+         *     the collection's current `last_modified` (0 for an empty one): another
+         *     device wrote since, or the server was restored to an earlier state. Either
+         *     way the client should pull, merge and retry.
          */
         post: operations["upload_records"];
         /** Deletes a collection and all of its records. */
@@ -598,6 +599,8 @@ export interface components {
          *     whereas offset paging would shift every later row and skip one.
          */
         RecordPage: {
+            /** @description Changes whenever the server is restored from a backup. */
+            epoch: string;
             /**
              * @description The collection's last-modified time. Use this, not the newest record seen,
              *     as the `X-If-Unmodified-Since` baseline: expired records are hidden, so
@@ -606,6 +609,13 @@ export interface components {
             last_modified: components["schemas"]["i64"];
             next?: components["schemas"]["PageCursor"] | null;
             records: components["schemas"]["Record"][];
+            /**
+             * @description The collection's last-modified time when the current epoch began. A
+             *     client that read past it under an earlier epoch holds writes the restore
+             *     lost: it should upload everything it has again, after re-reading the
+             *     collection from the start without treating missing records as deleted.
+             */
+            restored_until: components["schemas"]["i64"];
             /**
              * @description The newest tombstone the server has purged. A client that has not read
              *     the collection up to this time may have missed deletions, and should
@@ -1020,7 +1030,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Reject if the collection changed after this time */
+                /** @description Reject unless this is the collection's current last_modified */
                 "X-If-Unmodified-Since"?: number | null;
             };
             path: {
@@ -1043,7 +1053,7 @@ export interface operations {
                     "application/cbor": components["schemas"]["UploadResult"];
                 };
             };
-            /** @description Collection modified since the given time */
+            /** @description Collection is not at the given time */
             412: {
                 headers: {
                     [name: string]: unknown;

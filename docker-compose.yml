@@ -26,6 +26,43 @@ services:
       timeout: 3s
       retries: 10
 
+  # Dumps the database into ./backups at start and every UBS_BACKUP_EVERY_HOURS,
+  # keeping the newest UBS_BACKUP_KEEP. Take one now: docker compose restart
+  # backup. Copy the dumps off this machine; restoring is in
+  # docs/self-hosting.md. Delete this service if other tooling backs up ./pgdata.
+  backup:
+    image: postgres:17
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: ubs
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ubs
+      KEEP: ${UBS_BACKUP_KEEP:-14}
+      EVERY_HOURS: ${UBS_BACKUP_EVERY_HOURS:-24}
+    volumes:
+      - ./backups:/backups
+    # The sync epoch stays out of the dumps, so a server started on a restored
+    # one tells devices to upload what it lacks.
+    entrypoint:
+      - sh
+      - -c
+      - |
+        while :; do
+          file=/backups/ubs-$$(date -u +%Y%m%dT%H%M%SZ).dump
+          if pg_dump -Fc --exclude-table-data=sync_epoch -f "$$file.tmp" && mv "$$file.tmp" "$$file"; then
+            echo "backed up to $$file"
+            ls -1 /backups/ubs-*.dump | sort -r | tail -n +$$((KEEP + 1)) | xargs -r rm --
+          else
+            rm -f "$$file.tmp"
+            echo "backup failed" >&2
+          fi
+          sleep $$((EVERY_HOURS * 3600))
+        done
+
   server:
     build:
       context: .

@@ -11,10 +11,12 @@ use crate::{RECORD_OVERHEAD_BYTES, bus};
 // One statement is one snapshot, so the collection's timestamps and its records
 // agree without a transaction. The outer row exists even when no records match,
 // to carry the timestamps. Both directions walk the `records_changes` index.
-const READ_ASC: &str =
-    "SELECT c.last_modified, c.purged, r.id, r.modified, r.schema, r.deleted, r.payload
+const READ_ASC: &str = "SELECT c.last_modified, c.purged, c.restored_until, c.epoch,
+            r.id, r.modified, r.schema, r.deleted, r.payload
      FROM (SELECT coalesce(max(last_modified), 0) AS last_modified,
-                  coalesce(max(tombstones_purged_until), 0) AS purged
+                  coalesce(max(tombstones_purged_until), 0) AS purged,
+                  coalesce(max(restored_until), 0) AS restored_until,
+                  (SELECT epoch::text FROM sync_epoch) AS epoch
            FROM collections WHERE account_id = $1 AND name = $2) c
      LEFT JOIN LATERAL (
          SELECT id, modified, schema, deleted, payload FROM records
@@ -27,10 +29,12 @@ const READ_ASC: &str =
      ORDER BY r.modified, r.id";
 
 /// Newest first; no cursor yet (`since` 0, no `after_id`) starts at the newest record.
-const READ_DESC: &str =
-    "SELECT c.last_modified, c.purged, r.id, r.modified, r.schema, r.deleted, r.payload
+const READ_DESC: &str = "SELECT c.last_modified, c.purged, c.restored_until, c.epoch,
+            r.id, r.modified, r.schema, r.deleted, r.payload
      FROM (SELECT coalesce(max(last_modified), 0) AS last_modified,
-                  coalesce(max(tombstones_purged_until), 0) AS purged
+                  coalesce(max(tombstones_purged_until), 0) AS purged,
+                  coalesce(max(restored_until), 0) AS restored_until,
+                  (SELECT epoch::text FROM sync_epoch) AS epoch
            FROM collections WHERE account_id = $1 AND name = $2) c
      LEFT JOIN LATERAL (
          SELECT id, modified, schema, deleted, payload FROM records
@@ -72,6 +76,8 @@ impl RecordStore for PgStore {
         type Row = (
             i64,
             i64,
+            i64,
+            Option<String>,
             Option<String>,
             Option<i64>,
             Option<i16>,
@@ -90,10 +96,13 @@ impl RecordStore for PgStore {
             .bind(fetch)
             .fetch_all(&self.pool)
             .await?;
-        let (last_modified, tombstones_purged_until) = rows.first().map_or((0, 0), |r| (r.0, r.1));
+        let (last_modified, tombstones_purged_until, restored_until, epoch) = rows
+            .first()
+            .map(|r| (r.0, r.1, r.2, r.3.clone()))
+            .unwrap_or_default();
         let records = rows
             .into_iter()
-            .filter_map(|(_, _, id, modified, schema, deleted, payload)| {
+            .filter_map(|(_, _, _, _, id, modified, schema, deleted, payload)| {
                 Some(Record {
                     id: id?,
                     modified: modified?,
@@ -106,6 +115,8 @@ impl RecordStore for PgStore {
         Ok(RecordRead {
             last_modified,
             tombstones_purged_until,
+            restored_until,
+            epoch: epoch.unwrap_or_default(),
             records,
         })
     }
@@ -145,8 +156,10 @@ impl RecordStore for PgStore {
         .bind(RECORD_OVERHEAD_BYTES)
         .fetch_one(&mut *tx)
         .await?;
-        if if_unmodified_since.is_some_and(|since| collection_last.is_some_and(|last| last > since))
-        {
+        // Exact, not just "nothing newer": a precondition ahead of the
+        // collection means the server lost writes (restored from a backup), and
+        // the 412 sends the device to pull, notice and upload them again.
+        if if_unmodified_since.is_some_and(|since| since != collection_last.unwrap_or(0)) {
             return Err(ApiError::PreconditionFailed);
         }
         let used_after = rules::usage_after(

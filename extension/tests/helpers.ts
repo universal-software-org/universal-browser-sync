@@ -94,6 +94,31 @@ export function forgettingTombstones(api: RecordApi) {
   return { api: wrapped, forget: () => void (forgotten = true) };
 }
 
+/** Passes requests on to `api`; after `restore(until, through)`, reads behave
+ *  as if the server had been restored from a backup taken at `until`: a new
+ *  epoch, and the records written from then up to `through` lost. */
+export function restorableServer(api: RecordApi) {
+  let restored: { epoch: string; until: number; through: number } | undefined;
+  const wrapped: RecordApi = {
+    getRecords: async (collection, query) => {
+      const page = await api.getRecords(collection, query);
+      if (!restored) return page;
+      const { epoch, until, through } = restored;
+      return {
+        ...page,
+        epoch,
+        restored_until: until,
+        records: page.records.filter((r) => r.modified <= until || r.modified > through),
+      };
+    },
+    uploadRecords: (collection, records, since) => api.uploadRecords(collection, records, since),
+  };
+  return {
+    api: wrapped,
+    restore: (until: number, through: number) => void (restored = { epoch: crypto.randomUUID(), until, through }),
+  };
+}
+
 export class MemoryCollection implements Collection {
   readonly schema = 1;
   received: Incoming[] = [];
@@ -102,6 +127,9 @@ export class MemoryCollection implements Collection {
   reconciled: string[][] = [];
   /** Runs just before outgoing records are collected, i.e. between pull and push. */
   beforeCollect?: () => Promise<void>;
+  /** How often the server was found restored; `onForget` re-queues what was lost. */
+  forgets = 0;
+  onForget?: () => void;
 
   constructor(readonly name: string) {}
 
@@ -121,5 +149,10 @@ export class MemoryCollection implements Collection {
 
   async reconcile(live: Set<string>): Promise<void> {
     this.reconciled.push([...live].sort());
+  }
+
+  async forgetRemote(): Promise<void> {
+    this.forgets += 1;
+    this.onForget?.();
   }
 }

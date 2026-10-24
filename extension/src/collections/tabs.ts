@@ -92,6 +92,10 @@ export class TabsCollection implements Collection {
     return [{ id: this.deps.deviceId, data: record, ttlSecs: TTL_SECS }];
   }
 
+  async forgetRemote(): Promise<void> {
+    await this.deps.lastUpload.setValue(null);
+  }
+
   async onUploaded(records: Outgoing[]): Promise<void> {
     const record = records[0]?.data as TabsRecord | undefined;
     if (record) await this.deps.lastUpload.setValue(JSON.stringify([record.deviceName, record.windows]));

@@ -100,6 +100,8 @@ pub async fn get_records(
         records,
         last_modified: read.last_modified,
         tombstones_purged_until: read.tombstones_purged_until,
+        epoch: read.epoch,
+        restored_until: read.restored_until,
         next,
     }))
 }
@@ -108,16 +110,17 @@ pub async fn get_records(
 /// the same new `modified` timestamp, which is strictly greater than any
 /// earlier timestamp on the account.
 ///
-/// With `X-If-Unmodified-Since`, the upload is rejected with 412 if another
-/// device wrote to the collection after that time; the client should pull,
-/// merge and retry.
+/// With `X-If-Unmodified-Since`, the upload is rejected with 412 unless it is
+/// the collection's current `last_modified` (0 for an empty one): another
+/// device wrote since, or the server was restored to an earlier state. Either
+/// way the client should pull, merge and retry.
 #[utoipa::path(post, path = "/collections/{name}", tag = "records", security(("device_token" = [])),
     params(("name" = String, Path),
-        ("X-If-Unmodified-Since" = Option<i64>, Header, description = "Reject if the collection changed after this time")),
+        ("X-If-Unmodified-Since" = Option<i64>, Header, description = "Reject unless this is the collection's current last_modified")),
     request_body(content = Vec<RecordUpload>, content_type = "application/cbor"),
     responses(
         (status = 200, body = UploadResult, content_type = "application/cbor"),
-        (status = 412, body = ErrorBody, description = "Collection modified since the given time"),
+        (status = 412, body = ErrorBody, description = "Collection is not at the given time"),
     ))]
 pub async fn upload_records(
     State(state): State<AppState>,

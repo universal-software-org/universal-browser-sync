@@ -10,9 +10,9 @@ import {
 } from '@/collections/history';
 import { encodeJson } from '@/lib/bytes';
 import { createHistoryStore } from '@/lib/db';
-import { SyncEngine } from '@/sync/engine';
+import { type RecordApi, SyncEngine } from '@/sync/engine';
 
-import { type TestDevice, addDevice, memoryCursors, signupDevice } from './helpers';
+import { type TestDevice, addDevice, memoryCursors, restorableServer, signupDevice } from './helpers';
 
 const NOW = Date.now();
 const MIN = 60_000;
@@ -38,6 +38,10 @@ class FakeHistory implements HistoryApi {
     this.titles.set(url, title);
   }
 
+  async search(_query: { text: string; startTime: number; maxResults: number }) {
+    return [...this.visits.keys()].map((url) => ({ url, title: this.titles.get(url) }));
+  }
+
   async getVisits({ url }: { url: string }) {
     return (this.visits.get(url) ?? []).map((visitTime) => ({ visitTime }));
   }
@@ -55,20 +59,22 @@ class FakeHistory implements HistoryApi {
 }
 
 /** A simulated browser profile: its own history, IndexedDB, cursors and engine. */
-function browserDevice(device: TestDevice, kind: 'firefox' | 'chrome', name: string) {
+function browserDevice(device: TestDevice, kind: 'firefox' | 'chrome', name: string, api: RecordApi = device.client) {
   const history = new FakeHistory(kind === 'firefox', () => NOW + 30 * MIN);
   const store = createHistoryStore(`test-${name}-${crypto.randomUUID()}`);
   const guard = new EchoGuard();
   const tracker = new HistoryTracker(store, guard);
   history.events = { onVisited: (item) => tracker.visited(item), onVisitRemoved: (r) => tracker.removed(r) };
   const keys = device.key.collection('history');
-  const engine = new SyncEngine(device.client, device.key, memoryCursors(), {}, name);
+  const cursors = memoryCursors();
+  const engine = new SyncEngine(api, device.key, cursors, {}, name);
   const collection = new HistoryCollection({
     history,
     store,
     recordId: (url) => keys.recordId(url),
     guard,
     canSetVisitTime: kind === 'firefox',
+    queueAll: () => tracker.importExisting((q) => history.search(q), NOW),
     now: () => NOW,
   });
   return {
@@ -81,6 +87,7 @@ function browserDevice(device: TestDevice, kind: 'firefox' | 'chrome', name: str
       return tracker.visited({ url, title });
     },
     sync: () => engine.sync(collection),
+    readUpTo: () => cursors.all.get('history')?.lastModified ?? 0,
   };
 }
 
@@ -171,6 +178,30 @@ describe('history sync through the real server', () => {
     await a.sync();
     await b.sync();
     expect(b.history.visits.get('https://old.example/')).toEqual([NOW - MIN]);
+  });
+
+  it('uploads again what a restore from an older backup lost', async () => {
+    const da = await signupDevice();
+    const db = await addDevice(da);
+    const serverA = restorableServer(da.client);
+    const serverB = restorableServer(db.client);
+    const a = browserDevice(da, 'firefox', 'a', serverA.api);
+    const b = browserDevice(db, 'firefox', 'b', serverB.api);
+    await a.visit('https://early.example/', NOW - 60 * MIN);
+    await a.sync();
+    const backup = a.readUpTo();
+
+    await a.visit('https://early.example/', NOW - 30 * MIN);
+    await a.visit('https://late.example/', NOW - 20 * MIN);
+    await a.sync();
+    serverA.restore(backup, a.readUpTo());
+    serverB.restore(backup, a.readUpTo());
+
+    await a.sync();
+    await b.sync();
+    expect(b.history.visits.get('https://early.example/')?.sort()).toEqual([NOW - 60 * MIN, NOW - 30 * MIN]);
+    expect(b.history.visits.get('https://late.example/')).toEqual([NOW - 20 * MIN]);
+    expect(await a.sync()).toMatchObject({ uploaded: 0, downloaded: 0 });
   });
 
   it('queues existing local history on first sync', async () => {

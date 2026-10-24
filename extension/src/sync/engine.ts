@@ -14,6 +14,11 @@
 // The server forgets tombstones after a while. If it has forgotten some this
 // device never read, the pull starts over from the beginning, and afterwards
 // the collection learns every ID the server still has, so it can drop the rest.
+//
+// A server restored from a backup starts a new epoch. A device that had read
+// past the restored state holds writes the server lost: the collection forgets
+// what it believed the server had, the pull starts over, and everything local
+// is uploaded again. A device that hadn't read that far lost nothing and goes on.
 import { ApiError, type RecordPage, type RecordQuery, type RecordUpload, type UploadResult } from '@/api/client';
 import type { AccountKey, CollectionKeys } from '@/crypto';
 import { decodeJson, encodeJson } from '@/lib/bytes';
@@ -31,6 +36,8 @@ export interface Cursor {
   complete?: boolean;
   /** A pull from the start is under way; if interrupted, it starts over. */
   full?: boolean;
+  /** The server's epoch when this cursor was saved; it changes on a restore. */
+  epoch?: string;
 }
 
 export interface SyncOptions {
@@ -71,6 +78,12 @@ export interface Collection {
    * deleted, possibly with a tombstone the server has since forgotten.
    */
   reconcile?(live: Set<string>): Promise<void>;
+  /**
+   * The server was restored from a backup and lost writes this device relies
+   * on: forget what the server was believed to hold, so the next upload sends
+   * everything again and the pull from the start that follows deletes nothing.
+   */
+  forgetRemote?(): Promise<void>;
 }
 
 export interface RecordApi {
@@ -174,7 +187,9 @@ export class SyncEngine {
     const fromStart: Cursor = { since: 0, lastModified: 0, full: true };
     let cursor = (await this.cursors.get(collection.name)) ?? fromStart;
     // The IDs seen so far live only in memory, so an interrupted full pull restarts.
-    if (cursor.full || (cursor.since === 0 && cursor.afterId === undefined)) cursor = fromStart;
+    if (cursor.full || (cursor.since === 0 && cursor.afterId === undefined)) {
+      cursor = { ...fromStart, epoch: cursor.epoch };
+    }
     const live = new Set<string>();
     for (;;) {
       const page = await this.api.getRecords(collection.name, {
@@ -182,8 +197,15 @@ export class SyncEngine {
         after_id: cursor.afterId,
         limit: this.pageSize,
       });
+      if (cursor.epoch !== undefined && cursor.epoch !== page.epoch) {
+        const lostWrites = readUpTo(cursor) > page.restored_until;
+        if (lostWrites) await collection.forgetRemote?.();
+        cursor = lostWrites ? { ...fromStart, epoch: page.epoch } : { ...cursor, epoch: page.epoch };
+        await this.cursors.set(collection.name, cursor);
+        continue;
+      }
       if (!cursor.full && page.tombstones_purged_until > readUpTo(cursor)) {
-        cursor = fromStart;
+        cursor = { ...fromStart, epoch: page.epoch };
         await this.cursors.set(collection.name, cursor);
         continue;
       }
@@ -205,10 +227,23 @@ export class SyncEngine {
             lastModified: page.last_modified,
             complete: false,
             ...(cursor.full && { full: true }),
+            epoch: page.epoch,
           }
         : last
-          ? { since: last.modified, afterId: last.id, lastModified: page.last_modified, complete: true }
-          : { since: cursor.since, afterId: cursor.afterId, lastModified: page.last_modified, complete: true };
+          ? {
+              since: last.modified,
+              afterId: last.id,
+              lastModified: page.last_modified,
+              complete: true,
+              epoch: page.epoch,
+            }
+          : {
+              since: cursor.since,
+              afterId: cursor.afterId,
+              lastModified: page.last_modified,
+              complete: true,
+              epoch: page.epoch,
+            };
       if (page.next && !cursorAdvanced(cursor, next)) {
         throw new Error(`${collection.name}: server page cursor did not advance`);
       }
@@ -231,7 +266,7 @@ export class SyncEngine {
         ttl_secs: r.ttlSecs ?? null,
       }));
       const { modified } = await this.api.uploadRecords(collection.name, uploads, cursor.lastModified);
-      cursor = { since: modified, lastModified: modified, complete: true };
+      cursor = { since: modified, lastModified: modified, complete: true, epoch: cursor.epoch };
       await this.cursors.set(collection.name, cursor);
       await collection.onUploaded(batch, modified);
       result.uploaded += batch.length;

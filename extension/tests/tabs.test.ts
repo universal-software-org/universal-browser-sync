@@ -115,6 +115,14 @@ describe('TabsCollection', () => {
     expect(await c.collectOutgoing()).toHaveLength(1);
   });
 
+  it('uploads the unchanged snapshot again after the server lost it', async () => {
+    const { c } = collection([tab({ url: 'https://a.example/' })]);
+    await c.onUploaded(await c.collectOutgoing());
+    expect(await c.collectOutgoing()).toEqual([]);
+    await c.forgetRemote();
+    expect(await c.collectOutgoing()).toHaveLength(1);
+  });
+
   it('ignores its own record and removes tombstoned devices', async () => {
     const { c, remoteTabs } = collection([]);
     const other: TabsRecord = { deviceId: 'other', deviceName: 'Other', browser: 'chrome', updated: 1, windows: [] };

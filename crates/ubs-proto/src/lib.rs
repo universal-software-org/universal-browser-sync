@@ -379,6 +379,13 @@ pub struct RecordPage {
     /// re-read it from the start and treat every record it knows of but no
     /// longer sees as deleted.
     pub tombstones_purged_until: Timestamp,
+    /// Changes whenever the server is restored from a backup.
+    pub epoch: String,
+    /// The collection's last-modified time when the current epoch began. A
+    /// client that read past it under an earlier epoch holds writes the restore
+    /// lost: it should upload everything it has again, after re-reading the
+    /// collection from the start without treating missing records as deleted.
+    pub restored_until: Timestamp,
     /// Pass back as the `since`/`after_id` query parameters to fetch the next page; `None` when done.
     pub next: Option<PageCursor>,
 }

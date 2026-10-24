@@ -4,7 +4,14 @@ import { ApiError, type RecordPage } from '@/api/client';
 import { AccountKey } from '@/crypto';
 import { type RecordApi, SyncConflictError, SyncEngine } from '@/sync/engine';
 
-import { MemoryCollection, addDevice, forgettingTombstones, memoryCursors, signupDevice } from './helpers';
+import {
+  MemoryCollection,
+  addDevice,
+  forgettingTombstones,
+  memoryCursors,
+  restorableServer,
+  signupDevice,
+} from './helpers';
 
 function engineFor(device: { client: RecordApi; key: AccountKey }, scope: string, options = {}) {
   const cursors = memoryCursors();
@@ -245,6 +252,72 @@ describe('SyncEngine uploading first after a local change', () => {
     expect(cb.reconciled).toHaveLength(2);
   });
 
+  it('uploads everything again when the server was restored from before what it read', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    const server = restorableServer(a.client);
+    const cursors = memoryCursors();
+    const ea = new SyncEngine(server.api, a.key, cursors, {}, 'a');
+    const ca = new MemoryCollection('bookmarks');
+
+    ca.pending = [
+      { id: 'x', data: 'x' },
+      { id: 'y', data: 'y' },
+    ];
+    await ea.sync(ca);
+    const backup = cursors.all.get('bookmarks')!.lastModified;
+    ca.pending = [{ id: 'z', data: 'z' }];
+    await ea.sync(ca);
+    const epoch = cursors.all.get('bookmarks')!.epoch;
+
+    // The server is restored from a backup taken before z, and B writes w.
+    server.restore(backup, cursors.all.get('bookmarks')!.lastModified);
+    const cb = new MemoryCollection('bookmarks');
+    cb.pending = [{ id: 'w', data: 'w' }];
+    await engineFor(b, 'b').engine.sync(cb);
+
+    // A local change uploads first; B's write makes that a 412, and the pull
+    // that follows finds the new epoch.
+    ca.onForget = () => (ca.pending = ['x', 'y', 'z', 'n'].map((id) => ({ id, data: id })));
+    ca.pending = [{ id: 'n', data: 'n' }];
+    ca.received = [];
+    const result = await ea.sync(ca, { uploadFirst: true });
+    expect(ca.forgets).toBe(1);
+    expect(result).toMatchObject({ uploaded: 4, conflicts: 1 });
+    expect(ca.received.map((r) => r.id).sort()).toEqual(['w', 'x', 'y']);
+    expect(cursors.all.get('bookmarks')!.epoch).not.toBe(epoch);
+
+    // Recovered: the next sync is incremental again.
+    expect(await ea.sync(ca)).toMatchObject({ downloaded: 0, uploaded: 0 });
+    expect(ca.forgets).toBe(1);
+  });
+
+  it('carries on when the server was restored from after what it read', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    const ea = engineFor(a, 'a');
+    const server = restorableServer(b.client);
+    const cursors = memoryCursors();
+    const eb = new SyncEngine(server.api, b.key, cursors, {}, 'b');
+    const ca = new MemoryCollection('bookmarks');
+    const cb = new MemoryCollection('bookmarks');
+
+    ca.pending = [{ id: 'x', data: 'x' }];
+    await ea.engine.sync(ca);
+    await eb.sync(cb);
+    // A writes again and the backup is taken; nothing B read is lost.
+    ca.pending = [{ id: 'y', data: 'y' }];
+    await ea.engine.sync(ca);
+    const backup = ea.cursors.all.get('bookmarks')!.lastModified;
+    server.restore(backup, backup);
+
+    cb.received = [];
+    expect(await eb.sync(cb)).toMatchObject({ downloaded: 1 });
+    expect(cb.received.map((r) => r.id)).toEqual(['y']);
+    expect(cb.forgets).toBe(0);
+    expect(cb.reconciled).toHaveLength(1);
+  });
+
   it('starts an interrupted re-read over, so no live ID is missed', async () => {
     const a = await signupDevice();
     const ca = new MemoryCollection('bookmarks');
@@ -279,6 +352,8 @@ describe('SyncEngine against a misbehaving server', () => {
         records: [],
         last_modified: 5,
         tombstones_purged_until: 0,
+        epoch: 'e',
+        restored_until: 0,
         next: { since: 0, after_id: '' },
       }),
       uploadRecords: async () => ({ modified: 1 }),
@@ -291,7 +366,14 @@ describe('SyncEngine against a misbehaving server', () => {
   it('gives up after repeated conflicts', async () => {
     let uploads = 0;
     const alwaysConflict: RecordApi = {
-      getRecords: async () => ({ records: [], last_modified: 0, tombstones_purged_until: 0, next: null }),
+      getRecords: async () => ({
+        records: [],
+        last_modified: 0,
+        tombstones_purged_until: 0,
+        epoch: 'e',
+        restored_until: 0,
+        next: null,
+      }),
       uploadRecords: async () => {
         uploads += 1;
         throw new ApiError(412, 'modified_since', 'conflict');
@@ -313,7 +395,7 @@ describe('SyncEngine against a misbehaving server', () => {
         maxActive = Math.max(maxActive, active);
         await new Promise((r) => setTimeout(r, 20));
         active -= 1;
-        return { records: [], last_modified: 0, tombstones_purged_until: 0, next: null };
+        return { records: [], last_modified: 0, tombstones_purged_until: 0, epoch: 'e', restored_until: 0, next: null };
       },
       uploadRecords: async () => ({ modified: 1 }),
     };

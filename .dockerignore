@@ -1,5 +1,6 @@
 target/
 pgdata/
+backups/
 .git/
 .env
 node_modules/
