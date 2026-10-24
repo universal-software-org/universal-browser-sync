@@ -10,7 +10,7 @@ import { browser } from 'wxt/browser';
 import type { BookmarkView, HistoryView } from '@/background/browse';
 import { isSyncableUrl } from '@/collections/tabs';
 import { send } from '@/lib/messages';
-import { type LastSync, remoteTabsItem } from '@/lib/page-state';
+import { type LastSync, devicesItem, remoteTabsItem } from '@/lib/page-state';
 import { Tabs } from '@/ui/components';
 import { errorMessage, useAsync, useStorageItem } from '@/ui/hooks';
 import { timeAgo, useNow } from '@/ui/time';
@@ -95,8 +95,21 @@ function SiteIcon({ url, favIconUrl }: { url: string; favIconUrl?: string }) {
   return <img src={favIconUrl} alt="" referrerpolicy="no-referrer" onError={() => setBroken(true)} />;
 }
 
+/**
+ * When a device was last online, and when its tabs last changed. These differ: a device uploads
+ * its tabs only when they change, but the server sees it every time it syncs anything. The
+ * snapshot also proves the device was online then, which covers the server's few minutes of
+ * delay in updating last seen.
+ */
+function deviceTimes(tabsUpdated: number, lastSeen: number | undefined, now: number): string {
+  const changed = `tabs changed ${timeAgo(tabsUpdated, now)}`;
+  if (lastSeen === undefined) return changed;
+  return `last seen ${timeAgo(Math.max(lastSeen, tabsUpdated), now)} · ${changed}`;
+}
+
 function OpenTabs({ syncButton }: { syncButton: boolean }) {
   const stored = useStorageItem(remoteTabsItem);
+  const lastSeen = new Map((useStorageItem(devicesItem) ?? []).map((d) => [d.id, d.last_seen]));
   const now = useNow();
   const [syncing, setSyncing] = useState(false);
   const [outcome, setOutcome] = useState<LastSync>();
@@ -144,7 +157,10 @@ function OpenTabs({ syncButton }: { syncButton: boolean }) {
                 saveCollapsed(ids);
               }}
             >
-              <summary>{`${d.deviceName} · ${timeAgo(d.updated, now)} · ${tabs.length} tabs`}</summary>
+              <summary>
+                {`${d.deviceName} · ${tabs.length} tabs `}
+                <span class="muted">{`· ${deviceTimes(d.updated, lastSeen.get(d.deviceId), now)}`}</span>
+              </summary>
               <ul class="tabs">
                 {tabs.map((t, i) => (
                   <li key={`${i}:${t.url}`}>
