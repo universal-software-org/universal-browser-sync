@@ -81,6 +81,16 @@ fieldset {
   border-radius: 6px;
   padding: 8px 12px;
 }
+/* Wraps a form's controls only so they can be disabled together; it has no look of its own. */
+fieldset.plain {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
 label.check {
   flex-direction: row;
   align-items: center;

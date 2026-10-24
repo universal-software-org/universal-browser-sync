@@ -1,0 +1,62 @@
+import { useState } from 'preact/hooks';
+
+import { type SignedInStatus, send } from '@/lib/messages';
+import { BrandTitle } from '@/ui/components';
+import { DataViews } from '@/ui/data-views';
+
+import { useApp } from '../context';
+import { ServerField } from '../fields';
+import { AddDevice } from './AddDevice';
+import { Devices } from './Devices';
+import { ChangePassphrase, CollectionToggles, DeleteAccount, StaySignedIn, Usage } from './sections';
+
+/** Draws at once; each section then loads its own data, all at the same time. */
+export function SignedIn(props: { status: SignedInStatus; onStatus: (status: SignedInStatus) => void }) {
+  const { status, onStatus } = props;
+  const { refresh } = useApp();
+  const unlocked = status.state === 'unlocked';
+  const [addedAt, setAddedAt] = useState(0);
+
+  const options = (
+    <>
+      <div class="muted">{`This device: ${status.deviceName}`}</div>
+      {!unlocked && <div class="muted">Locked — unlock from the toolbar button.</div>}
+      <StaySignedIn status={status} onStatus={onStatus} unlocked={unlocked} />
+      <CollectionToggles />
+      {unlocked && <AddDevice onAdded={() => setAddedAt(Date.now())} />}
+      {unlocked && <Devices status={status} onStatus={onStatus} addedAt={addedAt} />}
+      {unlocked && <ChangePassphrase />}
+      {unlocked && <Usage />}
+      {unlocked && <DeleteAccount login={status.login} />}
+      <button
+        onClick={() => {
+          if (confirm('Sign out? This device stops syncing and is removed from your account.')) {
+            void send('logout', {}).then(refresh);
+          }
+        }}
+      >
+        Sign out of this device
+      </button>
+    </>
+  );
+  return (
+    <>
+      <BrandTitle />
+      <div class="stack">
+        <div>
+          Signed in as <strong>{status.login}</strong>
+        </div>
+        {/* The account's server with its reachability mark. */}
+        <ServerField value={status.serverUrl} readOnly />
+        <DataViews
+          options={options}
+          unlocked={unlocked}
+          // The open tab lives in the URL hash, not in storage, so it survives reloads.
+          initial={location.hash.slice(1)}
+          onSelect={(view) => history.replaceState(null, '', view === 'options' ? location.pathname : `#${view}`)}
+          syncButton
+        />
+      </div>
+    </>
+  );
+}

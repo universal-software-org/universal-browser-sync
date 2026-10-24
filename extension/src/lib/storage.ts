@@ -1,4 +1,5 @@
-// Every piece of persisted extension state, in one place.
+// Every piece of persisted extension state, in one place (the part the pages watch lives in
+// `page-state.ts` and is re-exported here).
 //
 // `local:` survives restarts. `session:` lives in memory until the browser
 // closes, so the unlocked account key is never written to disk.
@@ -6,10 +7,11 @@ import { storage } from 'wxt/utils/storage';
 
 import { clearUbsDb } from './db';
 import { clearPersistedKey, persistedKeyItem, staySignedInItem } from './keystore';
+import { devicesItem, lastSyncItem, remoteTabsItem } from './page-state';
 
-import type { DeviceInfo } from './device-meta';
-import type { TabsRecord } from '@/collections/tabs';
 import type { Cursor } from '@/sync/engine';
+
+export { type LastSync, devicesItem, lastSyncItem, remoteTabsItem } from './page-state';
 
 export interface KdfParams {
   m_cost: number;
@@ -32,15 +34,6 @@ export interface AccountState {
   wrappedAk: string;
 }
 
-export interface LastSync {
-  at: number;
-  error?: string;
-  /** The server could not be reached; the last good sync time is kept in `at`. */
-  offline?: true;
-  /** When it first became unreachable, so a long outage can be reported as a problem. */
-  offlineSince?: number;
-}
-
 export const accountItem = storage.defineItem<AccountState | null>('local:account', { fallback: null });
 
 /** base64 account key while unlocked. */
@@ -48,16 +41,8 @@ export const accountKeyItem = storage.defineItem<string | null>('session:account
 
 export const cursorsItem = storage.defineItem<Record<string, Cursor>>('local:cursors', { fallback: {} });
 
-export const lastSyncItem = storage.defineItem<LastSync | null>('local:lastSync', { fallback: null });
-
-/** Other devices' open tabs, keyed by device ID. */
-export const remoteTabsItem = storage.defineItem<Record<string, TabsRecord>>('local:remoteTabs', { fallback: {} });
-
 /** JSON of the tabs snapshot last uploaded, to skip no-op uploads. */
 export const lastTabsUploadItem = storage.defineItem<string | null>('local:lastTabsUpload', { fallback: null });
-
-/** The account's devices as last fetched from the server. */
-export const devicesItem = storage.defineItem<DeviceInfo[]>('local:devices', { fallback: [] });
 
 /** IDs of commands already handled, to ignore replays. */
 export const seenCommandsItem = storage.defineItem<string[]>('local:seenCommands', { fallback: [] });

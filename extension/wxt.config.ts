@@ -2,6 +2,8 @@ import { defineConfig } from 'wxt';
 
 export default defineConfig({
   srcDir: 'src',
+  // The pages are Preact components; Vite's Oxc transform compiles their JSX.
+  vite: () => ({ oxc: { jsx: { runtime: 'automatic', importSource: 'preact' } } }),
   manifest: ({ mode, browser }) => ({
     name: 'Universal Browser Sync',
     // Pins the Chrome extension ID for sideloaded builds, so the ID stays the same

@@ -5,7 +5,6 @@ import { browser } from 'wxt/browser';
 import type { DeviceInfo } from '@/lib/device-meta';
 import type { BookmarksView, HistoryView } from '@/background/browse';
 import type { ServerCheck } from '@/background/server';
-import type { TabsRecord } from '@/collections/tabs';
 import type { CollectionSettings, LastSync } from '@/lib/storage';
 
 /** Reported for a failed sign-in; the same for an unknown login and a wrong passphrase. */
@@ -43,9 +42,6 @@ interface Protocol {
   setStaySignedIn: { req: { enabled: boolean }; res: object };
   logout: { req: object; res: object };
   syncNow: { req: object; res: LastSync };
-  getRemoteTabs: { req: object; res: TabsRecord[] };
-  /** Other devices on the account (excluding this one). */
-  getDevices: { req: object; res: DeviceInfo[] };
   /** Every device on the account, this one included (refreshed from the server). */
   listDevices: { req: object; res: DeviceInfo[] };
   /** Is the server reachable? */

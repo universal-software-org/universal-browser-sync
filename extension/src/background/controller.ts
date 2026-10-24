@@ -173,8 +173,6 @@ export class Controller {
       },
       // A full sync also processes commands (see afterSync).
       syncNow: () => this.syncer.syncAll(),
-      getRemoteTabs: async () => Object.values(await remoteTabsItem.getValue()).sort((a, b) => b.updated - a.updated),
-      getDevices: async () => (await devicesItem.getValue()).filter((d) => !d.current),
       checkServer: ({ serverUrl }) => checkServer(serverUrl),
       listDevices: async () => {
         await this.refreshDevices();

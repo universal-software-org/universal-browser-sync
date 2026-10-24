@@ -1,0 +1,240 @@
+// The smaller sections of the signed-in settings. Each loads what it needs on its own.
+import { useState } from 'preact/hooks';
+import { browser } from 'wxt/browser';
+
+import { type SignedInStatus, send } from '@/lib/messages';
+import type { CollectionSettings } from '@/lib/storage';
+import { Form } from '@/ui/components';
+import { errorMessage, useAsync, useBusy } from '@/ui/hooks';
+
+import { useApp } from '../context';
+import { checkNewPassphrase } from '../helpers';
+
+export function StaySignedIn(props: {
+  status: SignedInStatus;
+  onStatus: (status: SignedInStatus) => void;
+  unlocked: boolean;
+}) {
+  const [error, setError] = useState('');
+  const change = async (box: HTMLInputElement) => {
+    const enabled = box.checked;
+    setError('');
+    try {
+      await send('setStaySignedIn', { enabled });
+      props.onStatus({ ...props.status, staySignedIn: enabled });
+    } catch (err) {
+      box.checked = !enabled;
+      setError(errorMessage(err));
+    }
+  };
+  return (
+    <fieldset class="stack">
+      <legend>Unlocking</legend>
+      <label class="check">
+        <input
+          type="checkbox"
+          checked={props.status.staySignedIn}
+          disabled={!props.unlocked}
+          onChange={(e) => void change(e.currentTarget)}
+        />
+        Stay signed in on this device
+      </label>
+      <div class="muted">
+        Keeps sync unlocked after the browser restarts or the extension reloads, so you are not asked for your
+        passphrase. Anyone who can use this browser profile can then read your synced data. Use "Lock" to turn it off
+        for now.
+      </div>
+      <div class="error">{error}</div>
+    </fieldset>
+  );
+}
+
+const COLLECTION_LABELS = {
+  tabs: 'Open tabs',
+  history: 'History (last 90 days)',
+  bookmarks: 'Bookmarks',
+} as const;
+type Collection = keyof typeof COLLECTION_LABELS;
+
+export function CollectionToggles() {
+  const { optionalCollections } = useApp();
+  const loaded = useAsync(() => send('getSettings', {}));
+  const [saved, setSaved] = useState<CollectionSettings>();
+  const [error, setError] = useState('');
+  const settings = saved ?? loaded.value;
+  const shown = (Object.keys(COLLECTION_LABELS) as Collection[]).filter(
+    (name) => name === 'tabs' || optionalCollections.has(name),
+  );
+
+  const toggle = async (name: Collection, box: HTMLInputElement) => {
+    const on = box.checked;
+    const optional = name === 'history' || name === 'bookmarks';
+    setError('');
+    try {
+      // permissions.request must be the first await, inside the click's user gesture.
+      if (optional && on && !(await browser.permissions.request({ permissions: [name] }))) {
+        throw new Error(`Permission to read and change your ${name} was denied`);
+      }
+      setSaved(await send('setSettings', { settings: { ...settings!, [name]: on } }));
+      // Give the permission back when the collection is turned off. Development builds
+      // list it as required, so the browser refuses and that is fine.
+      if (optional && !on) await browser.permissions.remove({ permissions: [name] }).catch(() => false);
+    } catch (err) {
+      box.checked = !on;
+      setError(errorMessage(err));
+    }
+  };
+
+  return (
+    <fieldset class="stack">
+      <legend>Sync on this device</legend>
+      {settings && !shown.some((name) => settings[name]) && (
+        <div class="muted">Nothing syncs on this device yet. Choose what to sync.</div>
+      )}
+      {settings &&
+        shown.map((name) => (
+          <div key={name}>
+            <label class="check">
+              <input type="checkbox" checked={settings[name]} onChange={(e) => void toggle(name, e.currentTarget)} />
+              {COLLECTION_LABELS[name]}
+            </label>
+            {/* Chromium's history API cannot set a visit time, so imported visits are dated when they arrive. */}
+            {name === 'history' && import.meta.env.BROWSER !== 'firefox' && (
+              <div class="muted">
+                This browser cannot set past visit dates, so history from other devices shows as visited today. It still
+                helps address-bar suggestions.
+              </div>
+            )}
+          </div>
+        ))}
+      {shown.length < Object.keys(COLLECTION_LABELS).length && (
+        <div class="muted">History and bookmarks can't sync in this browser.</div>
+      )}
+      <div class="error">{error || loaded.error}</div>
+    </fieldset>
+  );
+}
+
+export function ChangePassphrase() {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [confirmation, setConfirmation] = useState('');
+  const [signOutOthers, setSignOutOthers] = useState(true);
+  const [done, setDone] = useState('');
+  const { busy, error, run } = useBusy();
+  const submit = () => {
+    setDone('');
+    void run(async () => {
+      checkNewPassphrase(next, confirmation);
+      await send('changePassphrase', { current, next, signOutOthers });
+      setCurrent('');
+      setNext('');
+      setConfirmation('');
+      setSignOutOthers(true);
+      setDone(
+        signOutOthers
+          ? 'Passphrase changed. Other devices are signed out.'
+          : 'Passphrase changed. Your other devices pick it up on their next sync.',
+      );
+    });
+  };
+  return (
+    <details>
+      <summary>Change passphrase</summary>
+      <Form busy={busy} onSubmit={submit}>
+        <label>
+          Current passphrase
+          <input
+            type="password"
+            autocomplete="current-password"
+            required
+            value={current}
+            onInput={(e) => setCurrent(e.currentTarget.value)}
+          />
+        </label>
+        <label>
+          New passphrase
+          <input
+            type="password"
+            autocomplete="new-password"
+            required
+            value={next}
+            onInput={(e) => setNext(e.currentTarget.value)}
+          />
+        </label>
+        <label>
+          Confirm new passphrase
+          <input
+            type="password"
+            autocomplete="new-password"
+            required
+            value={confirmation}
+            onInput={(e) => setConfirmation(e.currentTarget.value)}
+          />
+        </label>
+        <label>
+          <input type="checkbox" checked={signOutOthers} onChange={(e) => setSignOutOthers(e.currentTarget.checked)} />
+          {' Sign out all other devices (recommended if one may have been lost or compromised)'}
+        </label>
+        <button type="submit">Change passphrase</button>
+        <div class="error">{error}</div>
+        <div class="muted">{done}</div>
+      </Form>
+    </details>
+  );
+}
+
+export function Usage() {
+  const { value } = useAsync(() => send('getUsage', {}));
+  // Offline: not worth an error here.
+  if (!value) return null;
+  const mib = (b: number) => (b / 1024 / 1024).toFixed(1);
+  return <div class="muted">{`Storage: ${mib(value.usedBytes)} of ${mib(value.quotaBytes)} MiB used`}</div>;
+}
+
+export function DeleteAccount({ login }: { login: string }) {
+  const { refresh } = useApp();
+  const [confirmLogin, setConfirmLogin] = useState('');
+  const [passphrase, setPassphrase] = useState('');
+  const { busy, error, run } = useBusy();
+  const submit = () =>
+    void run(async () => {
+      await send('deleteAccount', { confirmLogin, passphrase });
+      await refresh();
+    });
+  return (
+    <details>
+      <summary>Delete account</summary>
+      <Form busy={busy} onSubmit={submit}>
+        <p>
+          Deletes your account and everything synced from the server, and signs out every device. Data on your devices
+          stays. This cannot be undone.
+        </p>
+        <label>
+          Type your login to confirm
+          <input
+            type="text"
+            autocomplete="off"
+            placeholder={login}
+            value={confirmLogin}
+            onInput={(e) => setConfirmLogin(e.currentTarget.value)}
+          />
+        </label>
+        <label>
+          Passphrase
+          <input
+            type="password"
+            autocomplete="current-password"
+            required
+            value={passphrase}
+            onInput={(e) => setPassphrase(e.currentTarget.value)}
+          />
+        </label>
+        <button type="submit" class="danger">
+          Delete account
+        </button>
+        <div class="error">{error}</div>
+      </Form>
+    </details>
+  );
+}

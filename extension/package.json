@@ -33,6 +33,7 @@
     "cbor-x": "^1.6.8",
     "idb": "^8.0.4",
     "openapi-fetch": "^0.17.0",
+    "preact": "^11.0.1",
     "qrcode-generator": "^2.0.4"
   }
 }
