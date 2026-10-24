@@ -107,7 +107,8 @@ Reads page by `(modified, id)`, so a record updated mid-paging is still seen.
 **Quotas.** Each record costs its payload plus a fixed overhead against a
 per-account quota, tracked in a running `used_bytes`. An hourly job on every
 replica deletes expired records, commands, pairings and invites, and old
-tombstones.
+tombstones. Each collection remembers the newest tombstone purged, and pages
+report it, so a device that hadn't read that far knows it missed deletions.
 
 **Push.** Store writes return the events they produced, and the bus
 (`bus/`) carries them to every replica. With the Postgres bus, the store
@@ -150,6 +151,10 @@ through typed messages (`lib/messages.ts`) and never hold keys.
 5. On success, advance the cursor to the returned timestamp. The precondition
    proved nothing else was written in between, so the device need not download
    its own upload.
+
+If the server has purged tombstones newer than the cursor, step 1 starts over
+from the beginning, and the collection is then given every live record ID so
+it can drop what is gone (only bookmarks need this: history and tabs expire).
 
 **Collections** all implement one interface (apply incoming, collect outgoing):
 

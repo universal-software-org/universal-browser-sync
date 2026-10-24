@@ -61,6 +61,12 @@ pub struct RecoveryRow {
     pub wrapped_ak_recovery: Vec<u8>,
 }
 
+pub struct RecordRead {
+    pub last_modified: i64,
+    pub tombstones_purged_until: i64,
+    pub records: Vec<Record>,
+}
+
 /// One upload to a collection.
 pub struct Upload<'a> {
     pub account_id: Uuid,
@@ -185,8 +191,8 @@ pub trait RecordStore {
         &self,
         account_id: Uuid,
     ) -> impl Future<Output = ApiResult<Vec<CollectionInfo>>> + Send;
-    /// The collection's last-modified time and up to `fetch` records after the
-    /// cursor in `order` (see [`ubs_proto::RecordQuery`]), read from one snapshot.
+    /// The collection's timestamps and up to `fetch` records after the cursor
+    /// in `order` (see [`ubs_proto::RecordQuery`]), read from one snapshot.
     fn read_records(
         &self,
         account_id: Uuid,
@@ -195,7 +201,7 @@ pub trait RecordStore {
         after_id: Option<&str>,
         order: RecordOrder,
         fetch: i64,
-    ) -> impl Future<Output = ApiResult<(i64, Vec<Record>)>> + Send;
+    ) -> impl Future<Output = ApiResult<RecordRead>> + Send;
     /// Upserts the batch under one new timestamp, which it returns.
     fn upload_records(
         &self,

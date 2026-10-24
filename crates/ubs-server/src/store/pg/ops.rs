@@ -47,12 +47,19 @@ impl OpsStore for PgStore {
             for account in accounts {
                 let mut tx = db.begin().await?;
                 lock_account(&mut tx, account).await?;
+                // Purged tombstones advance each collection's marker, which
+                // tells devices that were away longer to re-read everything.
                 let (count, bytes): (i64, i64) = sqlx::query_as(
                     "WITH gone AS (
                          DELETE FROM records
                          WHERE account_id = $1 AND (ttl_expires < now()
                             OR (deleted AND modified < (extract(epoch FROM now() - make_interval(days => $2)) * 1000)::bigint))
-                         RETURNING octet_length(payload) + $3 AS n
+                         RETURNING collection, deleted, modified, octet_length(payload) + $3 AS n
+                     ), marked AS (
+                         UPDATE collections c
+                         SET tombstones_purged_until = greatest(c.tombstones_purged_until, g.newest)
+                         FROM (SELECT collection, max(modified) AS newest FROM gone WHERE deleted GROUP BY collection) g
+                         WHERE c.account_id = $1 AND c.name = g.collection
                      )
                      SELECT count(*), coalesce(sum(n), 0)::bigint FROM gone",
                 )

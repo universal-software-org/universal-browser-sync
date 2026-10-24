@@ -4,7 +4,7 @@ import { ApiError, type RecordPage } from '@/api/client';
 import { AccountKey } from '@/crypto';
 import { type RecordApi, SyncConflictError, SyncEngine } from '@/sync/engine';
 
-import { MemoryCollection, addDevice, memoryCursors, signupDevice } from './helpers';
+import { MemoryCollection, addDevice, forgettingTombstones, memoryCursors, signupDevice } from './helpers';
 
 function engineFor(device: { client: RecordApi; key: AccountKey }, scope: string, options = {}) {
   const cursors = memoryCursors();
@@ -211,6 +211,63 @@ describe('SyncEngine uploading first after a local change', () => {
     expect(result).toMatchObject({ downloaded: 20, uploaded: 1, conflicts: 0 });
     expect(calls.pulls).toBeGreaterThan(0);
   });
+
+  it('re-reads from the start when the server forgot tombstones it never read', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    const ea = engineFor(a, 'a');
+    const server = forgettingTombstones(b.client);
+    const eb = new SyncEngine(server.api, b.key, memoryCursors(), { pageSize: 2 }, 'b');
+    const ca = new MemoryCollection('bookmarks');
+    const cb = new MemoryCollection('bookmarks');
+
+    ca.pending = ['x', 'y', 'z'].map((id) => ({ id, data: id }));
+    await ea.engine.sync(ca);
+    await eb.sync(cb);
+    // The first pull starts from the beginning, so it reconciles too.
+    expect(cb.reconciled).toEqual([['x', 'y', 'z']]);
+
+    // While B is away, A deletes y and adds w, and the server purges y's tombstone.
+    ca.pending = [
+      { id: 'y', data: null },
+      { id: 'w', data: 'w' },
+    ];
+    await ea.engine.sync(ca);
+    server.forget();
+
+    cb.received = [];
+    expect(await eb.sync(cb)).toMatchObject({ downloaded: 3 });
+    expect(cb.received.map((r) => r.id).sort()).toEqual(['w', 'x', 'z']);
+    expect(cb.reconciled.at(-1)).toEqual(['w', 'x', 'z']);
+
+    // Caught up now: the next sync is incremental again.
+    expect(await eb.sync(cb)).toMatchObject({ downloaded: 0 });
+    expect(cb.reconciled).toHaveLength(2);
+  });
+
+  it('starts an interrupted re-read over, so no live ID is missed', async () => {
+    const a = await signupDevice();
+    const ca = new MemoryCollection('bookmarks');
+    ca.pending = Array.from({ length: 5 }, (_, i) => ({ id: `r${i}`, data: i }));
+    await engineFor(a, 'a').engine.sync(ca);
+
+    let pulls = 0;
+    const flaky: RecordApi = {
+      getRecords: async (c, q) => {
+        if (++pulls === 2) throw new Error('offline');
+        return a.client.getRecords(c, q);
+      },
+      uploadRecords: (c, r, since) => a.client.uploadRecords(c, r, since),
+    };
+    const cursors = memoryCursors();
+    const c = new MemoryCollection('bookmarks');
+    await expect(new SyncEngine(flaky, a.key, cursors, { pageSize: 2 }, 'flaky').sync(c)).rejects.toThrow('offline');
+    expect(cursors.all.get('bookmarks')).toMatchObject({ full: true, complete: false });
+
+    await new SyncEngine(flaky, a.key, cursors, { pageSize: 2 }, 'flaky').sync(c);
+    expect(c.reconciled).toEqual([['r0', 'r1', 'r2', 'r3', 'r4']]);
+    expect(cursors.all.get('bookmarks')).not.toHaveProperty('full');
+  });
 });
 
 describe('SyncEngine against a misbehaving server', () => {
@@ -221,6 +278,7 @@ describe('SyncEngine against a misbehaving server', () => {
       getRecords: async (): Promise<RecordPage> => ({
         records: [],
         last_modified: 5,
+        tombstones_purged_until: 0,
         next: { since: 0, after_id: '' },
       }),
       uploadRecords: async () => ({ modified: 1 }),
@@ -233,7 +291,7 @@ describe('SyncEngine against a misbehaving server', () => {
   it('gives up after repeated conflicts', async () => {
     let uploads = 0;
     const alwaysConflict: RecordApi = {
-      getRecords: async () => ({ records: [], last_modified: 0, next: null }),
+      getRecords: async () => ({ records: [], last_modified: 0, tombstones_purged_until: 0, next: null }),
       uploadRecords: async () => {
         uploads += 1;
         throw new ApiError(412, 'modified_since', 'conflict');
@@ -255,7 +313,7 @@ describe('SyncEngine against a misbehaving server', () => {
         maxActive = Math.max(maxActive, active);
         await new Promise((r) => setTimeout(r, 20));
         active -= 1;
-        return { records: [], last_modified: 0, next: null };
+        return { records: [], last_modified: 0, tombstones_purged_until: 0, next: null };
       },
       uploadRecords: async () => ({ modified: 1 }),
     };

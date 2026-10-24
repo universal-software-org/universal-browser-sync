@@ -10,6 +10,10 @@
 // pull, so the cursor can jump past our own upload instead of downloading it.
 // For the same reason a sync after a local change can upload first and pull
 // only on a 412, as long as the last pull reached the end of the collection.
+//
+// The server forgets tombstones after a while. If it has forgotten some this
+// device never read, the pull starts over from the beginning, and afterwards
+// the collection learns every ID the server still has, so it can drop the rest.
 import { ApiError, type RecordPage, type RecordQuery, type RecordUpload, type UploadResult } from '@/api/client';
 import type { AccountKey, CollectionKeys } from '@/crypto';
 import { decodeJson, encodeJson } from '@/lib/bytes';
@@ -25,6 +29,8 @@ export interface Cursor {
    * nothing up to `lastModified` is unread. Absent in cursors from older versions.
    */
   complete?: boolean;
+  /** A pull from the start is under way; if interrupted, it starts over. */
+  full?: boolean;
 }
 
 export interface SyncOptions {
@@ -59,6 +65,12 @@ export interface Collection {
   applyIncoming(records: Incoming[]): Promise<void>;
   collectOutgoing(): Promise<Outgoing[]>;
   onUploaded(records: Outgoing[], modified: number): Promise<void>;
+  /**
+   * After a pull from the start: `live` holds the ID of every record the server
+   * has that isn't a tombstone. Anything else the collection remembers was
+   * deleted, possibly with a tombstone the server has since forgotten.
+   */
+  reconcile?(live: Set<string>): Promise<void>;
 }
 
 export interface RecordApi {
@@ -159,25 +171,44 @@ export class SyncEngine {
   }
 
   private async pull(collection: Collection, keys: CollectionKeys, result: SyncResult): Promise<Cursor> {
-    let cursor = (await this.cursors.get(collection.name)) ?? { since: 0, lastModified: 0 };
+    const fromStart: Cursor = { since: 0, lastModified: 0, full: true };
+    let cursor = (await this.cursors.get(collection.name)) ?? fromStart;
+    // The IDs seen so far live only in memory, so an interrupted full pull restarts.
+    if (cursor.full || (cursor.since === 0 && cursor.afterId === undefined)) cursor = fromStart;
+    const live = new Set<string>();
     for (;;) {
       const page = await this.api.getRecords(collection.name, {
         since: cursor.since,
         after_id: cursor.afterId,
         limit: this.pageSize,
       });
+      if (!cursor.full && page.tombstones_purged_until > readUpTo(cursor)) {
+        cursor = fromStart;
+        await this.cursors.set(collection.name, cursor);
+        continue;
+      }
 
+      // Undecryptable records still exist, so they count as live.
+      for (const r of page.records) if (!r.deleted) live.add(r.id);
       const { incoming, undecryptable } = decryptRecords(keys, page.records);
       result.undecryptable += undecryptable;
       if (incoming.length > 0) await collection.applyIncoming(incoming);
       result.downloaded += incoming.length;
 
+      if (!page.next && cursor.full) await collection.reconcile?.(live);
+
       const last = page.records.at(-1);
       const next: Cursor = page.next
-        ? { since: page.next.since, afterId: page.next.after_id, lastModified: page.last_modified, complete: false }
+        ? {
+            since: page.next.since,
+            afterId: page.next.after_id,
+            lastModified: page.last_modified,
+            complete: false,
+            ...(cursor.full && { full: true }),
+          }
         : last
           ? { since: last.modified, afterId: last.id, lastModified: page.last_modified, complete: true }
-          : { ...cursor, lastModified: page.last_modified, complete: true };
+          : { since: cursor.since, afterId: cursor.afterId, lastModified: page.last_modified, complete: true };
       if (page.next && !cursorAdvanced(cursor, next)) {
         throw new Error(`${collection.name}: server page cursor did not advance`);
       }
@@ -206,6 +237,11 @@ export class SyncEngine {
       result.uploaded += batch.length;
     }
   }
+}
+
+/** Everything up to this time has been read. */
+function readUpTo(cursor: Cursor): number {
+  return cursor.complete ? cursor.lastModified : cursor.since;
 }
 
 function cursorAdvanced(prev: Cursor, next: Cursor): boolean {

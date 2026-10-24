@@ -374,6 +374,11 @@ pub struct RecordPage {
     /// as the `X-If-Unmodified-Since` baseline: expired records are hidden, so
     /// the two can differ.
     pub last_modified: Timestamp,
+    /// The newest tombstone the server has purged. A client that has not read
+    /// the collection up to this time may have missed deletions, and should
+    /// re-read it from the start and treat every record it knows of but no
+    /// longer sees as deleted.
+    pub tombstones_purged_until: Timestamp,
     /// Pass back as the `since`/`after_id` query parameters to fetch the next page; `None` when done.
     pub next: Option<PageCursor>,
 }

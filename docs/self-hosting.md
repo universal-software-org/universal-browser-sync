@@ -145,7 +145,7 @@ fit comfortably, and the first limit is database write throughput (about
   overwrites (not appends to an untrusted) `X-Forwarded-For`.
 - **Cleanup** runs hourly on every replica. It removes expired history and
   tab records, expired commands and pairings, unused invites, and bookmark
-  tombstones older than a year.
+  tombstones older than 90 days.
 - **Backups**: back up Postgres. Without the users' passphrases or recovery
   keys a backup is unreadable, and so is a lost one.
 - **Metrics** (`UBS_METRICS_BIND`): response counts by status class,

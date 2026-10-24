@@ -696,6 +696,10 @@ async fn purge(pg: &Postgres) {
     .execute(&srv.db)
     .await
     .unwrap();
+    let gone_modified: i64 = sqlx::query_scalar("SELECT modified FROM records WHERE id = 'gone'")
+        .fetch_one(&srv.db)
+        .await
+        .unwrap();
     sqlx::query("UPDATE commands SET expires_at = now() - interval '1 second'")
         .execute(&srv.db)
         .await
@@ -713,7 +717,7 @@ async fn purge(pg: &Postgres) {
             commands: 1,
             pairing_channels: 1
         },
-        "the expired record and the year-old tombstone"
+        "the expired record and the old tombstone"
     );
     assert_eq!(
         used_bytes(&srv.db, "purge@example.com").await,
@@ -724,6 +728,21 @@ async fn purge(pg: &Postgres) {
         ubs_server::maintenance::purge(&srv.store()).await.unwrap(),
         Default::default()
     );
+
+    // Pages say how far tombstones have been purged, so devices that were away
+    // longer know to re-read everything. Expired live records don't count.
+    let purged = |collection: &'static str| {
+        let client = &a.client;
+        async move {
+            client
+                .get_records(collection, &RecordQuery::default())
+                .await
+                .unwrap()
+                .tombstones_purged_until
+        }
+    };
+    assert_eq!(purged("bookmarks").await, gone_modified);
+    assert_eq!(purged("history").await, 0);
 }
 
 async fn health_metrics_admin(pg: &Postgres) {

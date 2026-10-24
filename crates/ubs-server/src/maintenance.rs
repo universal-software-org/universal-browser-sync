@@ -9,8 +9,9 @@ use crate::store::{OpsStore, Store};
 pub use crate::store::PurgeReport;
 
 /// Tombstones tell devices that were offline what was deleted. A device away
-/// for longer than this may resurrect a deleted item.
-pub const TOMBSTONE_RETENTION_DAYS: i32 = 365;
+/// for longer than this learns of purged ones from the collection's
+/// `tombstones_purged_until` and re-reads everything instead.
+pub const TOMBSTONE_RETENTION_DAYS: i32 = 90;
 
 pub fn spawn(state: AppState, every: Duration) {
     tokio::spawn(async move {

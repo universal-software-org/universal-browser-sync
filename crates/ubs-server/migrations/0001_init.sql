@@ -36,6 +36,9 @@ CREATE TABLE collections (
     account_id    uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     name          text NOT NULL,
     last_modified bigint NOT NULL,
+    -- Newest tombstone the purge has deleted. A device that hasn't read up to
+    -- here missed deletions and must re-read the whole collection.
+    tombstones_purged_until bigint NOT NULL DEFAULT 0,
     PRIMARY KEY (account_id, name)
 );
 

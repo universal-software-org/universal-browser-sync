@@ -8,14 +8,14 @@ import {
   parseBookmarkRecord,
 } from '@/collections/bookmarks';
 import { createBookmarkStore } from '@/lib/db';
-import { SyncEngine } from '@/sync/engine';
+import { type RecordApi, SyncEngine } from '@/sync/engine';
 
 import { FakeBookmarks } from './fake-bookmarks';
-import { type TestDevice, addDevice, memoryCursors, signupDevice } from './helpers';
+import { type TestDevice, addDevice, forgettingTombstones, memoryCursors, signupDevice } from './helpers';
 
-function browserProfile(device: TestDevice, flavor: Flavor, name: string) {
+function browserProfile(device: TestDevice, flavor: Flavor, name: string, api: RecordApi = device.client) {
   const bookmarks = new FakeBookmarks(flavor);
-  const engine = new SyncEngine(device.client, device.key, memoryCursors(), {}, name);
+  const engine = new SyncEngine(api, device.key, memoryCursors(), {}, name);
   const collection = new BookmarksCollection({
     api: bookmarks,
     store: createBookmarkStore(`test-${name}-${crypto.randomUUID()}`),
@@ -197,6 +197,33 @@ describe('bookmark sync through the real server', () => {
     await settle(b, a);
     for (const p of [a, b])
       expect(p.bookmarks.shape(p.bookmarks.root('toolbar'))).toEqual(['X edited <https://x.example/>']);
+    await expectStable(a, b);
+  });
+
+  it('drops bookmarks deleted while it was away longer than the server keeps tombstones', async () => {
+    const da = await signupDevice();
+    const db = await addDevice(da);
+    const server = forgettingTombstones(db.client);
+    const a = browserProfile(da, 'chrome', 'a');
+    const b = browserProfile(db, 'firefox', 'b', server.api);
+    const bar = a.bookmarks.root('toolbar');
+    await a.bookmarks.create({ parentId: bar, title: 'Keep', url: 'https://keep.example/' });
+    const gone = await a.bookmarks.create({ parentId: bar, title: 'Gone', url: 'https://gone.example/' });
+    const edited = await a.bookmarks.create({ parentId: bar, title: 'Edited', url: 'https://edited.example/' });
+    await settle(a, b);
+
+    // A deletes two bookmarks; B, away, edits one of them; the tombstones are purged.
+    await a.bookmarks.remove(gone.id);
+    await a.bookmarks.remove(edited.id);
+    await a.sync();
+    const be = b.bookmarks.find((n) => n.title === 'Edited')!;
+    await b.bookmarks.update(be.id, { title: 'Edited on B' });
+    server.forget();
+    await settle(b, a);
+
+    // The untouched deletion lands; the edit still wins over its deletion.
+    const expected = ['Keep <https://keep.example/>', 'Edited on B <https://edited.example/>'];
+    for (const p of [a, b]) expect(p.bookmarks.shape(p.bookmarks.root('toolbar'))).toEqual(expected);
     await expectStable(a, b);
   });
 

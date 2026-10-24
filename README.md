@@ -59,8 +59,9 @@ restart.
 - **Bookmark separators** exist only in Firefox. Chrome keeps their place so
   it never deletes them, but does not show them.
 - Bookmarks with `file:`, `place:` or `about:` URLs are not synced.
-- Tombstones of deleted bookmarks are kept for a year. A device offline for
-  longer may bring a deleted bookmark back.
+- Tombstones of deleted bookmarks are kept for 90 days. A device offline for
+  longer re-reads all bookmarks when it returns and drops the ones that are
+  gone, except those it edited while away, which it keeps.
 - **Firefox for Android** syncs open tabs and send tab only: it has no history
   or bookmarks API for extensions. Use the popup to send a tab, as there is no
   right-click menu. Android pauses the browser in the background, so a tab sent

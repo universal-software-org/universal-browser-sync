@@ -3,7 +3,7 @@ import { inject } from 'vitest';
 import { SyncClient } from '@/api/client';
 import { AccountKey, LoginKeys, RecoveryKey, generateSalt } from '@/crypto';
 import { toBase64 } from '@/lib/bytes';
-import type { Collection, Cursor, CursorStore, Incoming, Outgoing } from '@/sync/engine';
+import type { Collection, Cursor, CursorStore, Incoming, Outgoing, RecordApi } from '@/sync/engine';
 
 /** Minimum allowed Argon2 cost, so tests that don't exercise the UI flow stay fast. */
 export const FAST_KDF = { m_cost: 19 * 1024, t_cost: 2, p_cost: 1 };
@@ -75,10 +75,31 @@ export function memoryItem<T>(initial: T) {
 }
 
 /** A collection that records what it received and uploads whatever is queued. */
+/** Passes requests on to `api`; after `forget()`, reads behave as if the server
+ *  had purged every tombstone written so far. */
+export function forgettingTombstones(api: RecordApi) {
+  let forgotten = false;
+  const wrapped: RecordApi = {
+    getRecords: async (collection, query) => {
+      const page = await api.getRecords(collection, query);
+      if (!forgotten) return page;
+      return {
+        ...page,
+        records: page.records.filter((r) => !r.deleted),
+        tombstones_purged_until: page.last_modified,
+      };
+    },
+    uploadRecords: (collection, records, since) => api.uploadRecords(collection, records, since),
+  };
+  return { api: wrapped, forget: () => void (forgotten = true) };
+}
+
 export class MemoryCollection implements Collection {
   readonly schema = 1;
   received: Incoming[] = [];
   pending: Outgoing[] = [];
+  /** The live IDs passed to each `reconcile`, sorted. */
+  reconciled: string[][] = [];
   /** Runs just before outgoing records are collected, i.e. between pull and push. */
   beforeCollect?: () => Promise<void>;
 
@@ -96,5 +117,9 @@ export class MemoryCollection implements Collection {
   async onUploaded(records: Outgoing[]): Promise<void> {
     const done = new Set(records.map((r) => r.id));
     this.pending = this.pending.filter((r) => !done.has(r.id));
+  }
+
+  async reconcile(live: Set<string>): Promise<void> {
+    this.reconciled.push([...live].sort());
   }
 }

@@ -74,7 +74,7 @@ pub async fn get_records(
         .clamp(1, limits.max_page_size);
 
     // One more than a page, to learn whether there is another.
-    let (last_modified, mut records) = state
+    let read = state
         .store
         .read_records(
             auth.account_id,
@@ -85,6 +85,7 @@ pub async fn get_records(
             i64::from(limit) + 1,
         )
         .await?;
+    let mut records = read.records;
     let has_more = records.len() > limit as usize;
     records.truncate(limit as usize);
     let next = has_more
@@ -97,7 +98,8 @@ pub async fn get_records(
         .flatten();
     Ok(Cbor(RecordPage {
         records,
-        last_modified,
+        last_modified: read.last_modified,
+        tombstones_purged_until: read.tombstones_purged_until,
         next,
     }))
 }

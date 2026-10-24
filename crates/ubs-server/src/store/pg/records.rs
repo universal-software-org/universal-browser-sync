@@ -5,15 +5,17 @@ use super::{PgStore, lock_account};
 use crate::error::{ApiError, ApiResult};
 use crate::push::Event;
 use crate::routes::now_ms;
-use crate::store::{Committed, RecordStore, Upload, rules};
+use crate::store::{Committed, RecordRead, RecordStore, Upload, rules};
 use crate::{RECORD_OVERHEAD_BYTES, bus};
 
-// One statement is one snapshot, so the collection's timestamp and its records
+// One statement is one snapshot, so the collection's timestamps and its records
 // agree without a transaction. The outer row exists even when no records match,
-// to carry the timestamp. Both directions walk the `records_changes` index.
-const READ_ASC: &str = "SELECT c.last_modified, r.id, r.modified, r.schema, r.deleted, r.payload
-     FROM (SELECT coalesce((SELECT last_modified FROM collections
-                            WHERE account_id = $1 AND name = $2), 0) AS last_modified) c
+// to carry the timestamps. Both directions walk the `records_changes` index.
+const READ_ASC: &str =
+    "SELECT c.last_modified, c.purged, r.id, r.modified, r.schema, r.deleted, r.payload
+     FROM (SELECT coalesce(max(last_modified), 0) AS last_modified,
+                  coalesce(max(tombstones_purged_until), 0) AS purged
+           FROM collections WHERE account_id = $1 AND name = $2) c
      LEFT JOIN LATERAL (
          SELECT id, modified, schema, deleted, payload FROM records
          WHERE account_id = $1 AND collection = $2
@@ -25,9 +27,11 @@ const READ_ASC: &str = "SELECT c.last_modified, r.id, r.modified, r.schema, r.de
      ORDER BY r.modified, r.id";
 
 /// Newest first; no cursor yet (`since` 0, no `after_id`) starts at the newest record.
-const READ_DESC: &str = "SELECT c.last_modified, r.id, r.modified, r.schema, r.deleted, r.payload
-     FROM (SELECT coalesce((SELECT last_modified FROM collections
-                            WHERE account_id = $1 AND name = $2), 0) AS last_modified) c
+const READ_DESC: &str =
+    "SELECT c.last_modified, c.purged, r.id, r.modified, r.schema, r.deleted, r.payload
+     FROM (SELECT coalesce(max(last_modified), 0) AS last_modified,
+                  coalesce(max(tombstones_purged_until), 0) AS purged
+           FROM collections WHERE account_id = $1 AND name = $2) c
      LEFT JOIN LATERAL (
          SELECT id, modified, schema, deleted, payload FROM records
          WHERE account_id = $1 AND collection = $2
@@ -64,8 +68,9 @@ impl RecordStore for PgStore {
         after_id: Option<&str>,
         order: RecordOrder,
         fetch: i64,
-    ) -> ApiResult<(i64, Vec<Record>)> {
+    ) -> ApiResult<RecordRead> {
         type Row = (
+            i64,
             i64,
             Option<String>,
             Option<i64>,
@@ -85,10 +90,10 @@ impl RecordStore for PgStore {
             .bind(fetch)
             .fetch_all(&self.pool)
             .await?;
-        let last_modified = rows.first().map_or(0, |r| r.0);
+        let (last_modified, tombstones_purged_until) = rows.first().map_or((0, 0), |r| (r.0, r.1));
         let records = rows
             .into_iter()
-            .filter_map(|(_, id, modified, schema, deleted, payload)| {
+            .filter_map(|(_, _, id, modified, schema, deleted, payload)| {
                 Some(Record {
                     id: id?,
                     modified: modified?,
@@ -98,7 +103,11 @@ impl RecordStore for PgStore {
                 })
             })
             .collect();
-        Ok((last_modified, records))
+        Ok(RecordRead {
+            last_modified,
+            tombstones_purged_until,
+            records,
+        })
     }
 
     async fn upload_records(

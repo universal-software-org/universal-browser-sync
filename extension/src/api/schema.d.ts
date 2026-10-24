@@ -606,6 +606,13 @@ export interface components {
             last_modified: components["schemas"]["i64"];
             next?: components["schemas"]["PageCursor"] | null;
             records: components["schemas"]["Record"][];
+            /**
+             * @description The newest tombstone the server has purged. A client that has not read
+             *     the collection up to this time may have missed deletions, and should
+             *     re-read it from the start and treat every record it knows of but no
+             *     longer sees as deleted.
+             */
+            tombstones_purged_until: components["schemas"]["i64"];
         };
         RecordUpload: {
             deleted: boolean;

@@ -56,7 +56,8 @@ before it, even if the server clock goes backwards.
 - `GET /collections`: each collection's `last_modified`.
 - `GET /collections/{name}?since=&after_id=&limit=`: records changed after a
   cursor, oldest first. The response has `records`, the collection's
-  `last_modified`, and `next` (a cursor, or null when done). Paging is by
+  `last_modified`, `tombstones_purged_until` (the newest tombstone the server
+  has purged) and `next` (a cursor, or null when done). Paging is by
   `(modified, id)`, so a record updated mid-paging moves to the end and is
   still seen; offset paging would skip one.
   With `order=desc` the pages run newest first: start with no `since` or
@@ -78,6 +79,11 @@ before it, even if the server clock goes backwards.
 
 Use the page's `last_modified`, not the newest record seen, as the
 precondition: expired records are hidden, so the two can differ.
+
+Tombstones are purged after 90 days. If a page's `tombstones_purged_until` is
+later than everything the client has read, the client missed deletions: it
+pulls again from `since=0` and treats every record it knows of but did not see
+in that pass as deleted.
 
 ## Collections
 

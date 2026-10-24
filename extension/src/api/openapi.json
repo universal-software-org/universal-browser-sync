@@ -1620,7 +1620,8 @@
         "description": "Records are paged in `(modified, id)` order using a keyset cursor. A record\nupdated while a client is paging moves to the end and is still returned,\nwhereas offset paging would shift every later row and skip one.",
         "required": [
           "records",
-          "last_modified"
+          "last_modified",
+          "tombstones_purged_until"
         ],
         "properties": {
           "last_modified": {
@@ -1643,6 +1644,10 @@
             "items": {
               "$ref": "#/components/schemas/Record"
             }
+          },
+          "tombstones_purged_until": {
+            "$ref": "#/components/schemas/i64",
+            "description": "The newest tombstone the server has purged. A client that has not read\nthe collection up to this time may have missed deletions, and should\nre-read it from the start and treat every record it knows of but no\nlonger sees as deleted."
           }
         }
       },

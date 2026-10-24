@@ -14,6 +14,10 @@
 // (it differs from the mirror, so it is re-uploaded). Changed-vs-deleted keeps
 // the change. A folder deleted remotely keeps locally changed contents by
 // moving them to its parent.
+//
+// After a full re-read (the server forgot tombstones this device never saw),
+// mirrored items the server no longer has are staged as deletions, so they go
+// through the same rules.
 import type { BookmarkMirrorEntry, BookmarkStore } from '@/lib/db';
 import type { Collection, Incoming, Outgoing } from '@/sync/engine';
 
@@ -230,6 +234,12 @@ export class BookmarksCollection implements Collection {
       if (r.schema !== BOOKMARKS_SCHEMA) continue;
       const record = r.deleted ? null : parseBookmarkRecord(r.data);
       if (r.deleted || record) await this.deps.store.stage(r.id, record);
+    }
+  }
+
+  async reconcile(live: Set<string>): Promise<void> {
+    for (const guid of (await this.deps.store.allMirror()).keys()) {
+      if (!live.has(guid)) await this.deps.store.stage(guid, null);
     }
   }
 
