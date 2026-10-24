@@ -16,9 +16,8 @@ compose file builds from the folder it sits in. Postgres keeps its data in
 
 This runs Postgres and the server, with the API on `127.0.0.1:8080` and
 metrics on `127.0.0.1:9100`. The extension requires HTTPS for any server except
-`localhost` and local-network addresses (see below). Either put your own reverse proxy in front of port 8080, or add
-`--profile tls` to also run Caddy, which obtains a certificate for
-`UBS_DOMAIN` automatically (ports 80 and 443 must reach it).
+`localhost` and local-network addresses (see below), so put a reverse proxy
+or a Cloudflare Tunnel in front of port 8080.
 
 Check it is up: `curl http://127.0.0.1:8080/healthz` prints `ok`.
 

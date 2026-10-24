@@ -7,8 +7,8 @@
 # Unraid's Compose Manager plugin: put this folder in appdata, point the stack
 # at it, and use Compose Up. The first build takes several minutes.
 #
-# Add `--profile tls` to also run Caddy, which gets a Let's Encrypt certificate
-# for UBS_DOMAIN. Browsers require HTTPS for anything but localhost.
+# Browsers require HTTPS for anything but localhost and the local network, so
+# put a reverse proxy or a Cloudflare Tunnel in front of the server.
 
 services:
   postgres:
@@ -45,8 +45,8 @@ services:
       UBS_INVITE_CODES: ${UBS_INVITE_CODES:-}
       UBS_QUOTA_MIB: ${UBS_QUOTA_MIB:-100}
       UBS_BIND: 0.0.0.0:8080
-      # Clients always come through a reverse proxy (Caddy here, a Cloudflare
-      # Tunnel, or your own). Trust its X-Forwarded-For, or every user shares
+      # Clients always come through a reverse proxy (a Cloudflare Tunnel or
+      # your own). Trust its X-Forwarded-For, or every user shares
       # the proxy's rate-limit budget.
       UBS_TRUST_PROXY: "true"
       UBS_METRICS_BIND: 0.0.0.0:9100
@@ -55,28 +55,3 @@ services:
       # UBS_LISTEN=0.0.0.0 in .env; UBS_PORT moves it off 8080.
       - "${UBS_LISTEN:-127.0.0.1}:${UBS_PORT:-8080}:8080"
       - "127.0.0.1:9100:9100"   # Prometheus metrics; keep private
-
-  caddy:
-    image: caddy:2
-    profiles: ["tls"]
-    restart: unless-stopped
-    depends_on: [server]
-    # Compose interpolates every service, active or not, so UBS_DOMAIN can't be
-    # a required variable here: that would break the default stack. It is checked
-    # when the container starts instead.
-    environment:
-      UBS_DOMAIN: ${UBS_DOMAIN:-}
-    command:
-      - sh
-      - -c
-      - |
-        [ -n "$$UBS_DOMAIN" ] || { echo "set UBS_DOMAIN in .env to use the tls profile" >&2; exit 1; }
-        exec caddy reverse-proxy --from "$$UBS_DOMAIN" --to server:8080
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - caddydata:/data
-
-volumes:
-  caddydata:
