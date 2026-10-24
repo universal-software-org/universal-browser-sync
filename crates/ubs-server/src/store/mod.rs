@@ -4,16 +4,16 @@
 //! backend, so a backend can use its native locking and bulk statements and a
 //! request costs the same round trips as hand-written SQL would.
 //!
-//! `Store` is a type alias for the one backend, so calls are static and
-//! inlinable. A second backend would turn it into an enum forwarding each
+//! `Store` is a type alias for the one backend, SQLite, so calls are static
+//! and inlinable. A second backend would turn it into an enum forwarding each
 //! method; nothing outside this module would change.
 //!
 //! Write methods return [`Committed`]: their result plus the push events the
 //! write produced, for [`crate::bus::Bus`] to deliver once the transaction
 //! has committed.
 
-mod pg;
 pub mod rules;
+mod sqlite;
 
 use ubs_proto::{
     AccountKeys, CollectionInfo, Command, Device, KdfParams, NewPassphrase, PairingJoined,
@@ -21,14 +21,14 @@ use ubs_proto::{
 };
 use uuid::Uuid;
 
-pub use pg::{MIGRATOR, PgStore};
+pub use sqlite::{MIGRATOR, SqliteStore};
 
 use crate::auth::DeviceAuth;
 use crate::config::Limits;
 use crate::error::ApiResult;
 use crate::push::Event;
 
-pub type Store = PgStore;
+pub type Store = SqliteStore;
 
 /// The result of a committed write and the events it produced.
 #[must_use = "events must be published"]
@@ -314,9 +314,14 @@ pub trait OpsStore {
     fn list_accounts(&self) -> impl Future<Output = ApiResult<Vec<AccountSummary>>> + Send;
     /// False if no account has this login.
     fn delete_account_by_login(&self, login: &str) -> impl Future<Output = ApiResult<bool>> + Send;
-    /// Starts a sync epoch if there is none (a new database, or a dump restored
-    /// without one); with `restored`, starts a new one regardless. True if it did.
+    /// Starts a sync epoch if there is none (a new database, or a backup
+    /// restored without one); with `restored`, starts a new one regardless.
+    /// True if it did.
     fn start_sync_epoch(&self, restored: bool) -> impl Future<Output = ApiResult<bool>> + Send;
+    /// Writes a consistent copy of the database to `path`, which must not
+    /// exist, leaving out the sync epoch so a server started on it begins a
+    /// new one.
+    fn backup_to(&self, path: &std::path::Path) -> impl Future<Output = ApiResult<()>> + Send;
 }
 
 /// Everything a storage backend provides.

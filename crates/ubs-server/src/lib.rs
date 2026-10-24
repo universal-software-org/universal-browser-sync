@@ -5,6 +5,7 @@
 
 pub mod admin;
 pub mod auth;
+pub mod backup;
 pub mod bus;
 pub mod cbor;
 pub mod config;
@@ -36,7 +37,6 @@ pub use store::{MIGRATOR, Store};
 
 /// Storage charged per record on top of its payload, for the row and its ID.
 /// Without it, empty tombstones would be free and could fill the database.
-/// Migration 0005 hard-codes the same number.
 pub const RECORD_OVERHEAD_BYTES: i64 = 128;
 
 #[derive(Clone)]
@@ -50,10 +50,9 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Also starts this replica's push listener.
     pub fn new(store: Store, settings: Settings) -> Self {
         let hub = Arc::new(push::Hub::default());
-        let bus = bus::Bus::start(&store, &hub);
+        let bus = bus::Bus::start(&hub);
         let limits = limits::RateLimits::new(
             settings.limits.auth_requests_per_minute,
             settings.limits.requests_per_minute,

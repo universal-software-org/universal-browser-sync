@@ -78,8 +78,12 @@ impl From<sqlx::Error> for ApiError {
         // Contention, not a fault: the client should retry.
         let retryable = match &e {
             sqlx::Error::PoolTimedOut => true,
-            // 40P01 deadlock detected, 40001 serialization failure.
-            sqlx::Error::Database(db) => matches!(db.code().as_deref(), Some("40P01" | "40001")),
+            // SQLITE_BUSY or SQLITE_LOCKED, in any of their extended codes: another
+            // process (an admin command) held the database past the busy timeout.
+            sqlx::Error::Database(db) => db
+                .code()
+                .and_then(|c| c.parse::<i32>().ok())
+                .is_some_and(|c| matches!(c & 0xff, 5 | 6)),
             _ => false,
         };
         if retryable {

@@ -1,18 +1,14 @@
-//! End-to-end API tests: a real Postgres, the real server on an ephemeral port,
-//! and the real client (`ubs_client`) doing real encryption.
+//! End-to-end API tests: a real database, the real server on an ephemeral
+//! port, and the real client (`ubs_client`) doing real encryption.
 //!
-//! Postgres comes from `UBS_TEST_DATABASE_URL` (an admin URL, e.g. from
-//! docker compose) or, if unset, from `postgresql_embedded`, which downloads
-//! and runs Postgres in user space. Every scenario gets a fresh database.
-//!
-//! All scenarios live in one #[tokio::test] so the embedded Postgres is
-//! stopped on drop at the end instead of leaking from a static.
+//! Every scenario gets a fresh SQLite database in a temporary directory, which
+//! is removed when the run ends.
 
 use std::future::Future;
+use std::path::PathBuf;
 
 use futures_util::{SinkExt, StreamExt};
-use postgresql_embedded::PostgreSQL;
-use sqlx::PgPool;
+use sqlx::SqlitePool;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use ubs_client::{Client, JoinedPairing, PlainRecord, Session};
@@ -29,82 +25,72 @@ const PASS: &str = "correct horse battery staple";
 /// The test servers' UBS_SERVER_SECRET; invite codes are keyed with it.
 const SECRET: &[u8] = b"test-secret-test-secret-test-secret";
 
-struct Postgres {
-    admin_url: String,
-    _embedded: Option<PostgreSQL>,
+/// Where the scenarios' databases live.
+struct Databases {
+    dir: PathBuf,
 }
 
-impl Postgres {
-    async fn start() -> Postgres {
-        if let Ok(admin_url) = std::env::var("UBS_TEST_DATABASE_URL") {
-            return Postgres {
-                admin_url,
-                _embedded: None,
-            };
-        }
-        // Every scenario leaves its pool open, so the default of 100 connections runs out.
-        let mut settings = postgresql_embedded::Settings::default();
-        settings
-            .configuration
-            .insert("max_connections".into(), "500".into());
-        let mut pg = PostgreSQL::new(settings);
-        pg.setup().await.expect("set up embedded Postgres");
-        pg.start().await.expect("start embedded Postgres");
-        Postgres {
-            admin_url: pg.settings().url("postgres"),
-            _embedded: Some(pg),
-        }
+impl Databases {
+    fn new() -> Databases {
+        let dir = std::env::temp_dir().join(format!("ubs-api-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("create test database directory");
+        Databases { dir }
     }
 
-    async fn fresh_db(&self) -> PgPool {
-        let name = format!("ubs_test_{}", uuid::Uuid::new_v4().simple());
-        let admin = PgPool::connect(&self.admin_url)
-            .await
-            .expect("connect admin");
-        // The name is ours: a fixed prefix and a UUID's hex digits.
-        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
-            .execute(&admin)
-            .await
-            .expect("create db");
-        admin.close().await;
-        let (base, _) = self
-            .admin_url
-            .rsplit_once('/')
-            .expect("URL has a database path");
-        Store::connect(&format!("{base}/{name}"), 10)
-            .await
-            .expect("connect and migrate")
-            .pool()
-            .clone()
+    fn fresh_path(&self) -> PathBuf {
+        self.dir
+            .join(format!("{}.db", uuid::Uuid::new_v4().simple()))
     }
+
+    async fn fresh_db(&self) -> Store {
+        Store::connect(self.fresh_path(), 4)
+            .await
+            .expect("open and migrate")
+    }
+}
+
+impl Drop for Databases {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The current time as the server stores it, in unix milliseconds.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+/// A second ago, for making things expire.
+fn past() -> i64 {
+    now_ms() - 1000
 }
 
 struct TestServer {
     url: String,
-    db: PgPool,
+    store: Store,
+    /// The database's writer connection, for reaching around the API.
+    db: SqlitePool,
 }
 
 impl TestServer {
-    async fn start(pg: &Postgres, registration: Registration, limits: Limits) -> TestServer {
-        Self::serve(pg.fresh_db().await, registration, limits).await
+    async fn start(dbs: &Databases, registration: Registration, limits: Limits) -> TestServer {
+        Self::serve(dbs.fresh_db().await, registration, limits).await
     }
 
-    /// A second server process sharing this one's database, as in a multi-replica deployment.
-    async fn replica(&self) -> TestServer {
-        Self::serve(self.db.clone(), Registration::Open, test_limits()).await
-    }
-
-    async fn serve(db: PgPool, registration: Registration, limits: Limits) -> TestServer {
+    async fn serve(store: Store, registration: Registration, limits: Limits) -> TestServer {
         let settings = Settings {
             registration,
             ..test_settings(limits)
         };
-        Self::serve_with(db, settings).await
+        Self::serve_with(store, settings).await
     }
 
-    async fn serve_with(db: PgPool, settings: Settings) -> TestServer {
+    async fn serve_with(store: Store, settings: Settings) -> TestServer {
         let header_timeout = settings.limits.request_header_timeout;
-        let (router, _) = ubs_server::app(AppState::new(Store::new(db.clone()), settings));
+        let (router, _) = ubs_server::app(AppState::new(store.clone(), settings));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(ubs_server::serve(
@@ -113,15 +99,16 @@ impl TestServer {
             header_timeout,
             std::future::pending(),
         ));
-        TestServer { url, db }
+        let db = store.pool().clone();
+        TestServer { url, store, db }
     }
 
-    async fn new(pg: &Postgres) -> TestServer {
-        Self::start(pg, Registration::Open, test_limits()).await
+    async fn new(dbs: &Databases) -> TestServer {
+        Self::start(dbs, Registration::Open, test_limits()).await
     }
 
     fn store(&self) -> Store {
-        Store::new(self.db.clone())
+        self.store.clone()
     }
 
     fn client(&self) -> Client {
@@ -185,119 +172,123 @@ async fn scenario<F: Future<Output = ()>>(name: &str, f: F) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn api() {
-    let pg = Postgres::start().await;
-    scenario("signup, login and unlock", signup_login_and_unlock(&pg)).await;
+    let dbs = Databases::new();
+    scenario("signup, login and unlock", signup_login_and_unlock(&dbs)).await;
     scenario(
         "prelogin hides account existence",
-        prelogin_hides_account_existence(&pg),
+        prelogin_hides_account_existence(&dbs),
     )
     .await;
-    scenario("signup validation", signup_validation(&pg)).await;
-    scenario("closed registration", closed_registration(&pg)).await;
+    scenario("signup validation", signup_validation(&dbs)).await;
+    scenario("closed registration", closed_registration(&dbs)).await;
     scenario(
         "records are end-to-end encrypted",
-        records_are_end_to_end_encrypted(&pg),
+        records_are_end_to_end_encrypted(&dbs),
     )
     .await;
-    scenario("optimistic concurrency", optimistic_concurrency(&pg)).await;
+    scenario("optimistic concurrency", optimistic_concurrency(&dbs)).await;
     scenario(
         "restores start a new sync epoch",
-        restores_start_an_epoch(&pg),
+        restores_start_an_epoch(&dbs),
     )
     .await;
-    scenario("timestamps are monotonic", timestamps_are_monotonic(&pg)).await;
+    scenario("backups restore with a new epoch", backup_and_restore(&dbs)).await;
+    scenario("timestamps are monotonic", timestamps_are_monotonic(&dbs)).await;
+    scenario(
+        "concurrent writes take turns",
+        concurrent_writes_serialize(&dbs),
+    )
+    .await;
     scenario(
         "keyset paging survives concurrent updates",
-        keyset_paging_survives_updates(&pg),
+        keyset_paging_survives_updates(&dbs),
     )
     .await;
     scenario(
         "expired records are hidden",
-        expired_records_are_hidden(&pg),
+        expired_records_are_hidden(&dbs),
     )
     .await;
-    scenario("newest-first paging", newest_first_paging(&pg)).await;
+    scenario("newest-first paging", newest_first_paging(&dbs)).await;
     scenario(
         "tombstones and collection delete",
-        tombstones_and_collection_delete(&pg),
+        tombstones_and_collection_delete(&dbs),
     )
     .await;
-    scenario("upload validation", upload_validation(&pg)).await;
-    scenario("accounts are isolated", accounts_are_isolated(&pg)).await;
-    scenario("devices and revocation", devices_and_revocation(&pg)).await;
+    scenario("upload validation", upload_validation(&dbs)).await;
+    scenario("accounts are isolated", accounts_are_isolated(&dbs)).await;
+    scenario("devices and revocation", devices_and_revocation(&dbs)).await;
     scenario(
         "device details are encrypted",
-        device_details_are_end_to_end_encrypted(&pg),
+        device_details_are_end_to_end_encrypted(&dbs),
     )
     .await;
-    scenario("account deletion", account_deletion(&pg)).await;
-    scenario("send-tab commands", commands(&pg)).await;
-    scenario("command validation", command_validation(&pg)).await;
-    scenario("push requires authentication", push_requires_auth(&pg)).await;
-    scenario("push targets the right devices", push_targets_devices(&pg)).await;
-    scenario(
-        "push reaches clients on other replicas",
-        push_across_replicas(&pg),
-    )
-    .await;
-    scenario("push disconnects revoked devices", push_revocation(&pg)).await;
-    scenario("recovery key resets the passphrase", recovery(&pg)).await;
-    scenario("passphrase change", change_passphrase(&pg)).await;
-    scenario("device pairing", pairing(&pg)).await;
-    scenario("pairing channel access control", pairing_access(&pg)).await;
-    scenario("storage quota", quota(&pg)).await;
+    scenario("account deletion", account_deletion(&dbs)).await;
+    scenario("send-tab commands", commands(&dbs)).await;
+    scenario("command validation", command_validation(&dbs)).await;
+    scenario("push requires authentication", push_requires_auth(&dbs)).await;
+    scenario("push targets the right devices", push_targets_devices(&dbs)).await;
+    scenario("push disconnects revoked devices", push_revocation(&dbs)).await;
+    scenario("recovery key resets the passphrase", recovery(&dbs)).await;
+    scenario("passphrase change", change_passphrase(&dbs)).await;
+    scenario("device pairing", pairing(&dbs)).await;
+    scenario("pairing channel access control", pairing_access(&dbs)).await;
+    scenario("storage quota", quota(&dbs)).await;
     scenario(
         "tombstones count against the quota",
-        tombstones_are_charged(&pg),
+        tombstones_are_charged(&dbs),
     )
     .await;
-    scenario("failed logins are throttled per login", login_throttle(&pg)).await;
-    scenario("invite-only registration", invites(&pg)).await;
+    scenario(
+        "failed logins are throttled per login",
+        login_throttle(&dbs),
+    )
+    .await;
+    scenario("invite-only registration", invites(&dbs)).await;
     scenario(
         "invites don't reveal existing logins",
-        invites_dont_reveal_logins(&pg),
+        invites_dont_reveal_logins(&dbs),
     )
     .await;
-    scenario("device cap", device_cap(&pg)).await;
-    scenario("pending command bytes cap", command_bytes_cap(&pg)).await;
+    scenario("device cap", device_cap(&dbs)).await;
+    scenario("pending command bytes cap", command_bytes_cap(&dbs)).await;
     scenario(
         "revoking a device drops what it sent",
-        revoked_sender_commands_dropped(&pg),
+        revoked_sender_commands_dropped(&dbs),
     )
     .await;
     scenario(
         "sending while the target is revoked",
-        send_while_revoking(&pg),
+        send_while_revoking(&dbs),
     )
     .await;
-    scenario("version handshake", version_handshake(&pg)).await;
-    scenario("rate limiting", rate_limits(&pg)).await;
-    scenario("push connection cap", push_connection_cap(&pg)).await;
-    scenario("purge of expired data", purge(&pg)).await;
-    scenario("health, metrics and admin", health_metrics_admin(&pg)).await;
-    scenario("push listener recovers", push_listener_recovers(&pg)).await;
+    scenario("version handshake", version_handshake(&dbs)).await;
+    scenario("rate limiting", rate_limits(&dbs)).await;
+    scenario("push connection cap", push_connection_cap(&dbs)).await;
+    scenario("purge of expired data", purge(&dbs)).await;
+    scenario("health, metrics and admin", health_metrics_admin(&dbs)).await;
     scenario(
         "push re-checks revoked devices",
-        push_rechecks_revocation(&pg),
+        push_rechecks_revocation(&dbs),
     )
     .await;
-    scenario("last seen refreshes when stale", last_seen_refreshes(&pg)).await;
-    scenario("pairing token reuse", pairing_token_reuse(&pg)).await;
-    scenario("pairing respects the device cap", pairing_device_cap(&pg)).await;
-    scenario("key and record length checks", length_checks(&pg)).await;
-    scenario("trusted proxy addresses", trusted_proxy(&pg)).await;
-    scenario("background maintenance", background_maintenance(&pg)).await;
-    scenario("health check without a database", health_without_db(&pg)).await;
-    scenario("permanent invite codes", permanent_invites(&pg)).await;
-    scenario("slow clients are cut off", slow_clients(&pg)).await;
+    scenario("last seen refreshes when stale", last_seen_refreshes(&dbs)).await;
+    scenario("pairing token reuse", pairing_token_reuse(&dbs)).await;
+    scenario("pairing respects the device cap", pairing_device_cap(&dbs)).await;
+    scenario("key and record length checks", length_checks(&dbs)).await;
+    scenario("trusted proxy addresses", trusted_proxy(&dbs)).await;
+    scenario("background maintenance", background_maintenance(&dbs)).await;
+    scenario("health check without a database", health_without_db(&dbs)).await;
+    scenario("permanent invite codes", permanent_invites(&dbs)).await;
+    scenario("slow clients are cut off", slow_clients(&dbs)).await;
     scenario(
         "unauthenticated push connections per address",
-        unauthenticated_push_cap(&pg),
+        unauthenticated_push_cap(&dbs),
     )
     .await;
 }
 
-async fn used_bytes(db: &PgPool, login: &str) -> i64 {
+async fn used_bytes(db: &SqlitePool, login: &str) -> i64 {
     sqlx::query_scalar("SELECT used_bytes FROM accounts WHERE login = $1")
         .bind(login)
         .fetch_one(db)
@@ -305,14 +296,14 @@ async fn used_bytes(db: &PgPool, login: &str) -> i64 {
         .unwrap()
 }
 
-async fn quota(pg: &Postgres) {
+async fn quota(dbs: &Databases) {
     // Every record costs its payload plus a fixed overhead.
     const OV: i64 = ubs_server::RECORD_OVERHEAD_BYTES;
     let limits = Limits {
         default_quota_bytes: 3_000,
         ..test_limits()
     };
-    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
     let a = srv.signup("quota@example.com").await;
     let raw = |id: &str, n: usize| RecordUpload {
         id: id.into(),
@@ -376,12 +367,12 @@ async fn quota(pg: &Postgres) {
 }
 
 /// Empty tombstones are not free, so they can't be used to fill the database.
-async fn tombstones_are_charged(pg: &Postgres) {
+async fn tombstones_are_charged(dbs: &Databases) {
     let limits = Limits {
         default_quota_bytes: 10 * ubs_server::RECORD_OVERHEAD_BYTES,
         ..test_limits()
     };
-    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
     let a = srv.signup("flood@example.com").await;
     let tombstones = |range: std::ops::Range<u32>| -> Vec<RecordUpload> {
         range
@@ -410,8 +401,8 @@ async fn tombstones_are_charged(pg: &Postgres) {
     assert_eq!(rows, 6, "the rejected batch stored nothing");
 }
 
-async fn invites(pg: &Postgres) {
-    let srv = TestServer::start(pg, Registration::Invite, test_limits()).await;
+async fn invites(dbs: &Databases) {
+    let srv = TestServer::start(dbs, Registration::Invite, test_limits()).await;
     let signup = |invite: Option<String>| {
         let client = srv.client();
         async move {
@@ -460,12 +451,11 @@ async fn invites(pg: &Postgres) {
         Err(Some("invalid_invite".into())),
         "a used code stays used after its account is deleted"
     );
-    sqlx::query(
-        "UPDATE invites SET expires_at = now() - interval '1 second' WHERE used_by IS NULL",
-    )
-    .execute(&srv.db)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE invites SET expires_at = $1 WHERE used_by IS NULL")
+        .bind(past())
+        .execute(&srv.db)
+        .await
+        .unwrap();
     assert_eq!(
         signup(Some(codes[1].clone())).await,
         Err(Some("invalid_invite".into())),
@@ -473,8 +463,8 @@ async fn invites(pg: &Postgres) {
     );
 }
 
-async fn invites_dont_reveal_logins(pg: &Postgres) {
-    let srv = TestServer::start(pg, Registration::Invite, test_limits()).await;
+async fn invites_dont_reveal_logins(dbs: &Databases) {
+    let srv = TestServer::start(dbs, Registration::Invite, test_limits()).await;
     let codes = ubs_server::admin::create_invites(&srv.store(), SECRET, 1, 7)
         .await
         .unwrap();
@@ -514,12 +504,12 @@ async fn invites_dont_reveal_logins(pg: &Postgres) {
     );
 }
 
-async fn device_cap(pg: &Postgres) {
+async fn device_cap(dbs: &Databases) {
     let limits = Limits {
         max_devices_per_account: 2,
         ..test_limits()
     };
-    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
     let a = srv.signup("cap@example.com").await;
     let b = srv.login("cap@example.com").await;
     let err = Session::login(srv.client(), "cap@example.com", PASS, device("third"))
@@ -531,12 +521,12 @@ async fn device_cap(pg: &Postgres) {
     srv.login("cap@example.com").await;
 }
 
-async fn command_bytes_cap(pg: &Postgres) {
+async fn command_bytes_cap(dbs: &Databases) {
     let limits = Limits {
         max_pending_command_bytes: 100,
         ..test_limits()
     };
-    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
     let a = srv.signup("cmdbytes@example.com").await;
     let b = srv.login("cmdbytes@example.com").await;
     a.client
@@ -552,8 +542,8 @@ async fn command_bytes_cap(pg: &Postgres) {
     assert_eq!(err.code(), Some("too_many_commands"));
 }
 
-async fn revoked_sender_commands_dropped(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn revoked_sender_commands_dropped(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("sender@example.com").await;
     let b = srv.login("sender@example.com").await;
     let thief = srv.login("sender@example.com").await;
@@ -572,8 +562,8 @@ async fn revoked_sender_commands_dropped(pg: &Postgres) {
     assert_eq!(inbox[0].payload, b"open fine");
 }
 
-async fn version_handshake(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn version_handshake(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let http = reqwest::Client::new();
 
     // The server describes itself without any credentials.
@@ -607,13 +597,13 @@ async fn version_handshake(pg: &Postgres) {
     assert_eq!(get(None).await.status(), 200);
 }
 
-async fn rate_limits(pg: &Postgres) {
+async fn rate_limits(dbs: &Databases) {
     let limits = Limits {
         auth_requests_per_minute: 3,
         requests_per_minute: 1_000,
         ..test_limits()
     };
-    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
     for _ in 0..3 {
         srv.client().prelogin("someone@example.com").await.unwrap();
     }
@@ -641,12 +631,12 @@ async fn rate_limits(pg: &Postgres) {
     assert_eq!(spoofed.status().as_u16(), 429);
 }
 
-async fn push_connection_cap(pg: &Postgres) {
+async fn push_connection_cap(dbs: &Databases) {
     let limits = Limits {
         max_push_connections_per_account: 2,
         ..test_limits()
     };
-    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
     let a = srv.signup("ws-cap@example.com").await;
     let _one = push_channel(&a).await;
     let _two = push_channel(&a).await;
@@ -668,8 +658,8 @@ async fn push_connection_cap(pg: &Postgres) {
     let _again = push_channel(&a).await; // a slot freed up
 }
 
-async fn purge(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn purge(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("purge@example.com").await;
     let b = srv.login("purge@example.com").await;
     let raw = |id: &str| RecordUpload {
@@ -691,25 +681,26 @@ async fn purge(pg: &Postgres) {
         .await
         .unwrap();
     a.offer_pairing(device("p")).await.unwrap();
-    sqlx::query("UPDATE records SET ttl_expires = now() - interval '1 second' WHERE id = 'old'")
+    sqlx::query("UPDATE records SET ttl_expires = $1 WHERE id = 'old'")
+        .bind(past())
         .execute(&srv.db)
         .await
         .unwrap();
-    sqlx::query(
-        "UPDATE records SET modified = modified - 400::bigint * 86400000 WHERE id = 'gone'",
-    )
-    .execute(&srv.db)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE records SET modified = modified - 400 * 86400000 WHERE id = 'gone'")
+        .execute(&srv.db)
+        .await
+        .unwrap();
     let gone_modified: i64 = sqlx::query_scalar("SELECT modified FROM records WHERE id = 'gone'")
         .fetch_one(&srv.db)
         .await
         .unwrap();
-    sqlx::query("UPDATE commands SET expires_at = now() - interval '1 second'")
+    sqlx::query("UPDATE commands SET expires_at = $1")
+        .bind(past())
         .execute(&srv.db)
         .await
         .unwrap();
-    sqlx::query("UPDATE pairing_channels SET expires_at = now() - interval '1 second'")
+    sqlx::query("UPDATE pairing_channels SET expires_at = $1")
+        .bind(past())
         .execute(&srv.db)
         .await
         .unwrap();
@@ -750,9 +741,9 @@ async fn purge(pg: &Postgres) {
     assert_eq!(purged("history").await, 0);
 }
 
-async fn restores_start_an_epoch(pg: &Postgres) {
+async fn restores_start_an_epoch(dbs: &Databases) {
     use ubs_server::store::OpsStore;
-    let srv = TestServer::new(pg).await;
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("epoch@example.com").await;
     let page = |collection: &'static str| {
         let client = &a.client;
@@ -772,7 +763,7 @@ async fn restores_start_an_epoch(pg: &Postgres) {
     assert!(!srv.store().start_sync_epoch(false).await.unwrap());
     assert_eq!(page("bookmarks").await.epoch, before.epoch);
 
-    // A dump restored without the epoch (or `admin restored`) starts a new one,
+    // A backup restored without the epoch (or `admin restored`) starts a new one,
     // and records where each collection stood.
     sqlx::query("DELETE FROM sync_epoch")
         .execute(&srv.db)
@@ -788,8 +779,52 @@ async fn restores_start_an_epoch(pg: &Postgres) {
     assert_eq!(page("history").await.restored_until, 0);
 }
 
-async fn health_metrics_admin(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+/// The server's own backups: a complete copy without the sync epoch, so a
+/// server started on one tells devices to upload what it lacks.
+async fn backup_and_restore(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
+    let a = srv.signup("backup@example.com").await;
+    let pushed = a
+        .push("bookmarks", &[rec("x", "1"), rec("y", "2")], None)
+        .await
+        .unwrap();
+    let epoch: String = sqlx::query_scalar("SELECT epoch FROM sync_epoch")
+        .fetch_one(&srv.db)
+        .await
+        .unwrap();
+
+    let dir = dbs.fresh_path().with_extension("backups");
+    let path = ubs_server::backup::run(&srv.store(), &dir, 3)
+        .await
+        .unwrap();
+    let name = path.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with("ubs-") && name.ends_with("Z.db"), "{name}");
+    assert!(!dir.join(format!("{name}.tmp")).exists());
+    // Writes after the backup are what a restore loses.
+    a.push("bookmarks", &[rec("z", "3")], None).await.unwrap();
+
+    let restored = Store::connect(&path, 2).await.unwrap();
+    let (records, restored_epoch, restored_until): (i64, String, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM records), (SELECT epoch FROM sync_epoch),
+                (SELECT restored_until FROM collections WHERE name = 'bookmarks')",
+    )
+    .fetch_one(restored.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        records, 2,
+        "the copy holds what was there when it was taken"
+    );
+    assert_ne!(
+        restored_epoch, epoch,
+        "a restored backup starts a new epoch"
+    );
+    assert_eq!(restored_until, pushed.modified);
+    restored.close().await;
+}
+
+async fn health_metrics_admin(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     assert_eq!(
         reqwest::get(format!("{}/healthz", srv.url))
             .await
@@ -850,8 +885,8 @@ async fn health_metrics_admin(pg: &Postgres) {
     );
 }
 
-async fn recovery(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn recovery(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let (first, recovery_key) = Session::signup(srv.client(), "rec@example.com", PASS, device("a"))
         .await
         .unwrap();
@@ -923,8 +958,8 @@ async fn recovery(pg: &Postgres) {
     .unwrap();
 }
 
-async fn change_passphrase(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn change_passphrase(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("chg@example.com").await;
     let before = a.client.me().await.unwrap();
     let wrong = a
@@ -968,12 +1003,12 @@ async fn change_passphrase(pg: &Postgres) {
     );
 }
 
-async fn login_throttle(pg: &Postgres) {
+async fn login_throttle(dbs: &Databases) {
     let limits = Limits {
         login_failures_per_minute: 3,
         ..test_limits()
     };
-    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
     let a = srv.signup("throttle@example.com").await;
     srv.signup("bystander@example.com").await;
     for _ in 0..3 {
@@ -1012,8 +1047,8 @@ async fn login_throttle(pg: &Postgres) {
     assert_eq!(locked.err().unwrap().code(), Some("rate_limited"));
 }
 
-async fn pairing(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn pairing(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let existing = srv.signup("pair@example.com").await;
     let mut offer = existing.offer_pairing(device("Desktop")).await.unwrap();
     assert!(!offer.poll().await.unwrap(), "nobody has joined yet");
@@ -1081,12 +1116,11 @@ async fn pairing(pg: &Postgres) {
     assert!(names.contains(&"Paired laptop".to_owned()));
     // The new device signs in with the token it made itself; the server only had its hash.
     assert_eq!(paired.client.devices().await.unwrap().len(), 2);
-    let stored: Vec<Vec<u8>> =
-        sqlx::query_scalar("SELECT token_hash FROM devices WHERE id = $1::uuid")
-            .bind(&paired.device_id)
-            .fetch_all(&srv.db)
-            .await
-            .unwrap();
+    let stored: Vec<Vec<u8>> = sqlx::query_scalar("SELECT token_hash FROM devices WHERE id = $1")
+        .bind(uuid::Uuid::parse_str(&paired.device_id).unwrap())
+        .fetch_all(&srv.db)
+        .await
+        .unwrap();
     assert_eq!(stored, vec![token_hash]);
     paired
         .push("tabs", &[rec("t", "from paired")], None)
@@ -1115,8 +1149,8 @@ fn join_request(code: &PairingCode, token_hash: Vec<u8>) -> PairingJoin {
     }
 }
 
-async fn pairing_access(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn pairing_access(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let owner = srv.signup("pair-acl@example.com").await;
     let other_device = srv.login("pair-acl@example.com").await;
     let stranger = srv.signup("pair-stranger@example.com").await;
@@ -1215,7 +1249,8 @@ async fn pairing_access(pg: &Postgres) {
 
     // Expired offers are gone.
     let offer = owner.offer_pairing(device("owner")).await.unwrap();
-    sqlx::query("UPDATE pairing_channels SET expires_at = now() - interval '1 second'")
+    sqlx::query("UPDATE pairing_channels SET expires_at = $1")
+        .bind(past())
         .execute(&srv.db)
         .await
         .unwrap();
@@ -1274,12 +1309,49 @@ async fn assert_silent(ws: &mut Ws) {
     assert!(quiet.is_err(), "unexpected push message: {quiet:?}");
 }
 
-/// Sending to a device while it is revoked used to deadlock (the sender held
-/// the device row and needed the account's key-share lock; the revoker held the
-/// account and needed the device row). Either outcome is fine now; an internal
-/// error or a retry-later answer is not.
-async fn send_while_revoking(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+/// Writes take turns on the one writer connection: none is refused as busy,
+/// none reuses a timestamp, and the storage total matches what is stored.
+async fn concurrent_writes_serialize(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
+    let a = srv.signup("parallel@example.com").await;
+    let b = srv.login("parallel@example.com").await;
+    let uploads = (0..24).map(|i| {
+        let a = &a;
+        async move {
+            let id = format!("r{i}");
+            a.push("history", &[rec(&id, "x".repeat(i).as_str())], None)
+                .await
+                .unwrap()
+                .modified
+        }
+    });
+    let sends = (0..8).map(|_| async {
+        a.client
+            .send_command(&b.device_id, b"tab".to_vec())
+            .await
+            .unwrap();
+    });
+    let (mut times, _) = futures_util::future::join(
+        futures_util::future::join_all(uploads),
+        futures_util::future::join_all(sends),
+    )
+    .await;
+    times.sort();
+    times.dedup();
+    assert_eq!(times.len(), 24, "every write got its own timestamp");
+    assert_eq!(b.client.commands().await.unwrap().len(), 8);
+    let stored: i64 = sqlx::query_scalar("SELECT sum(length(payload) + $1) FROM records")
+        .bind(ubs_server::RECORD_OVERHEAD_BYTES)
+        .fetch_one(&srv.db)
+        .await
+        .unwrap();
+    assert_eq!(used_bytes(&srv.db, "parallel@example.com").await, stored);
+}
+
+/// Sending to a device while it is being revoked: either outcome is fine; an
+/// internal error or a retry-later answer is not.
+async fn send_while_revoking(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("race@example.com").await;
     for _ in 0..12 {
         let target = srv.login("race@example.com").await;
@@ -1302,8 +1374,8 @@ async fn send_while_revoking(pg: &Postgres) {
     }
 }
 
-async fn commands(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn commands(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("cmd@example.com").await;
     let b = srv.login("cmd@example.com").await;
 
@@ -1337,7 +1409,8 @@ async fn commands(pg: &Postgres) {
         .send_command(&b.device_id, b"old".to_vec())
         .await
         .unwrap();
-    sqlx::query("UPDATE commands SET expires_at = now() - interval '1 second'")
+    sqlx::query("UPDATE commands SET expires_at = $1")
+        .bind(past())
         .execute(&srv.db)
         .await
         .unwrap();
@@ -1354,13 +1427,13 @@ async fn commands(pg: &Postgres) {
     assert_eq!(left, 0);
 }
 
-async fn command_validation(pg: &Postgres) {
+async fn command_validation(dbs: &Databases) {
     let limits = Limits {
         max_command_bytes: 100,
         max_pending_commands: 3,
         ..test_limits()
     };
-    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
     let a = srv.signup("cmdv@example.com").await;
     let b = srv.login("cmdv@example.com").await;
     let other = srv.signup("cmdv-other@example.com").await;
@@ -1392,8 +1465,8 @@ async fn command_validation(pg: &Postgres) {
     );
 }
 
-async fn push_requires_auth(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn push_requires_auth(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("ws-auth@example.com").await;
     let mut ws = ws_raw(&a).await;
     send_json(
@@ -1422,8 +1495,8 @@ async fn push_requires_auth(pg: &Postgres) {
     assert_eq!(next_push(&mut ws).await, Some(PushMessage::Pong));
 }
 
-async fn push_targets_devices(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn push_targets_devices(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("ws-fan@example.com").await;
     let b = srv.login("ws-fan@example.com").await;
     let c = srv.login("ws-fan@example.com").await;
@@ -1457,26 +1530,8 @@ async fn push_targets_devices(pg: &Postgres) {
     assert_silent(&mut wb).await;
 }
 
-async fn push_across_replicas(pg: &Postgres) {
-    let one = TestServer::new(pg).await;
-    let two = one.replica().await;
-    let a = one.signup("ws-replica@example.com").await;
-    let b = Session::login(two.client(), "ws-replica@example.com", PASS, device("b"))
-        .await
-        .unwrap();
-    let mut wb = push_channel(&b).await; // connected to replica two
-
-    a.push("bookmarks", &[rec("r", "x")], None).await.unwrap(); // written through replica one
-    assert_eq!(
-        next_push(&mut wb).await,
-        Some(PushMessage::Changed {
-            collections: vec!["bookmarks".into()]
-        })
-    );
-}
-
-async fn push_revocation(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn push_revocation(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("ws-revoke@example.com").await;
     let b = srv.login("ws-revoke@example.com").await;
     let mut wb = push_channel(&b).await;
@@ -1496,8 +1551,8 @@ async fn push_revocation(pg: &Postgres) {
     assert_eq!(next_push(&mut wc).await, Some(PushMessage::DeviceRevoked));
 }
 
-async fn signup_login_and_unlock(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn signup_login_and_unlock(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let first = srv.signup("Alice@Example.com").await;
     // Logins are case-insensitive; the second device unwraps the same account key.
     let second = srv.login("  alice@example.COM ").await;
@@ -1526,8 +1581,8 @@ async fn signup_login_and_unlock(pg: &Postgres) {
     assert_eq!(dup.code(), Some("login_taken"));
 }
 
-async fn prelogin_hides_account_existence(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn prelogin_hides_account_existence(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     srv.signup("real@example.com").await;
     let c = srv.client();
     let fake1 = c.prelogin("ghost@example.com").await.unwrap();
@@ -1540,8 +1595,8 @@ async fn prelogin_hides_account_existence(pg: &Postgres) {
     assert_eq!(fake1.kdf, real.kdf, "fake KDF params match real defaults");
 }
 
-async fn signup_validation(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn signup_validation(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let valid = SignupRequest {
         login: "bob@example.com".into(),
         salt: vec![0; 16],
@@ -1611,8 +1666,8 @@ async fn signup_validation(pg: &Postgres) {
     );
 }
 
-async fn closed_registration(pg: &Postgres) {
-    let srv = TestServer::start(pg, Registration::Closed, test_limits()).await;
+async fn closed_registration(dbs: &Databases) {
+    let srv = TestServer::start(dbs, Registration::Closed, test_limits()).await;
     let err = Session::signup(srv.client(), "carol@example.com", PASS, device("d"))
         .await
         .err()
@@ -1620,8 +1675,8 @@ async fn closed_registration(pg: &Postgres) {
     assert_eq!(err.code(), Some("registration_closed"));
 }
 
-async fn records_are_end_to_end_encrypted(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn records_are_end_to_end_encrypted(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("e2e@example.com").await;
     let b = srv.login("e2e@example.com").await;
 
@@ -1659,8 +1714,8 @@ async fn records_are_end_to_end_encrypted(pg: &Postgres) {
     );
 }
 
-async fn optimistic_concurrency(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn optimistic_concurrency(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("occ@example.com").await;
     let b = srv.login("occ@example.com").await;
 
@@ -1703,8 +1758,8 @@ async fn optimistic_concurrency(pg: &Postgres) {
     }
 }
 
-async fn timestamps_are_monotonic(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn timestamps_are_monotonic(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("mono@example.com").await;
     let mut last = 0;
     for i in 0..20 {
@@ -1723,7 +1778,7 @@ async fn timestamps_are_monotonic(pg: &Postgres) {
     assert_eq!(ids(&stored.records), ["b0", "b1", "b2", "b3", "b4"]);
     last = m;
 
-    // Another replica with a clock an hour fast wrote last. Cursors must still
+    // The clock was an hour fast at the last write (and has since been corrected). Cursors must still
     // advance, or other devices would miss this write.
     let skewed = last + 3_600_000;
     sqlx::query("UPDATE accounts SET last_modified = $1")
@@ -1741,8 +1796,8 @@ async fn timestamps_are_monotonic(pg: &Postgres) {
     assert_eq!(ids(&changed.records), ["r"]);
 }
 
-async fn keyset_paging_survives_updates(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn keyset_paging_survives_updates(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("paging@example.com").await;
     // 25 records in one batch, each a millisecond after the one before.
     let batch: Vec<_> = (0..25).map(|i| rec(&format!("r{i:02}"), "v1")).collect();
@@ -1800,8 +1855,8 @@ async fn keyset_paging_survives_updates(pg: &Postgres) {
     );
 }
 
-async fn expired_records_are_hidden(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn expired_records_are_hidden(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("ttl@example.com").await;
     let keys = a.account_key.collection_keys("history");
     let upload = |id: &str| RecordUpload {
@@ -1820,7 +1875,8 @@ async fn expired_records_are_hidden(pg: &Postgres) {
         .upload_records("history", &[upload("new")], None)
         .await
         .unwrap();
-    sqlx::query("UPDATE records SET ttl_expires = now() - interval '1 second' WHERE id = 'new'")
+    sqlx::query("UPDATE records SET ttl_expires = $1 WHERE id = 'new'")
+        .bind(past())
         .execute(&srv.db)
         .await
         .unwrap();
@@ -1835,8 +1891,8 @@ async fn expired_records_are_hidden(pg: &Postgres) {
         .unwrap();
 }
 
-async fn newest_first_paging(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn newest_first_paging(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("desc@example.com").await;
     // Within a batch, records keep the order they were sent in, not id order.
     a.push("history", &[rec("b", "1"), rec("a", "1")], None)
@@ -1849,12 +1905,11 @@ async fn newest_first_paging(pg: &Postgres) {
     a.push("history", &[rec("expired", "1")], None)
         .await
         .unwrap();
-    sqlx::query(
-        "UPDATE records SET ttl_expires = now() - interval '1 second' WHERE id = 'expired'",
-    )
-    .execute(&srv.db)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE records SET ttl_expires = $1 WHERE id = 'expired'")
+        .bind(past())
+        .execute(&srv.db)
+        .await
+        .unwrap();
 
     let mut query = RecordQuery {
         limit: Some(2),
@@ -1881,8 +1936,8 @@ async fn newest_first_paging(pg: &Postgres) {
     assert_eq!(ids(&asc.records), ["b", "a", "c", "e", "d"]);
 }
 
-async fn tombstones_and_collection_delete(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn tombstones_and_collection_delete(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("tomb@example.com").await;
     let b = srv.login("tomb@example.com").await;
     let t1 = a
@@ -1916,13 +1971,13 @@ async fn tombstones_and_collection_delete(pg: &Postgres) {
     );
 }
 
-async fn upload_validation(pg: &Postgres) {
+async fn upload_validation(dbs: &Databases) {
     let limits = Limits {
         max_record_bytes: 1024,
         max_records_per_batch: 5,
         ..test_limits()
     };
-    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
     let a = srv.signup("valid@example.com").await;
 
     let code =
@@ -1972,8 +2027,8 @@ async fn upload_validation(pg: &Postgres) {
     assert_eq!(resp.status().as_u16(), 415);
 }
 
-async fn accounts_are_isolated(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn accounts_are_isolated(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let alice = srv.signup("iso-a@example.com").await;
     let bob = srv.signup("iso-b@example.com").await;
     alice
@@ -2000,8 +2055,8 @@ async fn accounts_are_isolated(pg: &Postgres) {
     );
 }
 
-async fn devices_and_revocation(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn devices_and_revocation(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("dev@example.com").await;
     let b = srv.login("dev@example.com").await;
 
@@ -2072,14 +2127,14 @@ async fn devices_and_revocation(pg: &Postgres) {
         Some("not_found")
     );
     // A blob moved to another device does not open: it is bound to the device id.
-    let (a_meta,): (Vec<u8>,) = sqlx::query_as("SELECT meta FROM devices WHERE id = $1::uuid")
-        .bind(&a.device_id)
+    let (a_meta,): (Vec<u8>,) = sqlx::query_as("SELECT meta FROM devices WHERE id = $1")
+        .bind(uuid::Uuid::parse_str(&a.device_id).unwrap())
         .fetch_one(&srv.db)
         .await
         .unwrap();
-    sqlx::query("UPDATE devices SET meta = $1 WHERE id = $2::uuid")
+    sqlx::query("UPDATE devices SET meta = $1 WHERE id = $2")
         .bind(&a_meta)
-        .bind(&b.device_id)
+        .bind(uuid::Uuid::parse_str(&b.device_id).unwrap())
         .execute(&srv.db)
         .await
         .unwrap();
@@ -2106,8 +2161,8 @@ async fn devices_and_revocation(pg: &Postgres) {
     assert_eq!(no_token.code(), Some("unauthorized"));
 }
 
-async fn device_details_are_end_to_end_encrypted(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn device_details_are_end_to_end_encrypted(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = Session::signup(
         srv.client(),
         "named@example.com",
@@ -2173,8 +2228,8 @@ async fn device_details_are_end_to_end_encrypted(pg: &Postgres) {
     );
 }
 
-async fn account_deletion(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn account_deletion(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("gone@example.com").await;
     let b = srv.login("gone@example.com").await;
     a.push("history", &[rec("r", "x")], None).await.unwrap();
@@ -2223,49 +2278,12 @@ fn bad_request() -> (Option<u16>, String) {
     (Some(400), "bad_request".into())
 }
 
-async fn push_listener_recovers(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
-    let a = srv.signup("ws-listener@example.com").await;
-    let b = srv.login("ws-listener@example.com").await;
-    let mut wb = push_channel(&b).await;
-
-    // A malformed notification is skipped, not fatal.
-    sqlx::query("SELECT pg_notify('ubs_events', 'not json')")
-        .execute(&srv.db)
-        .await
-        .unwrap();
-    // Drop the listener's connection, as a database restart would.
-    let killed: Vec<bool> = sqlx::query_scalar(
-        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-         WHERE datname = current_database() AND query ILIKE 'LISTEN%'",
-    )
-    .fetch_all(&srv.db)
-    .await
-    .unwrap();
-    assert_eq!(killed, [true], "one listener per server");
-    // Anything sent while it was away is lost, so every client is told to resync.
-    assert_eq!(
-        next_push(&mut wb).await,
-        Some(PushMessage::Changed {
-            collections: vec![]
-        })
-    );
-    // And it delivers again.
-    a.push("bookmarks", &[rec("r", "x")], None).await.unwrap();
-    assert_eq!(
-        next_push(&mut wb).await,
-        Some(PushMessage::Changed {
-            collections: vec!["bookmarks".into()]
-        })
-    );
-}
-
-async fn push_rechecks_revocation(pg: &Postgres) {
+async fn push_rechecks_revocation(dbs: &Databases) {
     let limits = Limits {
         push_ping_interval: std::time::Duration::from_millis(20),
         ..test_limits()
     };
-    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
     let a = srv.signup("ws-recheck@example.com").await;
     let mut wa = push_channel(&a).await;
     // Revoked without a notification, as if it had been lost.
@@ -2278,29 +2296,29 @@ async fn push_rechecks_revocation(pg: &Postgres) {
     assert_eq!(next_push(&mut wa).await, None, "then the server closes");
 }
 
-async fn last_seen_refreshes(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn last_seen_refreshes(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("last-seen@example.com").await;
     let id = uuid::Uuid::parse_str(&a.device_id).unwrap();
-    sqlx::query("UPDATE devices SET last_seen = now() - interval '10 minutes' WHERE id = $1")
+    sqlx::query("UPDATE devices SET last_seen = $2 WHERE id = $1")
         .bind(id)
+        .bind(now_ms() - 10 * 60 * 1000)
         .execute(&srv.db)
         .await
         .unwrap();
     a.client.devices().await.unwrap();
-    let fresh: bool = sqlx::query_scalar(
-        "SELECT last_seen > now() - interval '1 minute' FROM devices WHERE id = $1",
-    )
-    .bind(id)
-    .fetch_one(&srv.db)
-    .await
-    .unwrap();
+    let fresh: bool = sqlx::query_scalar("SELECT last_seen > $2 FROM devices WHERE id = $1")
+        .bind(id)
+        .bind(now_ms() - 60 * 1000)
+        .fetch_one(&srv.db)
+        .await
+        .unwrap();
     assert!(fresh, "a request after five minutes updates last_seen");
 }
 
 /// The new device picks its own token, so two pairings can name the same one.
-async fn pairing_token_reuse(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn pairing_token_reuse(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("pair-reuse@example.com").await;
     let fresh = srv.client();
     let token_hash = vec![7u8; 32];
@@ -2391,12 +2409,12 @@ async fn pairing_token_reuse(pg: &Postgres) {
     );
 }
 
-async fn pairing_device_cap(pg: &Postgres) {
+async fn pairing_device_cap(dbs: &Databases) {
     let limits = Limits {
         max_devices_per_account: 2,
         ..test_limits()
     };
-    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
     let a = srv.signup("pair-cap@example.com").await;
     for expected in [None, Some("too_many_devices")] {
         let mut offer = a.offer_pairing(device("a")).await.unwrap();
@@ -2416,8 +2434,8 @@ async fn pairing_device_cap(pg: &Postgres) {
     }
 }
 
-async fn length_checks(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn length_checks(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let login = "lengths@example.com";
     let a = srv.signup(login).await;
     let c = srv.client();
@@ -2487,7 +2505,7 @@ async fn length_checks(pg: &Postgres) {
     }
 }
 
-async fn trusted_proxy(pg: &Postgres) {
+async fn trusted_proxy(dbs: &Databases) {
     let settings = Settings {
         trust_proxy: true,
         ..test_settings(Limits {
@@ -2495,7 +2513,7 @@ async fn trusted_proxy(pg: &Postgres) {
             ..test_limits()
         })
     };
-    let srv = TestServer::serve_with(pg.fresh_db().await, settings).await;
+    let srv = TestServer::serve_with(dbs.fresh_db().await, settings).await;
     let http = reqwest::Client::new();
     let prelogin = |forwarded: &'static str| {
         let req = http
@@ -2516,8 +2534,8 @@ async fn trusted_proxy(pg: &Postgres) {
     assert_eq!(prelogin("192.0.2.77, 198.51.100.1").await, 429);
 }
 
-async fn background_maintenance(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn background_maintenance(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let a = srv.signup("bg-purge@example.com").await;
     a.client
         .upload_records(
@@ -2533,7 +2551,8 @@ async fn background_maintenance(pg: &Postgres) {
         )
         .await
         .unwrap();
-    sqlx::query("UPDATE records SET ttl_expires = now() - interval '1 second'")
+    sqlx::query("UPDATE records SET ttl_expires = $1")
+        .bind(past())
         .execute(&srv.db)
         .await
         .unwrap();
@@ -2552,8 +2571,8 @@ async fn background_maintenance(pg: &Postgres) {
     panic!("the background job did not purge the expired record");
 }
 
-async fn health_without_db(pg: &Postgres) {
-    let srv = TestServer::new(pg).await;
+async fn health_without_db(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
     let health = || async {
         reqwest::get(format!("{}/healthz", srv.url))
             .await
@@ -2566,7 +2585,7 @@ async fn health_without_db(pg: &Postgres) {
     let check = || ubs_server::serve::check_health(bind);
     assert_eq!(health().await, 200);
     check().await.unwrap();
-    srv.db.close().await;
+    srv.store.close().await;
     assert_eq!(health().await, 503);
     let err = check().await.unwrap_err().to_string();
     assert!(
@@ -2580,7 +2599,7 @@ async fn health_without_db(pg: &Postgres) {
     assert!(ubs_server::serve::check_health(closed).await.is_err());
 }
 
-async fn permanent_invites(pg: &Postgres) {
+async fn permanent_invites(dbs: &Databases) {
     let family = ubs_server::admin::new_invite_code(ubs_server::admin::PERMANENT_CODE_LEN);
     let settings = Settings {
         registration: Registration::Invite,
@@ -2590,7 +2609,7 @@ async fn permanent_invites(pg: &Postgres) {
             ..test_limits()
         })
     };
-    let srv = TestServer::serve_with(pg.fresh_db().await, settings).await;
+    let srv = TestServer::serve_with(dbs.fresh_db().await, settings).await;
     let signup = |invite: &str| {
         let client = srv.client();
         let req = SignupRequest {
@@ -2679,13 +2698,13 @@ async fn raw_exchange(url: &str, request: &[u8]) -> String {
     String::from_utf8_lossy(&reply).into_owned()
 }
 
-async fn slow_clients(pg: &Postgres) {
+async fn slow_clients(dbs: &Databases) {
     let limits = Limits {
         request_header_timeout: std::time::Duration::from_millis(300),
         request_body_idle_timeout: std::time::Duration::from_millis(300),
         ..test_limits()
     };
-    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
     // Headers that never finish: the connection is closed.
     let reply = raw_exchange(&srv.url, b"GET /healthz HTTP/1.1\r\nHost: x\r\n").await;
     assert!(!reply.contains("200 OK"), "{reply}");
@@ -2700,12 +2719,12 @@ async fn slow_clients(pg: &Postgres) {
     assert_eq!(ok.status().as_u16(), 200);
 }
 
-async fn unauthenticated_push_cap(pg: &Postgres) {
+async fn unauthenticated_push_cap(dbs: &Databases) {
     let limits = Limits {
         max_unauthenticated_push_per_address: 2,
         ..test_limits()
     };
-    let srv = TestServer::start(pg, Registration::Open, limits).await;
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
     let a = srv.signup("ws-pending@example.com").await;
     // Two connections that haven't sent their token yet use up this address's share.
     let mut first = ws_raw(&a).await;

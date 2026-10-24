@@ -15,7 +15,7 @@ pub use crate::store::AccountSummary;
 /// odds of about 1 in 400,000.
 pub const SINGLE_USE_CODE_LEN: usize = 8;
 /// Characters in a generated permanent code (60 bits), and the fewest accepted
-/// in `UBS_INVITE_CODES`: it never expires, and each replica keeps its own cap.
+/// in `UBS_INVITE_CODES`: it never expires.
 pub const PERMANENT_CODE_LEN: usize = 12;
 
 /// Invite codes are compared ignoring case, spaces and dashes, so they can be

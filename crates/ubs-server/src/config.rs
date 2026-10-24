@@ -52,7 +52,7 @@ pub struct Limits {
     /// Failed logins, recoveries and password checks per login (or account) per
     /// minute before further attempts are refused until the minute is up.
     pub login_failures_per_minute: u32,
-    /// Wrong invite codes per minute across the whole server (per replica).
+    /// Wrong invite codes per minute across the whole server.
     pub invite_failures_per_minute: u32,
 }
 

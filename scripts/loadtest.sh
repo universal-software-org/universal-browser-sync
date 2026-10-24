@@ -7,7 +7,7 @@
 #   scripts/loadtest.sh logins
 #
 # Arguments go to the load test (`... loadtest -- --help` lists them). The
-# server, its embedded Postgres and the load generator all run on this machine
+# server, its SQLite database and the load generator all run on this machine
 # and share its CPUs; the report notes how much each used.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -24,20 +24,20 @@ done
 
 out=target/loadtest
 mkdir -p "$out"
-rm -rf "$out/pg"
+rm -rf "$out/db"
 log="$out/server.log"
 
 # An ephemeral database deletes its files on exit, so keeping them needs a persistent one.
 ephemeral=1
-[ "${UBS_LOADTEST_KEEP_PG:-}" = 1 ] && ephemeral=0
+[ "${UBS_LOADTEST_KEEP_DB:-}" = 1 ] && ephemeral=0
 # Each extra port gives the generator another range of client ports (only
 # ~4,000 on some kernels, e.g. WSL), so 20 ports allow ~80,000 connections.
 UBS_DEV_PORT=0 UBS_DEV_EPHEMERAL=$ephemeral UBS_DEV_METRICS_PORT=0 UBS_DEV_EXTRA_LISTENERS="${UBS_LOADTEST_PORTS:-20}" \
-  UBS_DEV_DATA_DIR="$out/pg" \
+  UBS_DEV_DATA_DIR="$out/db" \
   RUST_LOG="${RUST_LOG:-warn}" ./target/release/examples/dev_server >"$log" 2>&1 &
 server=$!
-# UBS_LOADTEST_KEEP_PG=1 keeps the database files (and Postgres's log) for inspection.
-trap 'kill "$server" 2>/dev/null; wait "$server" 2>/dev/null; [ "${UBS_LOADTEST_KEEP_PG:-}" = 1 ] || rm -rf "$out/pg"' EXIT
+# UBS_LOADTEST_KEEP_DB=1 keeps the database file for inspection.
+trap 'kill "$server" 2>/dev/null; wait "$server" 2>/dev/null; [ "${UBS_LOADTEST_KEEP_DB:-}" = 1 ] || rm -rf "$out/db"' EXIT
 
 for _ in $(seq 1 300); do
   grep -q '^UBS_DEV_SERVER_READY ' "$log" && break
@@ -48,7 +48,7 @@ field() { grep "^$1 " "$log" | cut -d' ' -f2; }
 
 UBS_LOADTEST_URL="$(field UBS_DEV_SERVER_READY)" \
 UBS_LOADTEST_EXTRA_URLS="$(field UBS_DEV_SERVER_ALSO | paste -sd, -)" \
-UBS_LOADTEST_DATABASE_URL="$(field UBS_DEV_DATABASE_URL)" \
+UBS_LOADTEST_DATABASE="$(field UBS_DEV_DATABASE)" \
 UBS_LOADTEST_METRICS_URL="$(field UBS_DEV_METRICS_URL)" \
 UBS_LOADTEST_SERVER_PID="$server" \
   ./target/release/examples/loadtest --out "$out" "$@"

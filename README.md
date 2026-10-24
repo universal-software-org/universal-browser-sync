@@ -15,10 +15,10 @@ encryption and merging; a Rust server stores only ciphertext.
 | `crates/ubs-crypto` | Key derivation, record encryption, device pairing (pure Rust) |
 | `crates/ubs-wasm` | The same crypto compiled to WebAssembly for the extension |
 | `crates/ubs-proto` | Wire types shared by server and clients |
-| `crates/ubs-server` | The sync server (axum + Postgres) |
+| `crates/ubs-server` | The sync server (axum + SQLite) |
 | `crates/ubs-cli` | Rust client library and the `ubs` command-line client |
 | `extension/` | The browser extension (WXT, TypeScript, Manifest V3) |
-| `deploy/` | Dockerfile for self-hosting (`docker-compose.yml` is at the repo root) |
+| `deploy/` | Dockerfile and Unraid template for self-hosting (`docker-compose.yml` is at the repo root) |
 | `docs/` | [Architecture](docs/architecture.md), [self-hosting](docs/self-hosting.md), [protocol](docs/protocol.md), [cryptography](docs/crypto.md) |
 
 ## Using it
@@ -75,11 +75,11 @@ restart.
 ## Development
 
 Requirements: Rust (with the `wasm32-unknown-unknown` target), `wasm-pack`,
-Node.js 24. No Docker needed: tests and the dev server use an embedded
-Postgres that downloads on first use.
+Node.js 24. No Docker needed: the server keeps its data in a SQLite file, and
+tests and the dev server make their own.
 
 ```sh
-# Rust: unit tests, server API scenarios against real Postgres, lints
+# Rust: unit tests, server API scenarios against real SQLite databases, lints
 cargo test --workspace --release
 cargo clippy --workspace --all-targets
 
@@ -88,7 +88,7 @@ cargo clippy --workspace --all-targets
 
 cd extension
 npm ci
-npm run dev:server        # local server on http://localhost:8080 (data in target/dev-pg)
+npm run dev:server        # local server on http://localhost:8080 (data in target/dev-data)
 npm run dev               # Chrome with the extension loaded; `npm run dev:firefox` for Firefox
 npm test                  # extension tests against a throwaway server
 npx playwright install --with-deps chromium

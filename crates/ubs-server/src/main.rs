@@ -1,11 +1,12 @@
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 use ubs_server::config::{Limits, Registration};
-use ubs_server::{AppState, Settings, Store, admin, maintenance};
+use ubs_server::{AppState, Settings, Store, admin, backup, maintenance};
 
 #[derive(Parser)]
 #[command(version, about = "Universal Browser Sync server")]
@@ -16,21 +17,20 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run migrations and serve the API.
+    /// Open (or create) the database, run migrations and serve the API.
     Serve(ServeArgs),
     /// Print the OpenAPI document as JSON.
     Openapi,
     /// Exit successfully if the server on this machine answers /healthz (it
-    /// can reach its database). The container's HEALTHCHECK.
+    /// can read its database). The container's HEALTHCHECK.
     Healthcheck {
         #[arg(long, env = "UBS_BIND", default_value = "0.0.0.0:8080")]
         bind: SocketAddr,
     },
     /// Operator commands against the database.
     Admin {
-        /// Needed by every command except `generate-invite-code`.
-        #[arg(long, env = "UBS_DATABASE_URL")]
-        database_url: Option<String>,
+        #[arg(long, env = "UBS_DATABASE", default_value = DEFAULT_DATABASE)]
+        database: PathBuf,
         /// The server's UBS_SERVER_SECRET; `create-invite` keys its codes with it.
         #[arg(long, env = "UBS_SERVER_SECRET", hide_env_values = true)]
         server_secret: Option<String>,
@@ -61,15 +61,28 @@ enum AdminCommand {
     /// Run the cleanup of expired data once.
     Purge,
     /// Tell devices the database was restored from a backup, so they upload
-    /// what it lacks. Needed unless the dump left out the sync epoch (the
-    /// compose backup job's dumps do).
+    /// what it lacks. Not needed for the server's own backups, which leave out
+    /// the sync epoch; needed for any other copy.
     Restored,
+    /// Take a backup now, as the server does every UBS_BACKUP_EVERY_HOURS.
+    Backup {
+        #[arg(long, env = "UBS_BACKUP_DIR")]
+        dir: PathBuf,
+        /// Backups to keep in the directory, this one included.
+        #[arg(long, env = "UBS_BACKUP_KEEP", default_value_t = 14)]
+        keep: usize,
+    },
 }
+
+/// Where the image keeps its database (its `/data` volume).
+const DEFAULT_DATABASE: &str = "/data/ubs.db";
 
 #[derive(clap::Args)]
 struct ServeArgs {
-    #[arg(long, env = "UBS_DATABASE_URL")]
-    database_url: String,
+    /// The SQLite database file. Created, with its directory's write-ahead
+    /// log beside it, if it doesn't exist.
+    #[arg(long, env = "UBS_DATABASE", default_value = DEFAULT_DATABASE)]
+    database: PathBuf,
     #[arg(long, env = "UBS_BIND", default_value = "0.0.0.0:8080")]
     bind: SocketAddr,
     /// At least 32 characters; keys the fake salts returned for unknown logins.
@@ -106,8 +119,17 @@ struct ServeArgs {
     /// Serve Prometheus metrics on this address (keep it private), e.g. 127.0.0.1:9100.
     #[arg(long, env = "UBS_METRICS_BIND")]
     metrics_bind: Option<SocketAddr>,
-    #[arg(long, env = "UBS_DB_MAX_CONNECTIONS", default_value_t = 20)]
-    db_max_connections: u32,
+    /// Connections reading the database at once. Writes go through one more.
+    #[arg(long, env = "UBS_DB_READERS", default_value_t = 8)]
+    db_readers: u32,
+    /// Back up the database into this directory (see `admin backup`). Unset: no backups.
+    #[arg(long, env = "UBS_BACKUP_DIR")]
+    backup_dir: Option<PathBuf>,
+    #[arg(long, env = "UBS_BACKUP_EVERY_HOURS", default_value_t = 24)]
+    backup_every_hours: u64,
+    /// Backups to keep; older ones are deleted.
+    #[arg(long, env = "UBS_BACKUP_KEEP", default_value_t = 14)]
+    backup_keep: usize,
     /// Log as JSON lines (for log aggregators).
     #[arg(long, env = "UBS_LOG_JSON")]
     log_json: bool,
@@ -123,7 +145,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Serve(args) => serve(args).await,
         Command::Healthcheck { bind } => ubs_server::serve::check_health(bind).await,
         Command::Admin {
-            database_url,
+            database,
             server_secret,
             command,
         } => {
@@ -131,14 +153,9 @@ async fn main() -> anyhow::Result<()> {
                 println!("{}", admin::new_invite_code(admin::PERMANENT_CODE_LEN));
                 return Ok(());
             }
-            let url = database_url.context("set UBS_DATABASE_URL (or --database-url)")?;
-            run_admin(&connect(&url, 2).await?, server_secret, command).await
+            run_admin(&Store::connect(&database, 2).await?, server_secret, command).await
         }
     }
-}
-
-async fn connect(url: &str, max_connections: u32) -> anyhow::Result<Store> {
-    Store::connect(url, max_connections).await
 }
 
 async fn run_admin(
@@ -186,6 +203,9 @@ async fn run_admin(
         AdminCommand::DeleteAccount { login } => admin::delete_account(db, &login).await?,
         AdminCommand::Purge => println!("{:?}", maintenance::purge(db).await?),
         AdminCommand::Restored => admin::restored(db).await?,
+        AdminCommand::Backup { dir, keep } => {
+            println!("{}", backup::run(db, &dir, keep).await?.display());
+        }
     }
     Ok(())
 }
@@ -225,7 +245,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         (_, true) => {}
     }
 
-    let db = connect(&args.database_url, args.db_max_connections).await?;
+    let db = Store::connect(&args.database, args.db_readers).await?;
     let settings = Settings {
         server_secret: args.server_secret.into_bytes(),
         registration: args.registration,
@@ -242,6 +262,11 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     };
     let state = AppState::new(db, settings);
     maintenance::spawn(state.clone(), Duration::from_secs(3600));
+    if let Some(dir) = args.backup_dir {
+        let every = Duration::from_secs(args.backup_every_hours.max(1) * 3600);
+        tracing::info!(dir = %dir.display(), hours = args.backup_every_hours, keep = args.backup_keep, "backing up");
+        backup::spawn(state.store.clone(), dir, every, args.backup_keep.max(1));
+    }
 
     if let Some(addr) = args.metrics_bind {
         let listener = tokio::net::TcpListener::bind(addr).await?;

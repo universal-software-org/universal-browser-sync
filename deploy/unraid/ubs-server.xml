@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<!--
+  Unraid Add Container template. Copy it to the flash drive as
+  /boot/config/plugins/dockerMan/templates-user/my-ubs-server.xml, then pick
+  "ubs-server" under Docker > Add Container > Template. See docs/self-hosting.md.
+-->
+<Container version="2">
+  <Name>ubs-server</Name>
+  <Repository>ghcr.io/ke-d/universal-browser-sync:latest</Repository>
+  <Registry>https://github.com/ke-d/universal-browser-sync/pkgs/container/universal-browser-sync</Registry>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Project>https://github.com/ke-d/universal-browser-sync</Project>
+  <Overview>Universal Browser Sync server: end-to-end encrypted sync of bookmarks, history and open tabs between browsers. The server stores only ciphertext, in a SQLite database under the data path, and backs it up there every day. Browsers need HTTPS, so put a reverse proxy or a Cloudflare Tunnel in front of it.</Overview>
+  <Category>Network:Other Productivity:</Category>
+  <WebUI/>
+  <Icon>https://raw.githubusercontent.com/ke-d/universal-browser-sync/master/extension/public/icon/128.png</Icon>
+  <!-- Runs as nobody:users, who own appdata, so the server can write its data path. -->
+  <ExtraParams>--user 99:100</ExtraParams>
+  <Config Name="API port" Target="8080" Default="8787" Mode="tcp" Description="Where the API is published. Point your reverse proxy or tunnel at it." Type="Port" Display="always" Required="true" Mask="false">8787</Config>
+  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/ubs-server" Mode="rw" Description="The database (ubs.db) and its backups (backups/)." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/ubs-server</Config>
+  <Config Name="Server secret" Target="UBS_SERVER_SECRET" Default="" Mode="" Description="At least 32 characters; generate one with: openssl rand -base64 48. Keep it: changing it makes it detectable which logins exist, and invalidates invite codes." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Registration" Target="UBS_REGISTRATION" Default="invite|open|closed" Mode="" Description="invite: sign-up needs a code (create one in the container's console: ubs-server admin create-invite). open: anyone who reaches the server. closed: no new accounts." Type="Variable" Display="always" Required="true" Mask="false">invite</Config>
+  <Config Name="Reusable invite codes" Target="UBS_INVITE_CODES" Default="" Mode="" Description="Optional. Comma-separated codes for your household, at least 12 characters each (ubs-server admin generate-invite-code makes one)." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="Quota (MiB)" Target="UBS_QUOTA_MIB" Default="100" Mode="" Description="Storage per account; override per account with ubs-server admin set-quota." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+  <Config Name="Trust proxy" Target="UBS_TRUST_PROXY" Default="true|false" Mode="" Description="Take client addresses from X-Forwarded-For, for rate limits. Leave on behind a reverse proxy or tunnel; turn off if browsers reach the port directly." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+  <Config Name="Backup every (hours)" Target="UBS_BACKUP_EVERY_HOURS" Default="24" Mode="" Description="Backups go to backups/ in the data path at start and then this often." Type="Variable" Display="advanced" Required="false" Mask="false">24</Config>
+  <Config Name="Backups to keep" Target="UBS_BACKUP_KEEP" Default="14" Mode="" Description="Older backups are deleted." Type="Variable" Display="advanced" Required="false" Mask="false">14</Config>
+</Container>

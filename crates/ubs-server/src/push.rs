@@ -1,13 +1,11 @@
 //! Real-time push over WebSocket.
 //!
-//! Store writes produce [`Event`]s, and the [`crate::bus::Bus`] carries them to
-//! every server replica, so a client connected to replica B hears about a
-//! write that went through replica A. Each replica's [`Hub`] fans events out
-//! to its own WebSocket connections, filtered by account and device.
+//! Store writes produce [`Event`]s, and once a write commits the
+//! [`crate::bus::Bus`] hands them to the [`Hub`], which fans them out to
+//! WebSocket connections, filtered by account and device.
 //!
 //! Push messages carry no data: clients react by syncing over HTTP. If events
-//! might have been lost (listener reconnect, slow consumer), clients are told
-//! to sync everything.
+//! might have been lost (a slow consumer), clients are told to sync everything.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -59,14 +57,14 @@ impl Event {
     }
 }
 
-/// Per-replica fan-out of events to WebSocket connections.
+/// Fan-out of events to WebSocket connections.
 #[derive(Default)]
 pub struct Hub {
     accounts: Mutex<HashMap<Uuid, broadcast::Sender<Arc<Event>>>>,
 }
 
 impl Hub {
-    /// Open connections for `account` on this replica.
+    /// Open connections for `account`.
     pub fn connections(&self, account: Uuid) -> usize {
         self.accounts
             .lock()
@@ -109,19 +107,6 @@ impl Hub {
         let accounts = self.accounts.lock().expect("hub lock");
         if let Some(tx) = accounts.get(&event.account) {
             let _ = tx.send(Arc::new(event));
-        }
-    }
-
-    /// Tells every connected device to sync everything.
-    pub(crate) fn resync_all(&self) {
-        let accounts = self.accounts.lock().expect("hub lock");
-        for (&account, tx) in accounts.iter() {
-            let _ = tx.send(Arc::new(Event::to_account(
-                account,
-                PushMessage::Changed {
-                    collections: vec![],
-                },
-            )));
         }
     }
 }

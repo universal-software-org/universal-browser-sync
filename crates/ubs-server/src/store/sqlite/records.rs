@@ -1,0 +1,281 @@
+use std::fmt::Write as _;
+
+use ubs_proto::{CollectionInfo, PushMessage, Record, RecordOrder, RecordUpload};
+use uuid::Uuid;
+
+use super::SqliteStore;
+use crate::RECORD_OVERHEAD_BYTES;
+use crate::error::{ApiError, ApiResult};
+use crate::push::Event;
+use crate::routes::now_ms;
+use crate::store::{Committed, RecordRead, RecordStore, Upload, rules};
+
+const READ_COLLECTION: &str = "SELECT c.last_modified, c.tombstones_purged_until, c.restored_until
+     FROM collections c WHERE c.account_id = $1 AND c.name = $2";
+
+// Both directions walk the `records_changes` index.
+const READ_ASC: &str = "SELECT id, modified, schema, deleted, payload FROM records
+     WHERE account_id = $1 AND collection = $2
+       AND (ttl_expires IS NULL OR ttl_expires > $6)
+       AND (modified > $3 OR (modified = $3 AND $4 IS NOT NULL AND id > $4))
+     ORDER BY modified, id
+     LIMIT $5";
+
+/// Newest first; no cursor yet (`since` 0, no `after_id`) starts at the newest record.
+const READ_DESC: &str = "SELECT id, modified, schema, deleted, payload FROM records
+     WHERE account_id = $1 AND collection = $2
+       AND (ttl_expires IS NULL OR ttl_expires > $6)
+       AND (($3 = 0 AND $4 IS NULL) OR modified < $3
+            OR (modified = $3 AND $4 IS NOT NULL AND id < $4))
+     ORDER BY modified DESC, id DESC
+     LIMIT $5";
+
+impl RecordStore for SqliteStore {
+    async fn list_collections(&self, account_id: Uuid) -> ApiResult<Vec<CollectionInfo>> {
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT name, last_modified FROM collections WHERE account_id = $1 ORDER BY name",
+        )
+        .bind(account_id)
+        .fetch_all(&self.reader)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(name, last_modified)| CollectionInfo {
+                name,
+                last_modified,
+            })
+            .collect())
+    }
+
+    async fn read_records(
+        &self,
+        account_id: Uuid,
+        collection: &str,
+        since: i64,
+        after_id: Option<&str>,
+        order: RecordOrder,
+        fetch: i64,
+    ) -> ApiResult<RecordRead> {
+        // One read transaction is one snapshot, so the collection's timestamps
+        // and its records agree.
+        let mut tx = self.reader.begin().await?;
+        let (last_modified, tombstones_purged_until, restored_until): (i64, i64, i64) =
+            sqlx::query_as(READ_COLLECTION)
+                .bind(account_id)
+                .bind(collection)
+                .fetch_optional(&mut *tx)
+                .await?
+                .unwrap_or_default();
+        let epoch: Option<String> = sqlx::query_scalar("SELECT epoch FROM sync_epoch")
+            .fetch_optional(&mut *tx)
+            .await?;
+        let sql = match order {
+            RecordOrder::Asc => READ_ASC,
+            RecordOrder::Desc => READ_DESC,
+        };
+        let rows: Vec<(String, i64, i16, bool, Vec<u8>)> = sqlx::query_as(sql)
+            .bind(account_id)
+            .bind(collection)
+            .bind(since)
+            .bind(after_id)
+            .bind(fetch)
+            .bind(now_ms())
+            .fetch_all(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(RecordRead {
+            last_modified,
+            tombstones_purged_until,
+            restored_until,
+            epoch: epoch.unwrap_or_default(),
+            records: rows
+                .into_iter()
+                .map(|(id, modified, schema, deleted, payload)| Record {
+                    id,
+                    modified,
+                    schema: schema as u16,
+                    deleted,
+                    payload,
+                })
+                .collect(),
+        })
+    }
+
+    async fn upload_records(
+        &self,
+        upload: Upload<'_>,
+        batch: Vec<RecordUpload>,
+    ) -> ApiResult<Committed<i64>> {
+        let Upload {
+            account_id,
+            device_id,
+            collection,
+            if_unmodified_since,
+            default_quota_bytes,
+        } = upload;
+        let now = now_ms();
+        // Writes take turns, which keeps timestamps monotonic and makes the
+        // precondition check race-free. Each statement is a trip to the
+        // connection's thread that every other write waits behind, so the
+        // upload makes four: begin, read, write, commit.
+        let mut tx = self.write().await?;
+        let ids = serde_json::to_string(&batch.iter().map(|r| &r.id).collect::<Vec<_>>())
+            .map_err(anyhow::Error::from)?;
+        // The account, the precondition, and the bytes this batch replaces.
+        let (account_last, used, quota, collection_last, replaced): (
+            i64,
+            i64,
+            Option<i64>,
+            Option<i64>,
+            i64,
+        ) = sqlx::query_as(
+            "SELECT a.last_modified, a.used_bytes, a.quota_bytes,
+                    (SELECT last_modified FROM collections WHERE account_id = $1 AND name = $2),
+                    (SELECT coalesce(sum(length(payload) + $4), 0) FROM records
+                     WHERE account_id = $1 AND collection = $2
+                       AND id IN (SELECT value FROM json_each($3)))
+             FROM accounts a WHERE a.id = $1",
+        )
+        .bind(account_id)
+        .bind(collection)
+        .bind(ids)
+        .bind(RECORD_OVERHEAD_BYTES)
+        .fetch_one(&mut *tx)
+        .await?;
+        // Exact, not just "nothing newer": a precondition ahead of the
+        // collection means the server lost writes (restored from a backup), and
+        // the 412 sends the device to pull, notice and upload them again.
+        if if_unmodified_since.is_some_and(|since| since != collection_last.unwrap_or(0)) {
+            return Err(ApiError::PreconditionFailed);
+        }
+        let used_after = rules::usage_after(
+            used,
+            replaced,
+            rules::batch_cost(&batch),
+            quota.unwrap_or(default_quota_bytes),
+        )?;
+
+        // The records get consecutive timestamps from `first`, in the order
+        // sent, so reading newest first follows the order the client uploaded
+        // them in.
+        let first = rules::next_modified(now, account_last);
+        let last = first + batch.len().max(1) as i64 - 1;
+        write_batch(
+            &mut tx, account_id, collection, first, last, used_after, now, batch,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(Committed {
+            value: last,
+            events: vec![changed(account_id, device_id, collection)],
+        })
+    }
+
+    async fn delete_collection(
+        &self,
+        account_id: Uuid,
+        device_id: Uuid,
+        collection: &str,
+    ) -> ApiResult<Committed<()>> {
+        let mut tx = self.write().await?;
+        // Free the storage before the delete (records cascade) removes what it counts.
+        sqlx::query(
+            "UPDATE accounts SET used_bytes = max(used_bytes - (
+                 SELECT coalesce(sum(length(payload) + $3), 0) FROM records
+                 WHERE account_id = $1 AND collection = $2
+             ), 0) WHERE id = $1",
+        )
+        .bind(account_id)
+        .bind(collection)
+        .bind(RECORD_OVERHEAD_BYTES)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM collections WHERE account_id = $1 AND name = $2")
+            .bind(account_id)
+            .bind(collection)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(Committed {
+            value: (),
+            events: vec![changed(account_id, device_id, collection)],
+        })
+    }
+}
+
+/// Every write of an upload, sent as one batch of statements: the account's
+/// timestamp and usage, the collection's timestamp, and the records, upserted
+/// with one multi-row insert. Parameters are numbered, and every statement
+/// reads from the one list.
+#[allow(clippy::too_many_arguments)]
+async fn write_batch(
+    tx: &mut sqlx::SqliteConnection,
+    account_id: Uuid,
+    collection: &str,
+    first: i64,
+    last: i64,
+    used_after: i64,
+    now: i64,
+    batch: Vec<RecordUpload>,
+) -> ApiResult<()> {
+    let mut sql = String::from(
+        "UPDATE accounts SET last_modified = $4, used_bytes = max($3, 0) WHERE id = $1;
+         INSERT INTO collections (account_id, name, last_modified) VALUES ($1, $2, $4)
+         ON CONFLICT (account_id, name) DO UPDATE SET last_modified = excluded.last_modified;",
+    );
+    if !batch.is_empty() {
+        sql.push_str(
+            "INSERT INTO records (account_id, collection, id, modified, schema, deleted, payload, ttl_expires) VALUES ",
+        );
+        for i in 0..batch.len() {
+            let p = 5 + i * 6;
+            if i > 0 {
+                sql.push(',');
+            }
+            let _ = write!(
+                sql,
+                "($1, $2, ${}, ${}, ${}, ${}, ${}, ${})",
+                p,
+                p + 1,
+                p + 2,
+                p + 3,
+                p + 4,
+                p + 5
+            );
+        }
+        sql.push_str(
+            " ON CONFLICT (account_id, collection, id) DO UPDATE SET
+                 modified = excluded.modified, schema = excluded.schema, deleted = excluded.deleted,
+                 payload = excluded.payload, ttl_expires = excluded.ttl_expires",
+        );
+    }
+    // Only numbered placeholders are spliced in; every value is bound.
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(account_id)
+        .bind(collection)
+        .bind(used_after)
+        .bind(last);
+    for (modified, r) in (first..).zip(batch) {
+        query = query
+            .bind(r.id)
+            .bind(modified)
+            .bind(r.schema as i16)
+            .bind(r.deleted)
+            .bind(r.payload)
+            .bind(r.ttl_secs.map(|s| now + i64::from(s) * 1000));
+    }
+    query.execute(tx).await?;
+    Ok(())
+}
+
+/// Tells the account's other devices that `collection` changed.
+fn changed(account_id: Uuid, writer: Uuid, collection: &str) -> Event {
+    Event {
+        account: account_id,
+        target: None,
+        exclude: Some(writer),
+        message: PushMessage::Changed {
+            collections: vec![collection.to_owned()],
+        },
+    }
+}

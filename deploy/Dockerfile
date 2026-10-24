@@ -14,12 +14,22 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked -p ubs-server \
     && cp target/release/ubs-server /ubs-server
+# The data directory, owned by the image's user. A named volume starts out
+# with this ownership; a bind mount keeps its host owner (see docs/self-hosting.md).
+RUN mkdir /data
 
-# TLS is rustls, so the image needs only libc/libgcc.
+# SQLite is compiled in, so the image needs only libc/libgcc.
 FROM gcr.io/distroless/cc-debian12:nonroot
+LABEL org.opencontainers.image.source=https://github.com/ke-d/universal-browser-sync \
+      org.opencontainers.image.description="Universal Browser Sync server" \
+      org.opencontainers.image.licenses=AGPL-3.0-or-later \
+      net.unraid.docker.icon=https://raw.githubusercontent.com/ke-d/universal-browser-sync/master/extension/public/icon/128.png
 COPY --from=build /ubs-server /usr/local/bin/ubs-server
+COPY --from=build --chown=nonroot:nonroot /data /data
+ENV UBS_DATABASE=/data/ubs.db UBS_BACKUP_DIR=/data/backups
+VOLUME /data
 EXPOSE 8080
-# Healthy while the server answers and reaches Postgres; Unraid shows the state.
+# Healthy while the server answers and can read its database; Unraid shows the state.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
     CMD ["/usr/local/bin/ubs-server", "healthcheck"]
 ENTRYPOINT ["ubs-server"]

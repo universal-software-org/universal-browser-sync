@@ -175,8 +175,7 @@ pub struct StageResult {
     pub server_cpu_cores: Option<f64>,
     pub server: Option<ProcSample>,
     pub generator_cpu_cores: Option<f64>,
-    pub db_connections: Option<i64>,
-    pub db_commits_per_sec: Option<f64>,
+    /// The database file and its write-ahead log.
     pub db_size_mib: Option<f64>,
     pub push_connections: Option<f64>,
     pub failures: Vec<String>,
@@ -235,15 +234,13 @@ impl StageResult {
         }
         let opt = |v: Option<f64>, unit: &str| v.map_or("-".into(), |v| format!("{v:.1}{unit}"));
         println!(
-            "   server: cpu {} rss {} threads {} | generator cpu {} | db conns {} commits/s {} size {} | push conns {}",
+            "   server: cpu {} rss {} threads {} | generator cpu {} | db size {} | push conns {}",
             self.server_cpu_cores
                 .map_or("-".into(), |c| format!("{c:.2} cores")),
             opt(self.server.map(|s| s.rss_mib), " MiB"),
             self.server.map_or("-".into(), |s| s.threads.to_string()),
             self.generator_cpu_cores
                 .map_or("-".into(), |c| format!("{c:.2} cores")),
-            self.db_connections.map_or("-".into(), |v| v.to_string()),
-            opt(self.db_commits_per_sec, ""),
             opt(self.db_size_mib, " MiB"),
             opt(self.push_connections, ""),
         );
@@ -273,8 +270,6 @@ impl StageResult {
             "server_rss_mib": self.server.map(|s| s.rss_mib),
             "server_threads": self.server.map(|s| s.threads),
             "generator_cpu_cores": self.generator_cpu_cores,
-            "db_connections": self.db_connections,
-            "db_commits_per_sec": self.db_commits_per_sec,
             "db_size_mib": self.db_size_mib,
             "push_connections": self.push_connections,
             "failures": self.failures,
@@ -310,7 +305,7 @@ pub fn write(
     for (k, v) in config {
         let _ = writeln!(md, "- **{k}:** {v}");
     }
-    md.push_str("\n| stage | users | devices | connected | req/s | errors | slowest p99 | server cpu | server rss | db conns |\n|---|---|---|---|---|---|---|---|---|---|\n");
+    md.push_str("\n| stage | users | devices | connected | req/s | errors | slowest p99 | server cpu | server rss | db size |\n|---|---|---|---|---|---|---|---|---|---|\n");
     for s in stages {
         let slowest = s
             .snapshot
@@ -333,7 +328,7 @@ pub fn write(
                 .map_or("-".into(), |c| format!("{c:.2} cores")),
             s.server
                 .map_or("-".into(), |p| format!("{:.0} MiB", p.rss_mib)),
-            s.db_connections.map_or("-".into(), |c| c.to_string()),
+            s.db_size_mib.map_or("-".into(), |m| format!("{m:.0} MiB")),
         );
     }
     for s in stages {

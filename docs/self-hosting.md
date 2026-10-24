@@ -1,29 +1,40 @@
 # Self-hosting
 
-The server is a single binary plus Postgres. It stores only encrypted records,
-so a compromised server leaks how much you sync and when, but not what.
+The server is a single binary that keeps everything in one SQLite database
+file. It stores only encrypted records, so a compromised server leaks how much
+you sync and when, but not what.
 
 ## Docker Compose
 
 ```sh
-cp .env.example .env      # then set the secrets in it
+cp .env.example .env      # then set UBS_SERVER_SECRET in it
+mkdir data                # owned by you, so the server can write it
 docker compose up -d --build
 ```
 
 Run it from the repo root, or from an unzipped copy of the server source: the
-compose file builds from the folder it sits in. Postgres keeps its data in
-`./pgdata` there, and a nightly backup job writes dumps to `./backups` (see
-[Backups](#backups)).
+compose file builds from the folder it sits in. The database and its nightly
+backups live in `./data` there (see [Backups](#backups)).
 
-This runs Postgres and the server, with the API on `127.0.0.1:8080` and
-metrics on `127.0.0.1:9100`. The extension requires HTTPS for any server except
+The server runs as `UBS_UID:UBS_GID` (default `1000:1000`), which must own
+`./data`. If Docker creates the folder itself it belongs to root, and the
+server stops with `cannot write to /data`; fix it with
+`sudo chown -R 1000:1000 data`, or set `UBS_UID` and `UBS_GID` in `.env` to
+the folder's owner (`id -u`, `id -g`).
+
+This runs the server with the API on `127.0.0.1:8787` and metrics on
+`127.0.0.1:9100`. The extension requires HTTPS for any server except
 `localhost` and local-network addresses (see below), so put a reverse proxy
-or a Cloudflare Tunnel in front of port 8080.
+or a Cloudflare Tunnel in front of port 8787.
 
-Check it is up: `curl http://127.0.0.1:8080/healthz` prints `ok`. The image
+Check it is up: `curl http://127.0.0.1:8787/healthz` prints `ok`. The image
 runs the same check itself every 30 seconds (`ubs-server healthcheck`), so
 `docker ps` and Unraid's Docker tab show the server as healthy or unhealthy;
-it is unhealthy when the server stops answering or cannot reach Postgres.
+it is unhealthy when the server stops answering or cannot read its database.
+
+The published image `ghcr.io/ke-d/universal-browser-sync:latest` is built from
+`master`; to use it instead of building, replace the compose file's `build`,
+`image` and `pull_policy` lines with that `image:`.
 
 ### Plain http on a local network
 
@@ -35,42 +46,66 @@ token and login are visible to the network and replies can be altered, so the
 extension shows a warning whenever the server is not `localhost` or https. Use
 http only on a network you trust, and a tunnel or TLS proxy everywhere else.
 
-### Unraid (Compose Manager)
+### Unraid
 
-Unzip the server source into `/mnt/user/appdata/universal-browser-sync-server`,
-copy `.env.example` to `.env` there, and set the secrets. For a Cloudflare
-Tunnel on the same network also set `UBS_LISTEN=0.0.0.0` and `UBS_PORT=8787`,
-then point the tunnel at `http://<unraid-ip>:8787`. Add the stack in Compose
-Manager with that folder's `docker-compose.yml` and use Compose Up; the first
-build takes several minutes. The compose file sets `pull_policy: build`
-because the `ubs-server:local` image exists in no registry, and Compose
-Manager otherwise tries to pull it first. Dumps land in that folder's
-`backups`; include it in whatever copies appdata off the server.
+Use Docker's Add Container with the template in
+[`deploy/unraid/ubs-server.xml`](../deploy/unraid/ubs-server.xml):
+
+1. Copy it to the flash drive as
+   `/boot/config/plugins/dockerMan/templates-user/my-ubs-server.xml` (the
+   `flash` share, or `cp` in the Unraid terminal).
+2. **Docker → Add Container**, pick **ubs-server** under Template.
+3. Fill in **Server secret** (`openssl rand -base64 48`) and Apply.
+
+The container pulls `ghcr.io/ke-d/universal-browser-sync:latest`, publishes the
+API on port 8787 and keeps its database and backups in
+`/mnt/user/appdata/ubs-server`. Unraid's update check offers new versions as
+they are published. Point a Cloudflare Tunnel or reverse proxy at
+`http://<unraid-ip>:8787`.
+
+The template's **Extra Parameters** hold `--user 99:100`: the server then runs
+as `nobody:users`, who own appdata. Without it the image's own user
+(uid 65532) can't write the data path, and the container stops with
+`cannot write to /data`. To set it up by hand instead of from the template:
+repository `ghcr.io/ke-d/universal-browser-sync:latest`, extra parameters
+`--user 99:100`, a port from 8787 to container port 8080, a path from
+`/mnt/user/appdata/ubs-server` to `/data`, and the variable
+`UBS_SERVER_SECRET`, plus `UBS_REGISTRATION` and `UBS_TRUST_PROXY=true` as
+needed (see [Configuration](#configuration)).
+
+Run admin commands from the container's **Console** (`ubs-server admin
+create-invite`, for example). The appdata backup plugin stops the container
+before copying, which is a safe way to copy the database; the server's own
+backups are in the `backups` folder beside it.
 
 ## Configuration
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `UBS_DATABASE_URL` | (required) | Postgres URL. Migrations run on start. |
+| `UBS_DATABASE` | `/data/ubs.db` | The SQLite database file, created if missing. Its directory must be writable: SQLite keeps a write-ahead log beside it. Migrations run on start. |
 | `UBS_SERVER_SECRET` | (required) | At least 32 random characters. Keep it stable: it keys the fake salts that stop login enumeration. |
 | `UBS_BIND` | `0.0.0.0:8080` | API listen address. |
 | `UBS_REGISTRATION` | `open` (`invite` with compose) | `open`, `invite` (needs a code) or `closed` (existing accounts only). With `open`, a taken login is reported at sign-up, so account existence can't be hidden. The extension asks for an invite code only when the server is invite-only. |
 | `UBS_INVITE_CODES` | none | Reusable invite codes, comma-separated, accepted besides single-use ones when `UBS_REGISTRATION=invite`. At least 12 characters each; see [Invite codes](#invite-codes). |
-| `UBS_INVITE_FAILURES_PER_MIN` | `60` | Wrong invite codes per minute across the whole server (per replica), from any address. Past it, sign-ups wait for the rest of the minute. |
+| `UBS_INVITE_FAILURES_PER_MIN` | `60` | Wrong invite codes per minute across the whole server, from any address. Past it, sign-ups wait for the rest of the minute. |
 | `UBS_QUOTA_MIB` | `100` | Default storage per account. |
 | `UBS_TRUST_PROXY` | off | Take client IPs from `X-Forwarded-For`. Turn on only behind a proxy that sets it (compose does), and never with the app port reachable directly: clients could then pick their own rate-limit key. |
 | `UBS_AUTH_RATE_PER_MIN` | `30` | Per-IP limit on sign-up, login, recovery and joining a pairing. |
 | `UBS_RATE_PER_MIN` | `1200` | Per-IP limit on everything else. IPv6 clients are limited per /64. |
 | `UBS_LOGIN_FAILURES_PER_MIN` | `10` | Failed passphrase or recovery checks per login per minute; further attempts are refused until the minute is up, from any address. |
 | `UBS_METRICS_BIND` | off | Address for Prometheus `/metrics`. Keep it private. |
-| `UBS_DB_MAX_CONNECTIONS` | `20` | Postgres pool size per replica. The pool is the first throughput limit, so raise it on a busy server, keeping the total over all replicas (plus one push listener each) under Postgres's `max_connections`; see [performance.md](performance.md). |
+| `UBS_DB_READERS` | `8` | Connections reading the database at once. Writes go one at a time through a connection of their own. |
+| `UBS_BACKUP_DIR` | none (`/data/backups` in the image) | Back up the database here; unset, no backups. See [Backups](#backups). |
+| `UBS_BACKUP_EVERY_HOURS` | `24` | How often, after one at start. |
+| `UBS_BACKUP_KEEP` | `14` | Backups kept; older ones are deleted. |
 | `UBS_LOG_JSON` | off | JSON log lines. Logs never contain payloads. |
 
 ## Administration
 
-All `ubs-server admin` commands read `UBS_DATABASE_URL`, and `create-invite`
-also needs `UBS_SERVER_SECRET`. With compose, prefix them with
-`docker compose exec server`, which has both.
+All `ubs-server admin` commands open `UBS_DATABASE`, and `create-invite`
+also needs `UBS_SERVER_SECRET`. They can run while the server does. With
+compose, prefix them with `docker compose exec server`, which has both; on
+Unraid, use the container's console.
 
 ```sh
 ubs-server admin generate-invite-code                # prints a code for UBS_INVITE_CODES (no database needed)
@@ -79,6 +114,7 @@ ubs-server admin list-accounts
 ubs-server admin set-quota alice@example.com 500     # MiB, or `default`
 ubs-server admin delete-account alice@example.com
 ubs-server admin purge                               # run the hourly cleanup now
+ubs-server admin backup                              # back up now, into UBS_BACKUP_DIR
 ubs-server admin restored                            # after some restores; see Backups
 ```
 
@@ -113,58 +149,63 @@ Short codes are safe for two reasons:
 
 ## Backups
 
-Back up two things: the database, and `.env`. Keep `.env` somewhere safe
-apart from the dumps, such as a password manager. Without the same
-`UBS_SERVER_SECRET`, outstanding single-use invite codes stop working and the
-fake salts for unknown logins change.
+Back up two things: the database, and the server secret. Keep the secret
+(`.env`, or the Unraid template's value) somewhere safe apart from the
+database, such as a password manager. Without the same `UBS_SERVER_SECRET`,
+outstanding single-use invite codes stop working and the fake salts for
+unknown logins change.
 
-A dump can't be read without the users' passphrases or recovery keys, and
+A backup can't be read without the users' passphrases or recovery keys, and
 neither can a lost one. It still shows logins, device names, how much each
 account stores and when it synced, so encrypt copies you keep elsewhere.
 
-### The compose backup job
+### The server's own backups
 
-The `backup` service dumps the database with `pg_dump` when it starts and
-then every `UBS_BACKUP_EVERY_HOURS` (default 24), into `./backups`. It keeps
-the newest `UBS_BACKUP_KEEP` (default 14) and logs a line for each attempt. To
-take a backup now, run `docker compose restart backup`. The dumps sit on the
-same disk as the database, so copy `./backups` to another machine too (restic,
-rclone, a NAS share, Unraid's appdata backup).
+With `UBS_BACKUP_DIR` set, as it is in the image, the server copies its
+database into that directory when it starts and then every
+`UBS_BACKUP_EVERY_HOURS` (default 24), as `ubs-<UTC time>.db`. It keeps the
+newest `UBS_BACKUP_KEEP` (default 14) and logs a line for each. Each backup is
+a complete SQLite database, made without stopping writes. To take one now, run
+`ubs-server admin backup`.
 
-If other tooling already backs up the server, delete the service. Copying
-`./pgdata` works only while Postgres is stopped. Hosted deployments are better
-served by their Postgres provider's backups or WAL archiving.
+The backups sit on the same disk as the database, so copy `data/backups` to
+another machine too (restic, rclone, a NAS share, Unraid's appdata backup).
+Copying `ubs.db` itself is safe only while the server is stopped: a running
+server keeps recent writes in `ubs.db-wal` beside it.
 
 ### Restoring
 
+Stop the server, put the backup in place of the database, and start it:
+
 ```sh
-docker compose stop server backup
-docker compose exec -T postgres pg_restore -U ubs -d ubs --clean --if-exists --single-transaction < backups/ubs-<time>.dump
-docker compose start server backup
+docker compose stop server
+rm -f data/ubs.db data/ubs.db-wal data/ubs.db-shm
+cp data/backups/ubs-<time>.db data/ubs.db
+docker compose start server
 ```
 
-Migrations run when the server starts, so a dump from an older version comes
+Migrations run when the server starts, so a backup from an older version comes
 up to date.
 
-A restore puts back the state at the time of the dump, and devices that synced
-after it hold changes the server lost. To find them, devices watch the
-database's *sync epoch*, which changes on every restore. The compose job's
-dumps leave the epoch out, and the server starts a new one when it finds none.
-For anything else (a `./pgdata` copy, a snapshot, your own `pg_dump`), start
-a new epoch yourself before starting the server again:
+A restore puts back the state at the time of the backup, and devices that
+synced after it hold changes the server lost. To find them, devices watch the
+database's *sync epoch*, which changes on every restore. The server's backups
+leave the epoch out, and it starts a new one when it finds none. For anything
+else (a copy of `ubs.db`, a disk snapshot), start a new epoch yourself before
+starting the server again:
 
 ```sh
-docker compose run --rm --no-deps server admin restored
+docker compose run --rm server admin restored
 ```
 
 Each device that had synced past the restored state then uploads all of its
 bookmarks, recent history and open tabs again. What the restore rolls back
 anyway:
 
-- Accounts created since the dump are gone and must sign up again; devices
+- Accounts created since the backup are gone and must sign up again; devices
   paired since must pair again.
-- Passphrase changes since the dump are undone: sign in with the old one.
-- Bookmarks and history deleted since the dump can come back.
+- Passphrase changes since the backup are undone: sign in with the old one.
+- Bookmarks and history deleted since the backup can come back.
 
 ## Exposure and abuse
 
@@ -192,24 +233,23 @@ can set its own `X-Forwarded-For` and pick its own rate-limit address.
 ## Running a hosted service
 
 How many users one server holds, what runs out first and what to tune is in
-[performance.md](performance.md); in short, 30,000 active two-browser users
-fit comfortably, and the first limit is database write throughput (about
-8,000 commits per second on the test machine).
+[performance.md](performance.md).
 
-- **Several replicas** can share one Postgres. Push notifications go through
-  Postgres `LISTEN/NOTIFY`, so a client connected to any replica hears about
-  writes made through any other. No sticky sessions are needed.
+- **One process.** The database is a file that one server process owns, and
+  push notifications go from that process's writes straight to its WebSocket
+  connections, so the server doesn't run as several replicas. Scale it up
+  (faster disk and CPUs), not out.
 - **Quotas** count each record's payload plus 128 bytes, so empty tombstones
   are not free and an account cannot fill the database with them.
-- **Rate limits and quotas** are per replica and per account respectively.
-  Behind a load balancer, set `UBS_TRUST_PROXY` and make sure the balancer
-  overwrites (not appends to an untrusted) `X-Forwarded-For`.
-- **Cleanup** runs hourly on every replica. It removes expired history and
-  tab records, expired commands and pairings, unused invites, and bookmark
-  tombstones older than 90 days.
-- **Backups**: use your Postgres provider's backups or WAL archiving, and
-  after any restore run `ubs-server admin restored` before the replicas start
-  (see [Backups](#backups)).
+- **Rate limits** are per client address and kept in memory. Behind a load
+  balancer or CDN, set `UBS_TRUST_PROXY` and make sure it overwrites (not
+  appends to an untrusted) `X-Forwarded-For`.
+- **Cleanup** runs hourly. It removes expired history and tab records,
+  expired commands and pairings, unused invites, and bookmark tombstones older
+  than 90 days.
+- **Backups**: the server's own (see [Backups](#backups)), copied off the
+  machine. After restoring anything else, run `ubs-server admin restored`
+  before the server starts.
 - **Metrics** (`UBS_METRICS_BIND`): response counts by status class,
   rate-limited requests, uploads, commands, sign-ups, open push connections,
   and totals of accounts, devices and stored bytes. No per-user labels.

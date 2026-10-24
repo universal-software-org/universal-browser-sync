@@ -1,34 +1,34 @@
-//! How push events travel between server replicas.
+//! How push events reach WebSocket connections.
 //!
-//! Store writes return the events they produced; the bus carries them to
-//! every replica's [`Hub`], which fans them out to WebSocket connections.
+//! Store writes return the events they produced; once the write has
+//! committed, the bus hands them to the [`Hub`], which fans them out to the
+//! connections. The server is one process, so that is a function call.
 
-pub(crate) mod pg;
-
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::push::{Event, Hub};
-use crate::store::Store;
 
 #[derive(Clone)]
-pub enum Bus {
-    /// Postgres `NOTIFY`. The store sends it inside the writing transaction,
-    /// so it is delivered exactly when the write commits, and publishing
-    /// afterwards has nothing left to do.
-    PgNotify,
+pub struct Bus {
+    /// Weak, because the hub lives in the same `AppState` as the bus.
+    hub: Weak<Hub>,
 }
 
 impl Bus {
-    /// Starts feeding `hub` from the bus.
-    pub fn start(store: &Store, hub: &Arc<Hub>) -> Bus {
-        tokio::spawn(pg::listen(store.pool().clone(), Arc::downgrade(hub)));
-        Bus::PgNotify
+    /// A bus delivering to `hub`.
+    pub fn start(hub: &Arc<Hub>) -> Bus {
+        Bus {
+            hub: Arc::downgrade(hub),
+        }
     }
 
     /// Delivers events from a write that has committed.
     pub async fn publish(&self, events: Vec<Event>) {
-        match self {
-            Bus::PgNotify => drop(events),
+        let Some(hub) = self.hub.upgrade() else {
+            return;
+        };
+        for event in events {
+            hub.dispatch(event);
         }
     }
 }

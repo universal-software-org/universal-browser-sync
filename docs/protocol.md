@@ -27,8 +27,8 @@ Rules that keep mismatches harmless:
    new error codes.
 2. A breaking change adds `/v2`. The server serves both until `min_client` is
    raised past the last client that needs `/v1`.
-3. Database migrations are additive for one release, so an older replica or a
-   rollback of the server binary keeps working.
+3. Database migrations are additive for one release, so a rollback of the
+   server binary keeps working.
 4. A new record schema or envelope version is written only once every supported
    client can read it. Clients skip records they cannot read rather than
    failing.

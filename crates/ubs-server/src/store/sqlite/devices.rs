@@ -1,26 +1,31 @@
 use ubs_proto::{Device, PushMessage};
 use uuid::Uuid;
 
-use super::{PgStore, emit, lock_account};
+use super::SqliteStore;
 use crate::auth::DeviceAuth;
 use crate::error::{ApiError, ApiResult};
 use crate::push::Event;
+use crate::routes::now_ms;
 use crate::store::{Committed, DeviceStore};
 
-impl DeviceStore for PgStore {
+/// How old `last_seen` gets before a request refreshes it.
+const LAST_SEEN_STALE_MS: i64 = 5 * 60 * 1000;
+
+impl DeviceStore for SqliteStore {
     async fn authenticate(&self, token_hash: &[u8]) -> ApiResult<DeviceAuth> {
-        let (device_id, account_id, stale): (Uuid, Uuid, bool) = sqlx::query_as(
-            "SELECT id, account_id, last_seen < now() - interval '5 minutes' FROM devices WHERE token_hash = $1",
-        )
-        .bind(token_hash)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
+        let now = now_ms();
+        let (device_id, account_id, last_seen): (Uuid, Uuid, i64) =
+            sqlx::query_as("SELECT id, account_id, last_seen FROM devices WHERE token_hash = $1")
+                .bind(token_hash)
+                .fetch_optional(&self.reader)
+                .await?
+                .ok_or(ApiError::Unauthorized)?;
         // Only write last_seen occasionally so reads stay read-only.
-        if stale {
-            sqlx::query("UPDATE devices SET last_seen = now() WHERE id = $1")
+        if last_seen < now - LAST_SEEN_STALE_MS {
+            sqlx::query("UPDATE devices SET last_seen = $2 WHERE id = $1")
                 .bind(device_id)
-                .execute(&self.pool)
+                .bind(now)
+                .execute(&self.writer)
                 .await?;
         }
         Ok(DeviceAuth {
@@ -31,11 +36,10 @@ impl DeviceStore for PgStore {
 
     async fn list_devices(&self, account_id: Uuid, current: Uuid) -> ApiResult<Vec<Device>> {
         let rows: Vec<(Uuid, Vec<u8>, i64)> = sqlx::query_as(
-            "SELECT id, meta, (extract(epoch FROM last_seen) * 1000)::bigint
-             FROM devices WHERE account_id = $1 ORDER BY id",
+            "SELECT id, meta, last_seen FROM devices WHERE account_id = $1 ORDER BY id",
         )
         .bind(account_id)
-        .fetch_all(&self.pool)
+        .fetch_all(&self.reader)
         .await?;
         Ok(rows
             .into_iter()
@@ -58,14 +62,13 @@ impl DeviceStore for PgStore {
             .bind(meta)
             .bind(device_id)
             .bind(account_id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(result.rows_affected() > 0)
     }
 
     async fn revoke_device(&self, account_id: Uuid, device_id: Uuid) -> ApiResult<Committed<()>> {
-        let mut tx = self.pool.begin().await?;
-        lock_account(&mut tx, account_id).await?;
+        let mut tx = self.write().await?;
         let result = sqlx::query("DELETE FROM devices WHERE id = $1 AND account_id = $2")
             .bind(device_id)
             .bind(account_id)
@@ -80,28 +83,24 @@ impl DeviceStore for PgStore {
             .bind(device_id)
             .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         // Disconnects the revoked device's push channel right away.
-        let mut events = Vec::with_capacity(1);
-        emit(
-            &mut tx,
-            &mut events,
-            Event {
+        Ok(Committed {
+            value: (),
+            events: vec![Event {
                 account: account_id,
                 target: Some(device_id),
                 exclude: None,
                 message: PushMessage::DeviceRevoked,
-            },
-        )
-        .await?;
-        tx.commit().await?;
-        Ok(Committed { value: (), events })
+            }],
+        })
     }
 
     async fn device_exists(&self, device_id: Uuid) -> ApiResult<bool> {
         Ok(
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM devices WHERE id = $1)")
                 .bind(device_id)
-                .fetch_one(&self.pool)
+                .fetch_one(&self.reader)
                 .await?,
         )
     }
@@ -110,7 +109,7 @@ impl DeviceStore for PgStore {
         Ok(
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM devices WHERE token_hash = $1)")
                 .bind(token_hash)
-                .fetch_one(&self.pool)
+                .fetch_one(&self.reader)
                 .await?,
         )
     }

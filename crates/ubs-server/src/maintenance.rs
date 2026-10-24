@@ -1,5 +1,5 @@
 //! Background cleanup: expired records, commands and pairing channels, and
-//! very old tombstones. Safe to run on every replica at once.
+//! very old tombstones.
 
 use std::time::Duration;
 

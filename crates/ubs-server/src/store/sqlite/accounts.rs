@@ -1,18 +1,19 @@
 use ubs_proto::{AccountKeys, KdfParams, NewPassphrase, PushMessage};
 use uuid::Uuid;
 
-use super::{PgStore, emit, insert_device, lock_account};
+use super::{SqliteStore, insert_device};
 use crate::error::{ApiError, ApiResult};
 use crate::push::Event;
+use crate::routes::now_ms;
 use crate::store::{AccountStore, Committed, LoginRow, NewAccount, RecoveryRow};
 
-impl AccountStore for PgStore {
+impl AccountStore for SqliteStore {
     async fn prelogin(&self, login: &str) -> ApiResult<Option<(Vec<u8>, KdfParams)>> {
         let row: Option<(Vec<u8>, i32, i32, i32)> = sqlx::query_as(
             "SELECT kdf_salt, kdf_m_cost, kdf_t_cost, kdf_p_cost FROM accounts WHERE login = $1",
         )
         .bind(login)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&self.reader)
         .await?;
         Ok(row.map(|(salt, m, t, p)| {
             (
@@ -28,10 +29,11 @@ impl AccountStore for PgStore {
 
     async fn invite_is_open(&self, code_hash: &[u8]) -> ApiResult<bool> {
         Ok(sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM invites WHERE code_hash = $1 AND used_at IS NULL AND expires_at > now())",
+            "SELECT EXISTS (SELECT 1 FROM invites WHERE code_hash = $1 AND used_at IS NULL AND expires_at > $2)",
         )
         .bind(code_hash)
-        .fetch_one(&self.pool)
+        .bind(now_ms())
+        .fetch_one(&self.reader)
         .await?)
     }
 
@@ -42,21 +44,26 @@ impl AccountStore for PgStore {
         token_hash: &[u8],
         max_devices: i64,
     ) -> ApiResult<Uuid> {
-        let mut tx = self.pool.begin().await?;
+        let now = now_ms();
+        let mut tx = self.write().await?;
         if let Some(hash) = invite {
-            // Claim it: a concurrent signup with the same code waits here, then sees it used.
-            let claimed: Option<Vec<u8>> = sqlx::query_scalar(
-                "SELECT code_hash FROM invites WHERE code_hash = $1 AND used_at IS NULL AND expires_at > now() FOR UPDATE",
+            // Checked inside the write: a concurrent signup with the same code
+            // runs after this one commits, and finds it used.
+            let open: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM invites WHERE code_hash = $1 AND used_at IS NULL AND expires_at > $2)",
             )
             .bind(hash)
-            .fetch_optional(&mut *tx)
+            .bind(now)
+            .fetch_one(&mut *tx)
             .await?;
-            claimed.ok_or(ApiError::InvalidInvite)?;
+            if !open {
+                return Err(ApiError::InvalidInvite);
+            }
         }
         let inserted = sqlx::query(
             "INSERT INTO accounts (id, login, auth_hash, kdf_salt, kdf_m_cost, kdf_t_cost, kdf_p_cost, wrapped_ak,
-                                   wrapped_ak_recovery, recovery_auth_hash)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (login) DO NOTHING",
+                                   wrapped_ak_recovery, recovery_auth_hash, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (login) DO NOTHING",
         )
         .bind(account.id)
         .bind(account.login)
@@ -68,6 +75,7 @@ impl AccountStore for PgStore {
         .bind(account.wrapped_ak)
         .bind(account.wrapped_ak_recovery)
         .bind(account.recovery_auth_hash)
+        .bind(now)
         .execute(&mut *tx)
         .await?;
         if inserted.rows_affected() == 0 {
@@ -77,13 +85,14 @@ impl AccountStore for PgStore {
             ));
         }
         if let Some(hash) = invite {
-            sqlx::query("UPDATE invites SET used_by = $2, used_at = now() WHERE code_hash = $1")
+            sqlx::query("UPDATE invites SET used_by = $2, used_at = $3 WHERE code_hash = $1")
                 .bind(hash)
                 .bind(account.id)
+                .bind(now)
                 .execute(&mut *tx)
                 .await?;
         }
-        let device_id = insert_device(&mut tx, max_devices, account.id, token_hash).await?;
+        let device_id = insert_device(&mut tx, max_devices, account.id, token_hash, now).await?;
         tx.commit().await?;
         Ok(device_id)
     }
@@ -92,7 +101,7 @@ impl AccountStore for PgStore {
         let row: Option<(Uuid, String, Vec<u8>)> =
             sqlx::query_as("SELECT id, auth_hash, wrapped_ak FROM accounts WHERE login = $1")
                 .bind(login)
-                .fetch_optional(&self.pool)
+                .fetch_optional(&self.reader)
                 .await?;
         Ok(row.map(|(account_id, auth_hash, wrapped_ak)| LoginRow {
             account_id,
@@ -108,11 +117,11 @@ impl AccountStore for PgStore {
         token_hash: &[u8],
         max_devices: i64,
     ) -> ApiResult<Uuid> {
-        let mut tx = self.pool.begin().await?;
-        // The hash was checked without a lock. If a passphrase change or recovery
-        // committed since, this login used the old passphrase: refuse it rather
-        // than add a device that outlives the revocation, holding the old key.
-        lock_account(&mut tx, account_id).await?;
+        let mut tx = self.write().await?;
+        // The hash was checked outside the write. If a passphrase change or
+        // recovery committed since, this login used the old passphrase: refuse
+        // it rather than add a device that outlives the revocation, holding the
+        // old key.
         let current: Option<String> =
             sqlx::query_scalar("SELECT auth_hash FROM accounts WHERE id = $1")
                 .bind(account_id)
@@ -121,38 +130,35 @@ impl AccountStore for PgStore {
         if current.as_deref() != Some(verified_hash) {
             return Err(ApiError::InvalidCredentials);
         }
-        let device_id = insert_device(&mut tx, max_devices, account_id, token_hash).await?;
+        let device_id =
+            insert_device(&mut tx, max_devices, account_id, token_hash, now_ms()).await?;
         tx.commit().await?;
         Ok(device_id)
     }
 
     async fn delete_account(&self, account_id: Uuid) -> ApiResult<Committed<()>> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write().await?;
         // Devices, commands, collections and (through collections) records cascade.
         sqlx::query("DELETE FROM accounts WHERE id = $1")
             .bind(account_id)
             .execute(&mut *tx)
             .await?;
-        let mut events = Vec::with_capacity(1);
-        emit(
-            &mut tx,
-            &mut events,
-            Event::to_account(account_id, PushMessage::DeviceRevoked),
-        )
-        .await?;
         tx.commit().await?;
-        Ok(Committed { value: (), events })
+        Ok(Committed {
+            value: (),
+            events: vec![Event::to_account(account_id, PushMessage::DeviceRevoked)],
+        })
     }
 
     async fn account_keys(&self, account_id: Uuid) -> ApiResult<AccountKeys> {
-        account_keys(&self.pool, account_id).await
+        account_keys(&self.reader, account_id).await
     }
 
     async fn usage(&self, account_id: Uuid) -> ApiResult<(i64, Option<i64>)> {
         Ok(
             sqlx::query_as("SELECT used_bytes, quota_bytes FROM accounts WHERE id = $1")
                 .bind(account_id)
-                .fetch_one(&self.pool)
+                .fetch_one(&self.reader)
                 .await?,
         )
     }
@@ -161,7 +167,7 @@ impl AccountStore for PgStore {
         Ok(
             sqlx::query_scalar("SELECT auth_hash FROM accounts WHERE id = $1")
                 .bind(account_id)
-                .fetch_one(&self.pool)
+                .fetch_one(&self.reader)
                 .await?,
         )
     }
@@ -174,7 +180,7 @@ impl AccountStore for PgStore {
         current: Uuid,
         revoke_others: bool,
     ) -> ApiResult<Committed<()>> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write().await?;
         set_passphrase(&mut tx, account_id, auth_hash, new).await?;
         let mut events = Vec::new();
         if revoke_others {
@@ -189,7 +195,7 @@ impl AccountStore for PgStore {
             "SELECT id, recovery_auth_hash, wrapped_ak_recovery FROM accounts WHERE login = $1",
         )
         .bind(login)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&self.reader)
         .await?;
         Ok(row.map(
             |(account_id, recovery_auth_hash, wrapped_ak_recovery)| RecoveryRow {
@@ -208,11 +214,12 @@ impl AccountStore for PgStore {
         token_hash: &[u8],
         max_devices: i64,
     ) -> ApiResult<Committed<Uuid>> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write().await?;
         set_passphrase(&mut tx, account_id, auth_hash, new).await?;
         let mut events = Vec::new();
         revoke_devices(&mut tx, &mut events, account_id, None).await?;
-        let device_id = insert_device(&mut tx, max_devices, account_id, token_hash).await?;
+        let device_id =
+            insert_device(&mut tx, max_devices, account_id, token_hash, now_ms()).await?;
         tx.commit().await?;
         Ok(Committed {
             value: device_id,
@@ -222,7 +229,7 @@ impl AccountStore for PgStore {
 }
 
 pub(super) async fn account_keys(
-    db: impl sqlx::PgExecutor<'_>,
+    db: impl sqlx::SqliteExecutor<'_>,
     account_id: Uuid,
 ) -> ApiResult<AccountKeys> {
     let (login, salt, m, t, p, wrapped_ak): (String, Vec<u8>, i32, i32, i32, Vec<u8>) = sqlx::query_as(
@@ -244,7 +251,7 @@ pub(super) async fn account_keys(
 }
 
 async fn set_passphrase(
-    conn: &mut sqlx::PgConnection,
+    conn: &mut sqlx::SqliteConnection,
     account_id: Uuid,
     auth_hash: &str,
     new: &NewPassphrase,
@@ -268,33 +275,33 @@ async fn set_passphrase(
 
 /// Revokes every device of the account except `keep`, disconnecting their push channels.
 async fn revoke_devices(
-    conn: &mut sqlx::PgConnection,
+    conn: &mut sqlx::SqliteConnection,
     events: &mut Vec<Event>,
     account_id: Uuid,
     keep: Option<Uuid>,
 ) -> ApiResult<()> {
     let revoked: Vec<Uuid> = sqlx::query_scalar(
-        "DELETE FROM devices WHERE account_id = $1 AND id IS DISTINCT FROM $2 RETURNING id",
+        "DELETE FROM devices WHERE account_id = $1 AND id IS NOT $2 RETURNING id",
     )
     .bind(account_id)
     .bind(keep)
     .fetch_all(&mut *conn)
     .await?;
-    // Commands outlive their sender's revocation by design, but not a revoked
-    // device's: whoever held a stolen token could otherwise leave links behind.
-    sqlx::query("DELETE FROM commands WHERE account_id = $1 AND sender_device = ANY($2)")
-        .bind(account_id)
-        .bind(&revoked)
-        .execute(&mut *conn)
-        .await?;
     for device in revoked {
-        let event = Event {
+        // Commands outlive their sender's revocation by design, but not a
+        // revoked device's: whoever held a stolen token could otherwise leave
+        // links behind.
+        sqlx::query("DELETE FROM commands WHERE account_id = $1 AND sender_device = $2")
+            .bind(account_id)
+            .bind(device)
+            .execute(&mut *conn)
+            .await?;
+        events.push(Event {
             account: account_id,
             target: Some(device),
             exclude: None,
             message: PushMessage::DeviceRevoked,
-        };
-        emit(conn, events, event).await?;
+        });
     }
     Ok(())
 }

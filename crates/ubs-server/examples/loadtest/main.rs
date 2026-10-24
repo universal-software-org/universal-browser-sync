@@ -25,8 +25,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
-use sqlx::PgPool;
-use sqlx::postgres::PgPoolOptions;
+use sqlx::SqlitePool;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use tokio::sync::watch;
 use ubs_client::Client;
 use ubs_proto::LoginRequest;
@@ -44,9 +44,9 @@ struct Cli {
     /// More origins of the same server (other ports) to spread connections over.
     #[arg(long, env = "UBS_LOADTEST_EXTRA_URLS", value_delimiter = ',')]
     extra_urls: Vec<String>,
-    /// The server's database, for seeding users and sampling load.
-    #[arg(long, env = "UBS_LOADTEST_DATABASE_URL")]
-    database_url: String,
+    /// The server's database file, for seeding users and sampling its size.
+    #[arg(long, env = "UBS_LOADTEST_DATABASE")]
+    database: PathBuf,
     /// The server's `/metrics` URL, if exposed.
     #[arg(long, env = "UBS_LOADTEST_METRICS_URL")]
     metrics_url: Option<String>,
@@ -144,7 +144,7 @@ fn default_rss_guard() -> u64 {
 /// Server and database load over a window.
 struct Sampler {
     pid: Option<u32>,
-    db: PgPool,
+    database: PathBuf,
     metrics_url: Option<String>,
     http: reqwest::Client,
 }
@@ -153,17 +153,17 @@ struct Start {
     at: Instant,
     server: Option<ProcSample>,
     generator: Option<ProcSample>,
-    commits: Option<i64>,
 }
 
 impl Sampler {
-    async fn commits(&self) -> Option<i64> {
-        sqlx::query_scalar(
-            "SELECT xact_commit FROM pg_stat_database WHERE datname = current_database()",
-        )
-        .fetch_one(&self.db)
-        .await
-        .ok()
+    /// The database file and its write-ahead log, in MiB.
+    fn db_size_mib(&self) -> Option<f64> {
+        let size = |suffix: &str| {
+            let mut path = self.database.clone().into_os_string();
+            path.push(suffix);
+            std::fs::metadata(path).map(|m| m.len()).ok()
+        };
+        Some((size("")? + size("-wal").unwrap_or(0)) as f64 / 1048576.0)
     }
 
     async fn begin(&self) -> Start {
@@ -171,7 +171,6 @@ impl Sampler {
             at: Instant::now(),
             server: self.pid.and_then(sample_process),
             generator: sample_process(std::process::id()),
-            commits: self.commits().await,
         }
     }
 
@@ -183,22 +182,7 @@ impl Sampler {
         result.server_cpu_cores = cores(start.server, server);
         result.server = server;
         result.generator_cpu_cores = cores(start.generator, sample_process(std::process::id()));
-        result.db_commits_per_sec = match (start.commits, self.commits().await) {
-            (Some(a), Some(b)) => Some((b - a) as f64 / secs),
-            _ => None,
-        };
-        result.db_connections = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()",
-        )
-        .fetch_one(&self.db)
-        .await
-        .ok();
-        result.db_size_mib =
-            sqlx::query_scalar::<_, i64>("SELECT pg_database_size(current_database())")
-                .fetch_one(&self.db)
-                .await
-                .ok()
-                .map(|b| b as f64 / 1048576.0);
+        result.db_size_mib = self.db_size_mib();
         if let Some(url) = &self.metrics_url
             && let Ok(resp) = self.http.get(url).send().await
             && let Ok(body) = resp.text().await
@@ -236,7 +220,7 @@ fn shards(urls: &[String], source_ips: usize) -> anyhow::Result<Vec<Arc<Shard>>>
 
 struct Run {
     cli: Cli,
-    db: PgPool,
+    db: SqlitePool,
     sampler: Sampler,
     shared: Arc<Shared>,
     shards: Vec<Arc<Shard>>,
@@ -318,8 +302,6 @@ impl Run {
             server_cpu_cores: None,
             server: None,
             generator_cpu_cores: None,
-            db_connections: None,
-            db_commits_per_sec: None,
             db_size_mib: None,
             push_connections: None,
             failures: vec![],
@@ -362,7 +344,7 @@ impl Run {
             (
                 "machine".into(),
                 format!(
-                    "{} CPUs; server, Postgres and load generator share it",
+                    "{} CPUs; server, its database and the load generator share it",
                     std::thread::available_parallelism().map_or(0, usize::from)
                 ),
             ),
@@ -590,9 +572,15 @@ async fn main() -> anyhow::Result<()> {
     let urls: Vec<String> = std::iter::once(cli.url.clone())
         .chain(cli.extra_urls.iter().filter(|u| !u.is_empty()).cloned())
         .collect();
-    let db = PgPoolOptions::new()
-        .max_connections(4)
-        .connect(&cli.database_url)
+    // Seeding writes beside the running server, so it waits its turn for the lock.
+    let db = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&cli.database)
+                .foreign_keys(true)
+                .busy_timeout(Duration::from_secs(60)),
+        )
         .await?;
     let (stop, stop_rx) = watch::channel(false);
     let (storm, storm_rx) = watch::channel(0u64);
@@ -613,7 +601,7 @@ async fn main() -> anyhow::Result<()> {
     let mut run = Run {
         sampler: Sampler {
             pid: cli.server_pid,
-            db: db.clone(),
+            database: cli.database.clone(),
             metrics_url: cli.metrics_url.clone(),
             http: reqwest::Client::new(),
         },

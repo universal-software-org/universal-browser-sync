@@ -25,7 +25,7 @@ metadata (how much, when) but not content.
 │  rate limits · quotas · push hub                                   │
 └───────────────┬────────────────────────────────────────────────────┘
                 ▼
-            Postgres  (data, plus LISTEN/NOTIFY between replicas)
+            SQLite  (one database file, with backups beside it)
 ```
 
 ## Repository layout
@@ -35,10 +35,10 @@ metadata (how much, when) but not content.
 | `crates/ubs-crypto` | Key derivation, record encryption, device pairing. Pure Rust, the single source of truth for cryptography. |
 | `crates/ubs-wasm` | `ubs-crypto` compiled with wasm-bindgen for the extension. Parity tests check it matches native output. |
 | `crates/ubs-proto` | Wire types shared by server and clients (serde, plus OpenAPI schemas behind a feature). |
-| `crates/ubs-server` | The sync server: axum, sqlx, Postgres. |
+| `crates/ubs-server` | The sync server: axum, sqlx, SQLite. |
 | `crates/ubs-cli` | Rust client library and the `ubs` command-line client. Doubles as a second device in end-to-end tests. |
 | `extension/` | The browser extension. One codebase builds `chrome-mv3` and `firefox-mv3`. |
-| `deploy/` | Dockerfile for self-hosting (`docker-compose.yml` is at the repo root). |
+| `deploy/` | Dockerfile and Unraid template for self-hosting (`docker-compose.yml` is at the repo root). |
 
 The crypto is written once. The server never links it for decryption (it has
 no keys); the CLI, the tests and the extension (through WebAssembly) share one
@@ -58,8 +58,10 @@ format, pairing, and the limits of these guarantees.
 
 ## Server
 
-A single stateless binary. All state lives in Postgres, so several replicas
-can share one database behind a load balancer with no sticky sessions.
+A single binary. All state lives in one SQLite database file, which the
+server opens in WAL mode: a pool of read-only connections serves reads, and
+one writer connection takes writes one at a time. The server is one process;
+it doesn't run as replicas.
 
 **Layers**, in request order:
 
@@ -79,7 +81,7 @@ everything that reads or writes the database goes through the traits in
 `store/mod.rs` (`AccountStore`, `RecordStore`, ...). Each method is one use
 case and runs its whole transaction inside the backend, so a backend can use
 its own locking and bulk statements and a request costs no extra round trips.
-`Store` is an alias for the one backend, `store/pg`, so calls are static. A
+`Store` is an alias for the one backend, `store/sqlite`, so calls are static. A
 second backend would implement the same traits and turn `Store` into an enum
 forwarding to them, with no change outside `store/`. Rules every backend must
 apply the same way (monotonic timestamps, quota accounting) live in
@@ -98,26 +100,29 @@ apply the same way (monotonic timestamps, quota accounting) live in
 | `pairing_channels` | Short-lived relay for adding a device (two minutes): public keys, both sides' sealed details, the hash of the join token and of the new device's self-made token |
 | `invites` | Hashed single-use sign-up codes |
 
-**Concurrency.** Writes lock the account row, which serialises writers per
-account. That makes timestamps strictly increasing (even if the server clock
+**Concurrency.** Writes go one at a time through the writer connection, each
+in a transaction that takes SQLite's write lock up front (`BEGIN IMMEDIATE`),
+so a write never sees another's partial state. That makes timestamps strictly
+increasing (even if the server clock
 steps back) and makes the `X-If-Unmodified-Since` precondition race-free: a
 device that uploads on stale data gets `412` and must pull and merge first.
 Reads page by `(modified, id)`, so a record updated mid-paging is still seen.
 
 **Quotas.** Each record costs its payload plus a fixed overhead against a
-per-account quota, tracked in a running `used_bytes`. An hourly job on every
-replica deletes expired records, commands, pairings and invites, and old
+per-account quota, tracked in a running `used_bytes`. An hourly job deletes expired records, commands, pairings and invites, and old
 tombstones. Each collection remembers the newest tombstone purged, and pages
 report it, so a device that hadn't read that far knows it missed deletions.
 
-**Push.** Store writes return the events they produced, and the bus
-(`bus/`) carries them to every replica. With the Postgres bus, the store
-calls `pg_notify` inside the writing transaction, so Postgres delivers the
-event only if the write commits; publishing after the commit has nothing left
-to do. Each replica runs a hub that fans events out to its WebSocket connections, filtered
-by account and device. Messages carry no data, only "collection X changed" or
-"you have a command"; clients respond by syncing over HTTP. If a replica's
-listener reconnects, it tells all its clients to resync.
+**Push.** Store writes return the events they produced, and once the write
+has committed the bus (`bus/`) hands them to the hub, which fans them out to
+WebSocket connections, filtered by account and device. A write that fails
+sends nothing. Messages carry no data, only "collection X changed" or "you
+have a command"; clients respond by syncing over HTTP.
+
+**Backups.** The server copies its database into `UBS_BACKUP_DIR` on a
+schedule (`VACUUM INTO`, which doesn't stop writes), leaving out the sync
+epoch so a server started on a restored copy tells devices to upload what it
+lacks.
 
 ## Extension
 
@@ -202,7 +207,7 @@ Endpoint details are in [protocol.md](protocol.md).
 | Layer | What runs |
 |---|---|
 | Crypto | Round-trip, tamper and pinned known-answer tests; WebAssembly output compared with native |
-| Server | One scenario suite against a real (embedded) Postgres: auth, concurrency, quotas, push across replicas, pairing, rate limits, purge |
+| Server | One scenario suite against real SQLite databases: auth, concurrency, quotas, push, pairing, rate limits, purge, backups and restores |
 | Extension | Unit and integration tests against the real server with real encryption; bookmark merge tables; fake browser APIs |
 | End to end | Playwright drives real Chromium with the built extension against the server, with the CLI as a second device |
 
@@ -211,7 +216,7 @@ limitations in the [README](../README.md#known-limitations).
 
 ## Deployment
 
-One server binary and Postgres, typically behind a reverse proxy that
+One server binary and its database file, in one container, typically behind a reverse proxy that
 terminates TLS. The extension requires HTTPS except for `localhost` and local-network addresses, which get a warning.
 Registration can be open, invite-only or closed, which is what allows the same
 code to serve a private instance or a hosted one. Configuration, operations

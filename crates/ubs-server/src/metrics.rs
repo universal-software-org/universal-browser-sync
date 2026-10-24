@@ -91,7 +91,7 @@ pub async fn render(State(state): State<AppState>) -> String {
     }
     let _ = writeln!(
         out,
-        "# HELP ubs_push_connections Open push connections on this replica.\n# TYPE ubs_push_connections gauge\nubs_push_connections {}",
+        "# HELP ubs_push_connections Open push connections.\n# TYPE ubs_push_connections gauge\nubs_push_connections {}",
         m.push_connections.load(Ordering::Relaxed)
     );
     let totals = state.store.totals().await;

@@ -1,0 +1,196 @@
+use std::path::Path;
+
+use sqlx::Connection;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+use uuid::Uuid;
+
+use super::SqliteStore;
+use crate::error::ApiResult;
+use crate::maintenance::TOMBSTONE_RETENTION_DAYS;
+use crate::routes::now_ms;
+use crate::store::{AccountSummary, OpsStore, PurgeReport, Totals};
+
+const ACCOUNTS_PER_PASS: i64 = 500;
+
+impl OpsStore for SqliteStore {
+    async fn ping(&self) -> bool {
+        sqlx::query("SELECT 1").execute(&self.reader).await.is_ok()
+    }
+
+    async fn totals(&self) -> ApiResult<Totals> {
+        let (accounts, devices, stored_bytes): (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM accounts), (SELECT count(*) FROM devices),
+                    (SELECT coalesce(sum(used_bytes), 0) FROM accounts)",
+        )
+        .fetch_one(&self.reader)
+        .await?;
+        Ok(Totals {
+            accounts,
+            devices,
+            stored_bytes,
+        })
+    }
+
+    async fn purge(&self) -> ApiResult<PurgeReport> {
+        let now = now_ms();
+        let tombstones_before = now - i64::from(TOMBSTONE_RETENTION_DAYS) * 24 * 3600 * 1000;
+        let mut report = PurgeReport::default();
+        // Records go per account, each account in its own short write, so the
+        // purge never holds the write lock for long.
+        loop {
+            let accounts: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT DISTINCT account_id FROM records
+                 WHERE ttl_expires < $1 OR (deleted AND modified < $2)
+                 LIMIT $3",
+            )
+            .bind(now)
+            .bind(tombstones_before)
+            .bind(ACCOUNTS_PER_PASS)
+            .fetch_all(&self.reader)
+            .await?;
+            if accounts.is_empty() {
+                break;
+            }
+            for account in accounts {
+                let mut tx = self.write().await?;
+                let gone: Vec<(String, bool, i64, i64)> = sqlx::query_as(
+                    "DELETE FROM records
+                     WHERE account_id = $1 AND (ttl_expires < $2 OR (deleted AND modified < $3))
+                     RETURNING collection, deleted, modified, length(payload) + $4",
+                )
+                .bind(account)
+                .bind(now)
+                .bind(tombstones_before)
+                .bind(crate::RECORD_OVERHEAD_BYTES)
+                .fetch_all(&mut *tx)
+                .await?;
+                // Purged tombstones advance each collection's marker, which
+                // tells devices that were away longer to re-read everything.
+                for (collection, _, modified, _) in gone.iter().filter(|g| g.1) {
+                    sqlx::query(
+                        "UPDATE collections SET tombstones_purged_until = max(tombstones_purged_until, $3)
+                         WHERE account_id = $1 AND name = $2",
+                    )
+                    .bind(account)
+                    .bind(collection)
+                    .bind(modified)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                let bytes: i64 = gone.iter().map(|g| g.3).sum();
+                sqlx::query(
+                    "UPDATE accounts SET used_bytes = max(used_bytes - $2, 0) WHERE id = $1",
+                )
+                .bind(account)
+                .bind(bytes)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                report.records += gone.len() as u64;
+            }
+        }
+        report.commands = sqlx::query("DELETE FROM commands WHERE expires_at < $1")
+            .bind(now)
+            .execute(&self.writer)
+            .await?
+            .rows_affected();
+        report.pairing_channels = sqlx::query("DELETE FROM pairing_channels WHERE expires_at < $1")
+            .bind(now)
+            .execute(&self.writer)
+            .await?
+            .rows_affected();
+        sqlx::query("DELETE FROM invites WHERE expires_at < $1 AND used_by IS NULL")
+            .bind(now)
+            .execute(&self.writer)
+            .await?;
+        Ok(report)
+    }
+
+    async fn insert_invite(&self, code_hash: &[u8], days: u32) -> ApiResult<()> {
+        let now = now_ms();
+        sqlx::query("INSERT INTO invites (code_hash, created_at, expires_at) VALUES ($1, $2, $3)")
+            .bind(code_hash)
+            .bind(now)
+            .bind(now + i64::from(days) * 24 * 3600 * 1000)
+            .execute(&self.writer)
+            .await?;
+        Ok(())
+    }
+
+    async fn set_quota(&self, login: &str, bytes: Option<i64>) -> ApiResult<bool> {
+        let updated = sqlx::query("UPDATE accounts SET quota_bytes = $2 WHERE login = $1")
+            .bind(login)
+            .bind(bytes)
+            .execute(&self.writer)
+            .await?;
+        Ok(updated.rows_affected() == 1)
+    }
+
+    async fn list_accounts(&self) -> ApiResult<Vec<AccountSummary>> {
+        let rows: Vec<(String, i64, i64, Option<i64>, String)> = sqlx::query_as(
+            "SELECT a.login, (SELECT count(*) FROM devices d WHERE d.account_id = a.id), a.used_bytes, a.quota_bytes,
+                    strftime('%Y-%m-%d', a.created_at / 1000, 'unixepoch')
+             FROM accounts a ORDER BY a.created_at",
+        )
+        .fetch_all(&self.reader)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(login, devices, used_bytes, quota_bytes, created)| AccountSummary {
+                    login,
+                    devices,
+                    used_bytes,
+                    quota_bytes,
+                    created,
+                },
+            )
+            .collect())
+    }
+
+    async fn delete_account_by_login(&self, login: &str) -> ApiResult<bool> {
+        let deleted = sqlx::query("DELETE FROM accounts WHERE login = $1")
+            .bind(login)
+            .execute(&self.writer)
+            .await?;
+        Ok(deleted.rows_affected() == 1)
+    }
+
+    async fn start_sync_epoch(&self, restored: bool) -> ApiResult<bool> {
+        let mut tx = self.write().await?;
+        let started = sqlx::query(
+            "INSERT INTO sync_epoch (only_row, epoch) VALUES (1, $1)
+             ON CONFLICT (only_row) DO UPDATE SET epoch = excluded.epoch WHERE $2",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(restored)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        if started {
+            sqlx::query("UPDATE collections SET restored_until = last_modified")
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(started)
+    }
+
+    async fn backup_to(&self, path: &Path) -> ApiResult<()> {
+        // A consistent copy, made from a reader so writes carry on meanwhile.
+        sqlx::query("VACUUM INTO $1")
+            .bind(path.to_string_lossy().into_owned())
+            .execute(&self.reader)
+            .await?;
+        // Without an epoch, a server started on the copy begins a new one, and
+        // devices upload what the copy lacks.
+        let mut copy =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(path)).await?;
+        sqlx::query("DELETE FROM sync_epoch")
+            .execute(&mut copy)
+            .await?;
+        copy.close().await?;
+        Ok(())
+    }
+}

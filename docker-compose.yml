@@ -1,86 +1,40 @@
 # Self-hosted Universal Browser Sync. Run from this folder (the repo root, or
-# the unzipped server source), with the secrets in `.env` next to this file:
+# the unzipped server source), with the secret in `.env` next to this file:
 #
 #   cp .env.example .env     # then edit it
 #   docker compose up -d --build
 #
-# Unraid's Compose Manager plugin: put this folder in appdata, point the stack
-# at it, and use Compose Up. The first build takes several minutes.
+# The database and its backups live in ./data. On Unraid, the Add Container
+# template in deploy/unraid/ is simpler than this file (docs/self-hosting.md).
 #
 # Browsers require HTTPS for anything but localhost and the local network, so
 # put a reverse proxy or a Cloudflare Tunnel in front of the server.
 
 services:
-  postgres:
-    image: postgres:17
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: ubs
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
-      POSTGRES_DB: ubs
-    volumes:
-      - ./pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ubs"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-
-  # Dumps the database into ./backups at start and every UBS_BACKUP_EVERY_HOURS,
-  # keeping the newest UBS_BACKUP_KEEP. Take one now: docker compose restart
-  # backup. Copy the dumps off this machine; restoring is in
-  # docs/self-hosting.md. Delete this service if other tooling backs up ./pgdata.
-  backup:
-    image: postgres:17
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      PGHOST: postgres
-      PGUSER: ubs
-      PGPASSWORD: ${POSTGRES_PASSWORD}
-      PGDATABASE: ubs
-      KEEP: ${UBS_BACKUP_KEEP:-14}
-      EVERY_HOURS: ${UBS_BACKUP_EVERY_HOURS:-24}
-    volumes:
-      - ./backups:/backups
-    # The sync epoch stays out of the dumps, so a server started on a restored
-    # one tells devices to upload what it lacks.
-    entrypoint:
-      - sh
-      - -c
-      - |
-        while :; do
-          file=/backups/ubs-$$(date -u +%Y%m%dT%H%M%SZ).dump
-          if pg_dump -Fc --exclude-table-data=sync_epoch -f "$$file.tmp" && mv "$$file.tmp" "$$file"; then
-            echo "backed up to $$file"
-            ls -1 /backups/ubs-*.dump | sort -r | tail -n +$$((KEEP + 1)) | xargs -r rm --
-          else
-            rm -f "$$file.tmp"
-            echo "backup failed" >&2
-          fi
-          sleep $$((EVERY_HOURS * 3600))
-        done
-
   server:
     build:
       context: .
       dockerfile: deploy/Dockerfile
     image: ubs-server:local
-    # Built from this folder, never pulled: no registry has this image.
+    # Built from this folder. To run the published image instead, replace
+    # `build`, `image` and `pull_policy` with
+    #   image: ghcr.io/ke-d/universal-browser-sync:latest
     pull_policy: build
     restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
+    # The owner of ./data. Docker creates a missing ./data owned by root,
+    # which the server can't write: create it first, or chown it.
+    user: "${UBS_UID:-1000}:${UBS_GID:-1000}"
+    volumes:
+      - ./data:/data
     environment:
-      UBS_DATABASE_URL: postgres://ubs:${POSTGRES_PASSWORD}@postgres/ubs
       UBS_SERVER_SECRET: ${UBS_SERVER_SECRET:?set UBS_SERVER_SECRET in .env}
       # Invite-only unless .env says otherwise: a private server by default.
       UBS_REGISTRATION: ${UBS_REGISTRATION:-invite}
       UBS_INVITE_CODES: ${UBS_INVITE_CODES:-}
       UBS_QUOTA_MIB: ${UBS_QUOTA_MIB:-100}
+      # Backups go to ./data/backups at start and then every so many hours.
+      UBS_BACKUP_EVERY_HOURS: ${UBS_BACKUP_EVERY_HOURS:-24}
+      UBS_BACKUP_KEEP: ${UBS_BACKUP_KEEP:-14}
       UBS_BIND: 0.0.0.0:8080
       # Clients always come through a reverse proxy (a Cloudflare Tunnel or
       # your own). Trust its X-Forwarded-For, or every user shares
@@ -89,6 +43,6 @@ services:
       UBS_METRICS_BIND: 0.0.0.0:9100
     ports:
       # Localhost only by default. A tunnel or proxy on another machine needs
-      # UBS_LISTEN=0.0.0.0 in .env; UBS_PORT moves it off 8080.
-      - "${UBS_LISTEN:-127.0.0.1}:${UBS_PORT:-8080}:8080"
+      # UBS_LISTEN=0.0.0.0 in .env; UBS_PORT moves it off 8787.
+      - "${UBS_LISTEN:-127.0.0.1}:${UBS_PORT:-8787}:8080"
       - "127.0.0.1:9100:9100"   # Prometheus metrics; keep private

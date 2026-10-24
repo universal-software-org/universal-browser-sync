@@ -5,7 +5,7 @@
 //! written here are the ones sign-up, login and a first sync would leave.
 
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::SqlitePool;
 use uuid::Uuid;
 
 use ubs_server::RECORD_OVERHEAD_BYTES;
@@ -39,7 +39,7 @@ pub struct SeededUser {
     pub tabs: i64,
 }
 
-/// Payload bytes: slices of one random buffer. Postgres stores small values
+/// Payload bytes: slices of one random buffer. SQLite stores values
 /// uncompressed, so their content doesn't matter, only their size.
 struct Payloads(Vec<u8>);
 
@@ -66,7 +66,7 @@ fn token(run: &str, index: usize, device: usize) -> String {
 
 /// Creates users `from..to`.
 pub async fn seed(
-    db: &PgPool,
+    db: &SqlitePool,
     cfg: &SeedConfig,
     auth_hash: &str,
     from: usize,
@@ -88,7 +88,7 @@ pub async fn seed(
 }
 
 async fn seed_batch(
-    db: &PgPool,
+    db: &SqlitePool,
     cfg: &SeedConfig,
     auth_hash: &str,
     payloads: &Payloads,
@@ -170,54 +170,62 @@ async fn seed_batch(
         });
     }
 
-    let mut tx = db.begin().await?;
-    sqlx::query(
-        "INSERT INTO accounts (id, login, auth_hash, kdf_salt, kdf_m_cost, kdf_t_cost, kdf_p_cost,
-                               wrapped_ak, wrapped_ak_recovery, used_bytes, last_modified)
-         SELECT a.id, a.login, $3, $4, 65536, 3, 1, $5, $5, a.used, a.last
-         FROM unnest($1::uuid[], $2::text[], $6::bigint[], $7::bigint[]) AS a(id, login, used, last)",
-    )
-    .bind(&acc_ids)
-    .bind(&logins)
-    .bind(auth_hash)
-    .bind(vec![0u8; 16])
-    .bind(payloads.get(1, 73))
-    .bind(&used)
-    .bind(&last)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO devices (id, account_id, token_hash, meta)
-         SELECT d.id, d.account, d.hash, $4 FROM unnest($1::uuid[], $2::uuid[], $3::bytea[]) AS d(id, account, hash)",
-    )
-    .bind(&dev_ids)
-    .bind(&dev_accounts)
-    .bind(&dev_hashes)
-    .bind(payloads.get(2, 297))
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO collections (account_id, name, last_modified)
-         SELECT * FROM unnest($1::uuid[], $2::text[], $3::bigint[])",
-    )
-    .bind(&col_accounts)
-    .bind(&col_names)
-    .bind(&col_last)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO records (account_id, collection, id, modified, schema, deleted, payload)
-         SELECT r.account, r.collection, r.id, r.modified, 1, false, r.payload
-         FROM unnest($1::uuid[], $2::text[], $3::text[], $4::bigint[], $5::bytea[])
-              AS r(account, collection, id, modified, payload)",
-    )
-    .bind(&r_accounts)
-    .bind(&r_cols)
-    .bind(&r_ids)
-    .bind(&r_mod)
-    .bind(&r_payloads)
-    .execute(&mut *tx)
-    .await?;
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    let salt = vec![0u8; 16];
+    let wrapped = payloads.get(1, 73);
+    for i in 0..acc_ids.len() {
+        sqlx::query(
+            "INSERT INTO accounts (id, login, auth_hash, recovery_auth_hash, kdf_salt, kdf_m_cost, kdf_t_cost,
+                                   kdf_p_cost, wrapped_ak, wrapped_ak_recovery, used_bytes, last_modified, created_at)
+             VALUES ($1, $2, $3, $3, $4, 65536, 3, 1, $5, $5, $6, $7, $8)",
+        )
+        .bind(acc_ids[i])
+        .bind(&logins[i])
+        .bind(auth_hash)
+        .bind(&salt)
+        .bind(&wrapped)
+        .bind(used[i])
+        .bind(last[i])
+        .bind(base)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let meta = payloads.get(2, 297);
+    for i in 0..dev_ids.len() {
+        sqlx::query(
+            "INSERT INTO devices (id, account_id, token_hash, meta, last_seen) VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(dev_ids[i])
+        .bind(dev_accounts[i])
+        .bind(&dev_hashes[i])
+        .bind(&meta)
+        .bind(base)
+        .execute(&mut *tx)
+        .await?;
+    }
+    for i in 0..col_accounts.len() {
+        sqlx::query(
+            "INSERT INTO collections (account_id, name, last_modified) VALUES ($1, $2, $3)",
+        )
+        .bind(col_accounts[i])
+        .bind(col_names[i])
+        .bind(col_last[i])
+        .execute(&mut *tx)
+        .await?;
+    }
+    for i in 0..r_accounts.len() {
+        sqlx::query(
+            "INSERT INTO records (account_id, collection, id, modified, schema, deleted, payload)
+             VALUES ($1, $2, $3, $4, 1, false, $5)",
+        )
+        .bind(r_accounts[i])
+        .bind(r_cols[i])
+        .bind(&r_ids[i])
+        .bind(r_mod[i])
+        .bind(&r_payloads[i])
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
     Ok(users)
 }

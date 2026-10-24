@@ -1,4 +1,4 @@
-// Builds and starts the real server (embedded Postgres, throwaway database).
+// Builds and starts the real server (throwaway SQLite database).
 // Shared by the vitest and Playwright global setups.
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import path from 'node:path';

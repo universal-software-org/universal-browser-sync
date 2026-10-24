@@ -38,12 +38,36 @@ receiving `Changed`), and every push channel is connected.
 the requests of N real ones, which separates request throughput from the
 number of open connections.
 
-**Machine:** 16 CPUs, 15 GB RAM, WSL2. The server, its embedded Postgres
-(default settings) and the load generator all ran on it. The pool had 20
-database connections, the production default. Results from October 2026,
-commit after `a7faefd`.
+**Machine:** 16 CPUs, 15 GB RAM, WSL2. The server, its database and the load
+generator all ran on it.
 
 ## Results
+
+### On SQLite (current)
+
+The server moved from Postgres to SQLite in October 2026. Measured with the
+current client (`lean`), on the machine above:
+
+| users | browsers | req/s | upload p99 | pull p99 | push p99 | server CPU | server memory |
+|---|---|---|---|---|---|---|---|
+| 5,000 | 10,000 | 450 | 14 ms | 2 ms | 14 ms | 0.25 cores | 103 MiB |
+| 20,000 | 40,000 | 1,887 | 238 ms | 2 ms | 238 ms | 1.2 cores | 435 MiB |
+| 30,000 | 60,000 | 2,763 | 30 ms | 2 ms | 30 ms | 1.6 cores | 545 MiB |
+| 35,000 | 70,000 | – | – | – | – | 1.9 cores | 1.7 GB |
+
+The 5,000 and 20,000 rows are from before uploads were cut to four trips to
+the database (see point 2 below); the 30,000 row is after. At 35,000 users
+uploads queued for the writer until requests timed out, and the retries and
+reconnects that followed failed a third of requests. **The ceiling is between
+30,000 and 35,000 active users**, against just under 40,000 on Postgres.
+
+With every timer ten times faster (`--speed 10`), uploads saturated at about
+1,050 per second before that change and 1,350 per second after; pulls stayed
+under 2.5 ms p99 throughout.
+
+The sections below were measured on Postgres, with a pool of 20 database
+connections. Request patterns, memory per push channel and login costs carry
+over; the database limits don't.
 
 ### Users at normal activity (`ramp`)
 
@@ -173,45 +197,32 @@ It made 6,502 pulls instead of 68,458, and request p99 during the storm was
 
    Latency was unchanged. At this rate 100,000 open channels need under 1 GB,
    so memory no longer limits a server before the database does.
-2. **Database round trips: was about 3,800 req/s, now about 5,000 with the
-   default pool and 6,600 with a pool of 60.** Past this point requests wait
-   for one of the pool's connections while the server uses only 2–3 CPU
-   cores. Two changes raised it:
-   - **Fewer round trips.** A pull is one statement, which is its own
-     consistent snapshot, so it needs no transaction (6 round trips → 2,
-     counting authentication). An upload's writes and its push notification go
-     in one statement (9–10 → 6), and a collection delete's too (6 → 4).
-     Below saturation this also halved latency.
-   - **A bigger pool.** `UBS_DB_MAX_CONNECTIONS` defaults to 20 per replica.
-     Raise it if Postgres can take the connections: the sum over all replicas,
-     plus one listener each, must stay under Postgres's `max_connections`
-     (100 by default). 60 gave about 20% more on top of the fewer round trips.
+2. **Writes, one at a time: about 1,350 uploads per second.** SQLite takes
+   one write at a time, so uploads, commands, device changes and the
+   occasional `last_seen` refresh all queue for one writer connection, while
+   reads run alongside on a pool of their own and stay fast. Each statement
+   is a trip to that connection's thread, and everything else waits for it,
+   so the trips, not CPU or disk, set the pace. Cutting an upload from 8–10
+   statements to four trips (begin, one read, every write in one batch,
+   commit) raised the ceiling by about 30%. Past it, uploads wait for the
+   writer and fail with `503` after 10 s.
 
-   Even at the ceiling neither the server nor Postgres was CPU-bound. With
-   the current client, the limit shows up as about 8,000 commits per second
-   whatever the mix of requests. That points at serialization inside
-   Postgres, though it isn't confirmed: `NOTIFY` takes a global lock at
-   commit, and every commit waits for a WAL flush.
+   On Postgres, the same point was about 8,000 commits per second, spread
+   over a pool of connections.
 3. **Logins, at about 415/s.** This is Argon2 by design, and the server sheds
    the excess cleanly.
 
 An active user of the current extension makes about 0.09 requests per
-second, and one server handles just under 40,000 of them with the default
-pool. The binding limit is database commits (about 8,000 per second), mostly
-uploads, so a bigger pool helps less than it did for read-heavy load. Idle
-browsers sync every 5 minutes, about a tenth of that load. Since the buffer
-fix, database throughput, not memory, is the binding limit.
+second, and one server handles 30,000 of them. The binding limit is the
+writer, mostly uploads. Idle browsers sync every 5 minutes, about a tenth of
+that load. Since the buffer fix, database throughput, not memory, is the
+binding limit.
 
 ## Scaling past one server
 
-- **Tune first.** Raise `UBS_DB_MAX_CONNECTIONS` to what Postgres can take
-  (point 2). Tune Postgres itself: `shared_buffers`, `synchronous_commit`,
-  faster storage.
-- **Then add replicas.** Replicas share Postgres and spread connections and
-  CPU. They don't add database throughput, because every write still goes
-  through one primary and one `NOTIFY` queue.
-- **Past one primary**, split accounts across databases, which the storage
-  layer (`store/`) is shaped for.
+The server is one process that owns its database file, so it scales up, not
+out: faster CPUs and storage help the writer. Past that, split accounts
+across servers, which the storage layer (`store/`) is shaped for.
 
 ## Running it
 
@@ -220,7 +231,7 @@ scripts/loadtest.sh ramp                          # 100 → 40,000 users, 60 s e
 scripts/loadtest.sh --speed 10 ramp --stages 1000,2500,5000 --hold 30
 scripts/loadtest.sh storm --users 10000
 scripts/loadtest.sh logins
-UBS_DB_MAX_CONNECTIONS=60 scripts/loadtest.sh ...     # try another pool size
+UBS_DB_READERS=16 scripts/loadtest.sh ...            # try another reader pool size
 ```
 
 Reports go to `target/loadtest/report-*.{md,json}`. The test stops adding
