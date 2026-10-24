@@ -5,8 +5,13 @@ import path from 'node:path';
 
 export const repoRoot = path.resolve(import.meta.dirname, '../..');
 
+/** The dev server's admin API token (`DEV_ADMIN_TOKEN` in dev_server.rs). */
+export const DEV_ADMIN_TOKEN = 'dev-only-admin-token-dev-only-admin-token';
+
 export interface DevServer {
   url: string;
+  /** The admin API, which moves accounts between cells. */
+  adminUrl: string;
   stop(): Promise<void>;
 }
 
@@ -21,12 +26,19 @@ export async function startDevServer(): Promise<DevServer> {
   );
   const server: ChildProcess = spawn(path.join(repoRoot, 'target/release/examples/dev_server'), {
     // Not the default c1, so nothing passes by assuming it.
-    env: { ...process.env, UBS_DEV_PORT: '0', UBS_DEV_EPHEMERAL: '1', UBS_DEV_CELL: 'c7', RUST_LOG: 'warn' },
+    env: {
+      ...process.env,
+      UBS_DEV_PORT: '0',
+      UBS_DEV_EPHEMERAL: '1',
+      UBS_DEV_CELL: 'c7',
+      UBS_DEV_ADMIN_PORT: '0',
+      RUST_LOG: 'warn',
+    },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let out = '';
   const url = await new Promise<string>((resolve, reject) => {
-    let out = '';
     server.stdout!.on('data', (chunk: Buffer) => {
       out += chunk.toString();
       const match = /UBS_DEV_SERVER_READY (\S+)/.exec(out);
@@ -36,8 +48,12 @@ export async function startDevServer(): Promise<DevServer> {
     timer = setTimeout(() => reject(new Error('dev server did not start within 120s')), 120_000);
   }).finally(() => clearTimeout(timer));
 
+  // Printed before the server is ready.
+  const adminUrl = /UBS_DEV_ADMIN_URL (\S+)/.exec(out)?.[1] ?? '';
+
   return {
     url,
+    adminUrl,
     async stop() {
       if (server.exitCode !== null) return;
       const exited = new Promise((resolve) => server.once('exit', resolve));

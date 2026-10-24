@@ -6,6 +6,7 @@ import createClient from 'openapi-fetch';
 
 import { browser } from 'wxt/browser';
 
+import { isCell, splitToken } from '@/lib/cell';
 import { parseVersion } from '@/lib/version';
 
 import type { components, paths } from './schema';
@@ -84,11 +85,23 @@ export function isNetworkError(err: unknown): boolean {
   );
 }
 
+/**
+ * The push channel's URL. It names the token's cell, since the token itself only goes in the
+ * first message and a router in front of several cells has to pick one before that.
+ */
+export function pushUrl(baseUrl: string, token?: string): string {
+  const url = `${baseUrl.replace(/\/+$/, '').replace(/^http/, 'ws')}/v1/ws`;
+  const cell = token ? splitToken(token)?.cell : undefined;
+  return cell ? `${url}?cell=${cell}` : url;
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
     message: string,
+    /** With `account_moved`: the cell the account is on now. */
+    readonly cell?: string,
   ) {
     super(message || code || `HTTP ${status}`);
     this.name = 'ApiError';
@@ -105,19 +118,41 @@ export function isRevoked(err: unknown): boolean {
   return err instanceof ApiError && err.status === 401 && err.code === 'unauthorized';
 }
 
+/**
+ * The account moved to another cell (see `lib/cell.ts`). The device carries on with the same
+ * token secret behind the new cell, which `cell` names.
+ */
+export function isMoved(err: unknown): err is ApiError & { cell: string } {
+  return err instanceof ApiError && err.status === 421 && err.code === 'account_moved' && isCell(err.cell ?? '');
+}
+
+/** The account is being moved to another cell; writes resume within seconds. */
+export function isMoving(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 503 && err.code === 'account_moving';
+}
+
+type ErrorJson = { error?: string; message?: string; cell?: string };
+
+function apiError(status: number, body: ErrorJson): ApiError {
+  return new ApiError(status, body.error ?? '', body.message ?? '', body.cell);
+}
+
 async function toApiError(resp: Response): Promise<ApiError> {
-  const body = (await resp.json().catch(() => ({}))) as { error?: string; message?: string };
-  return new ApiError(resp.status, body.error ?? '', body.message ?? '');
+  return apiError(resp.status, (await resp.json().catch(() => ({}))) as ErrorJson);
 }
 
 export class SyncClient {
   private readonly json;
 
-  /** `onUnauthorized` runs when the server rejects `token` (see `isRevoked`). */
+  /**
+   * `onUnauthorized` runs when the server rejects `token` (see `isRevoked`), `onMoved` when it
+   * says the account moved to another cell (see `isMoved`).
+   */
   constructor(
     readonly baseUrl: string,
     readonly token?: string,
     private readonly onUnauthorized?: () => void,
+    private readonly onMoved?: (cell: string) => void,
   ) {
     this.json = createClient<paths>({
       baseUrl: baseUrl.replace(/\/+$/, ''),
@@ -141,14 +176,14 @@ export class SyncClient {
     // openapi-fetch has already consumed the body; the parsed error is in `error`.
     const { data, error, response } = await call;
     if (!response.ok) {
-      const body = (error ?? {}) as { error?: string; message?: string };
-      throw this.failed(new ApiError(response.status, body.error ?? '', body.message ?? ''));
+      throw this.failed(apiError(response.status, (error ?? {}) as ErrorJson));
     }
     return data as T;
   }
 
   private failed(err: ApiError): ApiError {
     if (this.token && isRevoked(err)) this.onUnauthorized?.();
+    if (this.token && isMoved(err)) this.onMoved?.(err.cell);
     return err;
   }
 
@@ -300,7 +335,7 @@ export class SyncClient {
 
   /** WebSocket URL of the push channel. */
   pushUrl(): string {
-    return `${this.baseUrl.replace(/\/+$/, '').replace(/^http/, 'ws')}/v1/ws`;
+    return pushUrl(this.baseUrl, this.token);
   }
 
   getRecords(collection: string, query: RecordQuery): Promise<RecordPage> {

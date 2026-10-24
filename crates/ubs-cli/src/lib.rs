@@ -26,6 +26,8 @@ pub enum ClientError {
         status: StatusCode,
         error: String,
         message: String,
+        /// With `account_moved`: the cell the account is on now.
+        cell: Option<String>,
     },
     #[error(transparent)]
     Http(#[from] reqwest::Error),
@@ -51,6 +53,25 @@ impl ClientError {
             ClientError::Api { status, .. } => Some(*status),
             _ => None,
         }
+    }
+
+    /// The cell the account moved to (`421 account_moved`). The device carries on
+    /// there with the same token secret; see [`Session::follow_move`].
+    pub fn moved_to(&self) -> Option<&str> {
+        match self {
+            ClientError::Api {
+                error,
+                cell: Some(cell),
+                ..
+            } if error == "account_moved" && ubs_proto::cell::is_valid(cell) => Some(cell),
+            _ => None,
+        }
+    }
+
+    /// The account is being copied to another cell (`503 account_moving`);
+    /// writes work again within seconds.
+    pub fn is_moving(&self) -> bool {
+        self.code() == Some("account_moving")
     }
 }
 
@@ -115,6 +136,7 @@ impl Client {
             status,
             error: field("error"),
             message: field("message"),
+            cell: body.get("cell").and_then(|v| v.as_str()).map(str::to_owned),
         })
     }
 
@@ -303,9 +325,19 @@ impl Client {
             .await
     }
 
-    /// `ws://` or `wss://` URL of the push channel.
+    /// `ws://` or `wss://` URL of the push channel. It names the token's cell,
+    /// which a router in front of several cells needs before the token arrives.
     pub fn push_url(&self) -> String {
-        format!("{}/v1/ws", self.base.replacen("http", "ws", 1))
+        let url = format!("{}/v1/ws", self.base.replacen("http", "ws", 1));
+        match self.token.as_deref().and_then(ubs_proto::cell::split_token) {
+            Some((cell, _)) => format!("{url}?cell={cell}"),
+            None => url,
+        }
+    }
+
+    /// The token, if signed in.
+    pub fn token(&self) -> Option<&str> {
+        self.token.as_deref()
     }
 }
 
@@ -603,6 +635,21 @@ impl Session {
         self.client
             .upload_records(collection, &uploads, if_unmodified_since)
             .await
+    }
+
+    /// Carries on in `cell` after the account moved there (see
+    /// [`ClientError::moved_to`]): the same device and secret, with the new cell
+    /// in front. False if the token already names it.
+    pub fn follow_move(&mut self, cell: &str) -> bool {
+        let Some((current, secret)) = ubs_proto::cell::split_token(&self.device_token) else {
+            return false;
+        };
+        if current == cell || !ubs_proto::cell::is_valid(cell) {
+            return false;
+        }
+        self.device_token = ubs_proto::cell::token(cell, secret);
+        self.client = self.client.clone().with_token(&self.device_token);
+        true
     }
 
     /// Encrypts an open-tab command for `target_device` and queues it.

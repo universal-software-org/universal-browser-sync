@@ -194,6 +194,9 @@ pub struct Device {
     history_counter: u64,
     last_full_sync: Instant,
     shared: Arc<Shared>,
+    /// A request was told the account moved to this cell; followed at the top
+    /// of the loop, like the extension rewriting its token.
+    moved_to: Mutex<Option<String>>,
 }
 
 fn outcome(e: &ClientError) -> String {
@@ -227,7 +230,22 @@ impl Device {
             history_counter: 0,
             last_full_sync: Instant::now(),
             shared,
+            moved_to: Default::default(),
         }
+    }
+
+    /// Carries on in `cell` with the same secret. False if already there.
+    fn follow(&mut self, cell: &str) -> bool {
+        let Some((current, secret)) = ubs_proto::cell::split_token(&self.token) else {
+            return false;
+        };
+        if current == cell {
+            return false;
+        }
+        self.token = ubs_proto::cell::token(cell, secret);
+        self.client = Client::with_http(&self.shard.base_url, self.shard.http.clone())
+            .with_token(&self.token);
+        true
     }
 
     /// Runs one request, recording its latency and outcome. A 503 means the
@@ -250,6 +268,9 @@ impl Device {
                 if outcome == "503" {
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
+                if let Some(cell) = e.moved_to() {
+                    *self.moved_to.lock().expect("moved lock") = Some(cell.to_owned());
+                }
             }
         }
         result
@@ -269,8 +290,10 @@ impl Device {
         let config = WebSocketConfig::default()
             .read_buffer_size(4096)
             .write_buffer_size(0);
+        // Named for a router in front of several cells, as the extension does.
+        let cell = ubs_proto::cell::split_token(&self.token).map_or("", |(cell, _)| cell);
         let (mut ws, _) = tokio_tungstenite::client_async_with_config(
-            self.shard.ws_url.as_str(),
+            format!("{}?cell={cell}", self.shard.ws_url),
             stream,
             Some(config),
         )
@@ -547,6 +570,7 @@ impl Device {
                         }
                         Ok(PushMessage::Command) => self.receive_commands().await,
                         Ok(PushMessage::DeviceRevoked) => break,
+                        Ok(PushMessage::AccountMoved { cell }) => *self.moved_to.lock().expect("moved lock") = Some(cell),
                         _ => {}
                     },
                     Some(Ok(_)) => {}
@@ -615,6 +639,18 @@ impl Device {
                     }
                     next_send = Instant::now() + self.rng.exp(b.scaled(b.send_tab));
                 }
+            }
+            let moved = self.moved_to.lock().expect("moved lock").take();
+            if let Some(cell) = moved
+                && self.follow(&cell)
+            {
+                let _ = ws.close(None).await;
+                self.shared.connected.fetch_sub(1, Ordering::Relaxed);
+                let Some(again) = self.connect_until_up(&mut stop).await else {
+                    return;
+                };
+                ws = again;
+                self.on_ready().await;
             }
         }
         let _ = ws.close(None).await;

@@ -2575,8 +2575,9 @@ async fn accounts_move(dbs: &Databases) {
         Some(PushMessage::AccountMoved { cell: "c8".into() })
     );
     assert_eq!(push_close(&mut wb).await, (4421, "c8".into()));
-    let old = a.client.devices().await;
-    assert_eq!(rejection(old), (Some(421), "account_moved".into()));
+    let old = a.client.devices().await.err().unwrap();
+    assert_eq!(old.status().map(|s| s.as_u16()), Some(421));
+    assert_eq!(old.moved_to(), Some("c8"));
     let body: serde_json::Value = reqwest::Client::new()
         .get(format!("{}/v1/devices", from.url))
         .bearer_auth(&a.device_token)
@@ -2625,6 +2626,7 @@ async fn accounts_move(dbs: &Databases) {
     assert_eq!(page.restored_until, 0);
     assert_eq!(a2.devices().await.unwrap().len(), 2);
     let b2 = to.client().with_token(moved_token(&b));
+    assert!(b2.push_url().ends_with("/v1/ws?cell=c8"));
     assert_eq!(
         b2.commands().await.unwrap().len(),
         1,

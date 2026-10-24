@@ -19,6 +19,7 @@ function recorder() {
     onChanged: (c) => push(`changed:${c.join(',')}`),
     onCommand: () => push('command'),
     onRevoked: () => push('revoked'),
+    onMoved: (cell) => push(`moved:${cell}`),
   };
   const until = async (pred: (events: string[]) => boolean, ms = 5000) => {
     const deadline = Date.now() + ms;

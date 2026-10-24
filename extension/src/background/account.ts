@@ -16,6 +16,7 @@ import {
   validateLoginKdfParams,
 } from '@/crypto';
 import { fromBase64, toBase64 } from '@/lib/bytes';
+import { isCell, joinToken, splitToken } from '@/lib/cell';
 import { rememberServer } from '@/lib/known-servers';
 import { MAX_DEVICE_NAME, sealDeviceMeta } from '@/lib/device-meta';
 import { clearPersistedKey, loadPersistedKey, persistKey, staySignedInItem } from '@/lib/keystore';
@@ -94,6 +95,8 @@ export class AccountManager {
   private signingOut = false;
   /** Runs after the server signed this device out (see `revoked`). */
   onRevoked: () => Promise<void> = async () => undefined;
+  /** The device token changed after the account moved to another cell. */
+  onMoved: () => Promise<void> = async () => undefined;
 
   constructor(private readonly browserName: BrowserName) {}
 
@@ -387,6 +390,22 @@ export class AccountManager {
     if (signedOut) await this.onRevoked();
   }
 
+  /**
+   * The server said the account moved to `cell`: the same token secret works there. Every
+   * request that sees it may call this; once the token has changed, later calls do nothing.
+   */
+  async moved(token: string, cell: string): Promise<void> {
+    const parts = splitToken(token);
+    if (!parts || !isCell(cell) || parts.cell === cell) return;
+    const moved = await this.writeAccount(async () => {
+      const account = await accountItem.getValue();
+      if (account?.deviceToken !== token) return false;
+      await accountItem.setValue({ ...account, deviceToken: joinToken(cell, parts.secret) });
+      return true;
+    });
+    if (moved) await this.onMoved();
+  }
+
   /** Changes fields of the stored account, if `token` is still the one signed in. */
   private updateAccount(token: string, changes: Partial<AccountState>): Promise<void> {
     return this.writeAccount(async () => {
@@ -437,7 +456,12 @@ export class AccountManager {
 
   private client(account: AccountState): SyncClient {
     const token = account.deviceToken;
-    return new SyncClient(account.serverUrl, token, () => void this.revoked(token));
+    return new SyncClient(
+      account.serverUrl,
+      token,
+      () => void this.revoked(token),
+      (cell) => void this.moved(token, cell),
+    );
   }
 
   private setKey(key: AccountKey | undefined): void {

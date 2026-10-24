@@ -7,7 +7,7 @@
 import { hasPermission } from '@/lib/optional-permissions';
 import { browser } from 'wxt/browser';
 
-import { ApiError, isNetworkError, isRevoked } from '@/api/client';
+import { ApiError, isMoved, isMoving, isNetworkError, isRevoked } from '@/api/client';
 import { type BookmarkNode, BookmarksCollection, type BookmarksApi } from '@/collections/bookmarks';
 import { EchoGuard, HistoryCollection, type HistoryApi, HistoryTracker } from '@/collections/history';
 import { TabsCollection, type RawTab } from '@/collections/tabs';
@@ -38,6 +38,8 @@ const OFFLINE_ERROR_AFTER_MS = 30 * 60_000;
 const TAB_CHANGE_DEBOUNCE_MS = 5_000;
 const HISTORY_CHANGE_DEBOUNCE_MS = 15_000;
 const BOOKMARK_CHANGE_DEBOUNCE_MS = 5_000;
+/** The server's Retry-After while an account is copied to another cell. */
+const MOVING_RETRY_MS = 5_000;
 
 export interface SyncHooks {
   /** Runs after every full sync, successful or not. */
@@ -314,7 +316,7 @@ export class Syncer {
         try {
           await engine.sync(c, { uploadFirst: options.uploadFirst || unchanged(c.name) });
         } catch (err) {
-          if (isRevoked(err)) throw err;
+          if (isRevoked(err) || isMoved(err) || isMoving(err)) throw err;
           if (err instanceof Error && !(err instanceof ApiError)) err.message = `${c.name}: ${err.message}`;
           console.error('[ubs] collection sync failed', c.name, err);
           failure ??= err;
@@ -333,7 +335,16 @@ export class Syncer {
         if (token) await this.account.revoked(token);
         return { at: Date.now(), error: 'This device was signed out' };
       }
-      if (isNetworkError(err)) {
+      if (isMoved(err)) {
+        // The account moved to another cell; once the token says so, everything syncs again.
+        if (token) await this.account.moved(token, err.cell);
+        return (await lastSyncItem.getValue()) ?? { at: 0 };
+      }
+      if (isMoving(err)) {
+        // Writes are refused while the account is copied to another cell, which takes seconds.
+        outcome = await this.unreachable();
+        for (const name of only ?? ['tabs', 'history', 'bookmarks']) this.schedule(MOVING_RETRY_MS, name);
+      } else if (isNetworkError(err)) {
         outcome = await this.unreachable();
       } else {
         console.error('[ubs] sync failed', err);

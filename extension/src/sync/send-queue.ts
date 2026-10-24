@@ -4,7 +4,7 @@
 // queued, so nothing readable sits in storage and a retry sends exactly what the first try
 // would have. If the first try did arrive and only its answer was lost, the retry repeats the
 // same command ID, which the receiving device drops as a replay.
-import { ApiError, isNetworkError } from '@/api/client';
+import { ApiError, isMoved, isMoving, isNetworkError } from '@/api/client';
 import type { AccountKey } from '@/crypto';
 import { fromBase64, toBase64 } from '@/lib/bytes';
 import type { QueuedCommand } from '@/lib/storage';
@@ -67,8 +67,10 @@ export class SendQueue {
         await api.sendCommand(item.targetDevice, fromBase64(item.payload));
         result.sent += 1;
       } catch (err) {
-        // Still offline, or signed out (the sign-out path clears the queue): try again later.
-        if (isNetworkError(err) || (err instanceof ApiError && err.status === 401)) break;
+        // Still offline, signed out (the sign-out path clears the queue), or the account is
+        // moving to another cell: try again later.
+        if (isNetworkError(err) || (err instanceof ApiError && err.status === 401) || isMoved(err) || isMoving(err))
+          break;
         // The server said no (device removed, its queue is full): retrying cannot help.
         if (!(err instanceof ApiError)) throw err;
         result.dropped += 1;

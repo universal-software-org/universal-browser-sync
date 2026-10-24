@@ -6,6 +6,7 @@ import { type DevServer, startDevServer } from './dev-server';
 declare module 'vitest' {
   export interface ProvidedContext {
     serverUrl: string;
+    adminUrl: string;
   }
 }
 
@@ -14,6 +15,7 @@ let server: DevServer | undefined;
 export async function setup(project: TestProject): Promise<void> {
   server = await startDevServer();
   project.provide('serverUrl', server.url);
+  project.provide('adminUrl', server.adminUrl);
 }
 
 export async function teardown(): Promise<void> {

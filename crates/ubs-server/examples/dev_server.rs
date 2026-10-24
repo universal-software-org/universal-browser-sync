@@ -10,6 +10,8 @@
 //!   ephemeral database is the system temp directory).
 //! - `UBS_DB_READERS` (default 8, as in production)
 //! - `UBS_DEV_CELL` (default `c1`), the cell named in the tokens it makes.
+//! - `UBS_DEV_ADMIN_PORT` also serves the admin API on this port (0 picks one),
+//!   printed as `UBS_DEV_ADMIN_URL <url>`, with the token `DEV_ADMIN_TOKEN`.
 //! - `UBS_DEV_METRICS_PORT` also serves `/metrics` on this port (0 picks one).
 //! - `UBS_DEV_EXTRA_LISTENERS=N` serves the API on N more free ports, printed
 //!   as `UBS_DEV_SERVER_ALSO <url>`. Load tests spread connections over them:
@@ -28,6 +30,9 @@ use ubs_server::{AppState, Settings, Store};
 fn env<T: std::str::FromStr>(name: &str) -> Option<T> {
     std::env::var(name).ok().and_then(|v| v.parse().ok())
 }
+
+/// The admin API's token on a dev server.
+const DEV_ADMIN_TOKEN: &str = "dev-only-admin-token-dev-only-admin-token";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -72,6 +77,12 @@ async fn main() -> anyhow::Result<()> {
             listener.local_addr()?
         );
         let app = ubs_server::metrics_app(state.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+    }
+    if let Some(port) = env::<u16>("UBS_DEV_ADMIN_PORT") {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+        println!("UBS_DEV_ADMIN_URL http://{}", listener.local_addr()?);
+        let app = ubs_server::admin_api::admin_app(state.clone(), DEV_ADMIN_TOKEN);
         tokio::spawn(async move { axum::serve(listener, app).await });
     }
     let header_timeout = state.settings.limits.request_header_timeout;

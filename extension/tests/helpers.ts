@@ -5,12 +5,41 @@ import { AccountKey, LoginKeys, RecoveryKey, generateSalt } from '@/crypto';
 import { toBase64 } from '@/lib/bytes';
 import type { Collection, Cursor, CursorStore, Incoming, Outgoing, RecordApi } from '@/sync/engine';
 
+import { DEV_ADMIN_TOKEN } from './dev-server';
+
 /** Minimum allowed Argon2 cost, so tests that don't exercise the UI flow stay fast. */
 export const FAST_KDF = { m_cost: 19 * 1024, t_cost: 2, p_cost: 1 };
 export const PASSPHRASE = 'correct horse battery staple';
 
 export function serverUrl(): string {
   return inject('serverUrl');
+}
+
+/** A request to the dev server's admin API. */
+export async function admin(method: string, path: string, body?: BodyInit, contentType?: string): Promise<Response> {
+  const headers: Record<string, string> = { authorization: `Bearer ${DEV_ADMIN_TOKEN}` };
+  if (contentType) headers['content-type'] = contentType;
+  const resp = await fetch(`${inject('adminUrl')}/admin/v1${path}`, { method, headers, body });
+  if (!resp.ok) throw new Error(`admin ${method} ${path}: ${resp.status} ${await resp.text()}`);
+  return resp;
+}
+
+export function freeze(login: string, frozen = true): Promise<Response> {
+  return admin('PUT', `/accounts/${encodeURIComponent(login)}/frozen`, JSON.stringify({ frozen }), 'application/json');
+}
+
+/**
+ * Moves an account "to" `cell` and back onto the same server: the dev server is the only one,
+ * and it ignores a token's cell, so devices then carry on there with `cell` in their tokens.
+ * `between` runs once the old tokens are answered with 421, before the account is back.
+ */
+export async function moveAccount(login: string, cell: string, between?: () => Promise<void>): Promise<void> {
+  await freeze(login);
+  const exported = await (await admin('GET', `/accounts/${encodeURIComponent(login)}/export`)).arrayBuffer();
+  await admin('POST', `/accounts/${encodeURIComponent(login)}/moved`, JSON.stringify({ cell }), 'application/json');
+  await between?.();
+  await admin('POST', '/accounts/import', exported, 'application/cbor');
+  await freeze(login, false);
 }
 
 export function uniqueLogin(): string {

@@ -4,7 +4,7 @@
 import { browser } from 'wxt/browser';
 import { storage } from 'wxt/utils/storage';
 
-import { ApiError } from '@/api/client';
+import { ApiError, pushUrl } from '@/api/client';
 import { isSyncableUrl } from '@/collections/tabs';
 import { type DeviceInfo, UNNAMED_DEVICE, openDevices } from '@/lib/device-meta';
 import type { Handlers } from '@/lib/messages';
@@ -56,6 +56,11 @@ export class Controller {
   constructor(private readonly browserName: BrowserName) {
     this.account = new AccountManager(browserName);
     this.account.onRevoked = () => this.afterSignOut();
+    // The same device in another cell: reconnect with the new token, and catch up.
+    this.account.onMoved = async () => {
+      await this.refreshPush();
+      void this.syncer.syncAll();
+    };
     this.syncer = new Syncer(this.account, browserName);
   }
 
@@ -381,7 +386,7 @@ export class Controller {
       this.push = undefined;
       return;
     }
-    const url = `${account.serverUrl.replace(/^http/, 'ws')}/v1/ws`;
+    const url = pushUrl(account.serverUrl, account.deviceToken);
     if (this.push?.url === url && this.push.token === account.deviceToken) return;
     this.push?.stop();
     this.push = new PushChannel(url, account.deviceToken, {
@@ -406,6 +411,7 @@ export class Controller {
       },
       onCommand: () => void this.processCommands(),
       onRevoked: () => void this.account.revoked(account.deviceToken),
+      onMoved: (cell) => void this.account.moved(account.deviceToken, cell),
     });
     this.push.start();
   }

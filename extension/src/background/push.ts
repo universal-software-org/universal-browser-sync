@@ -15,6 +15,8 @@ export interface PushHandlers {
   onChanged(collections: string[]): void;
   onCommand(): void;
   onRevoked(): void;
+  /** The account moved to this cell; the token needs it in front. */
+  onMoved(cell: string): void;
 }
 
 export interface PushOptions {
@@ -25,6 +27,8 @@ export interface PushOptions {
 }
 
 const CLOSE_REVOKED = 4403;
+/** The account moved to another cell, named in the close reason. */
+const CLOSE_MOVED = 4421;
 
 export class PushChannel {
   private ws: WebSocket | undefined;
@@ -100,7 +104,7 @@ export class PushChannel {
     ws.onmessage = (event) => {
       if (this.ws !== ws) return;
       this.lastHeard = Date.now();
-      let msg: { type?: string; collections?: unknown };
+      let msg: { type?: string; collections?: unknown; cell?: unknown };
       try {
         msg = JSON.parse(String(event.data)) as typeof msg;
       } catch {
@@ -131,6 +135,13 @@ export class PushChannel {
           this.stop();
           this.handlers.onRevoked();
           break;
+        case 'account_moved':
+          // The close (4421) that follows says the same; act once.
+          if (typeof msg.cell === 'string') {
+            this.stop();
+            this.handlers.onMoved(msg.cell);
+          }
+          break;
       }
     };
     ws.onclose = (event) => {
@@ -141,6 +152,11 @@ export class PushChannel {
       if (event.code === CLOSE_REVOKED) {
         this.stop();
         this.handlers.onRevoked();
+        return;
+      }
+      if (event.code === CLOSE_MOVED && event.reason) {
+        this.stop();
+        this.handlers.onMoved(event.reason);
         return;
       }
       this.scheduleReconnect();
