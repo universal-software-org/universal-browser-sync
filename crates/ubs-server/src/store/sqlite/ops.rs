@@ -204,8 +204,13 @@ impl OpsStore for SqliteStore {
         tx.commit().await?;
         Ok(id.is_some())
     }
+}
 
-    async fn backup_to(&self, path: &Path) -> ApiResult<()> {
+impl SqliteStore {
+    /// Writes a consistent copy of the database to `path`, which must not
+    /// exist, marked as a backup so a server started on it gives every account
+    /// a new sync epoch.
+    pub async fn backup_to(&self, path: &Path) -> ApiResult<()> {
         // A consistent copy, made from a reader so writes carry on meanwhile.
         sqlx::query("VACUUM INTO $1")
             .bind(path.to_string_lossy().into_owned())

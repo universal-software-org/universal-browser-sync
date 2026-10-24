@@ -82,6 +82,8 @@ backups are in the `backups` folder beside it.
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `UBS_STORE` | `sqlite` | Where accounts are kept: `sqlite` (`UBS_DATABASE`) or `remote`, a storage service at `UBS_STORE_URL` that several servers can share (see [A remote store](architecture.md#a-remote-store)). Self-hosting needs `sqlite`. |
+| `UBS_STORE_URL`, `UBS_STORE_TOKEN` | none | With `UBS_STORE=remote`: the storage service (e.g. `http://store:8090`, from `ubs-server store-serve`) and its token. Backups are then the service's job. |
 | `UBS_DATABASE` | `/data/ubs.db` | The SQLite database file, created if missing. Its directory must be writable: SQLite keeps a write-ahead log beside it. Migrations run on start. |
 | `UBS_SERVER_SECRET` | (required) | At least 32 random characters. Keep it stable: it keys the fake salts that stop login enumeration. |
 | `UBS_BIND` | `0.0.0.0:8080` | API listen address. |
@@ -269,8 +271,10 @@ How many users one server holds, what runs out first and what to tune is in
 
 - **One process.** The database is a file that one server process owns, and
   push notifications go from that process's writes straight to its WebSocket
-  connections, so the server doesn't run as several replicas. Scale it up
-  (faster disk and CPUs), not out.
+  connections, so with `UBS_STORE=sqlite` the server doesn't run as several
+  replicas. Scale it up (faster disk and CPUs), or out: in cells behind a
+  router, or as stateless servers in front of a storage service
+  (`UBS_STORE=remote`), where each keeps its own rate limits.
 - **Quotas** count each record's payload plus 128 bytes, so empty tombstones
   are not free and an account cannot fill the database with them.
 - **Rate limits** are per client address and kept in memory. Behind a load

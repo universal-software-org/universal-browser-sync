@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ubs-cli", "crates/ubs-crypto", "crates/ubs-proto", "crates/ubs-server", "crates/ubs-store-proto", "crates/ubs-wasm"]
+members = ["crates/ubs-cli", "crates/ubs-crypto", "crates/ubs-proto", "crates/ubs-server", "crates/ubs-store-proto", "crates/ubs-store-conformance", "crates/ubs-wasm"]
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -14,6 +14,7 @@ version = "0.1.0"
 ubs-crypto = { path = "crates/ubs-crypto" }
 ubs-proto = { path = "crates/ubs-proto" }
 ubs-store-proto = { path = "crates/ubs-store-proto" }
+ubs-store-conformance = { path = "crates/ubs-store-conformance" }
 ubs-cli = { path = "crates/ubs-cli" }
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 base64 = "0.23"
@@ -30,6 +31,7 @@ sha2 = "0.11"
 thiserror = "2"
 anyhow = "1"
 governor = "0.10"
+futures-util = "0.3"
 axum = { version = "0.8", features = ["ws"] }
 ciborium = "0.2"
 clap = { version = "4", features = ["derive", "env"] }

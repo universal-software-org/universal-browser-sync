@@ -2,10 +2,10 @@ use ubs_proto::{Command, PushMessage};
 use uuid::Uuid;
 
 use super::SqliteStore;
-use crate::config::Limits;
 use crate::error::{ApiError, ApiResult};
 use crate::push::Event;
 use crate::routes::now_ms;
+use crate::store::CommandLimits;
 use crate::store::{CommandStore, Committed};
 
 impl CommandStore for SqliteStore {
@@ -15,7 +15,7 @@ impl CommandStore for SqliteStore {
         sender: Uuid,
         target: Uuid,
         payload: &[u8],
-        limits: &Limits,
+        limits: CommandLimits,
     ) -> ApiResult<Committed<Uuid>> {
         let now = now_ms();
         let mut tx = self.write_account(account_id).await?;

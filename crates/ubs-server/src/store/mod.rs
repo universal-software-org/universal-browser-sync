@@ -4,38 +4,80 @@
 //! backend, so a backend can use its native locking and bulk statements and a
 //! request costs the same round trips as hand-written SQL would.
 //!
-//! `Store` is a type alias for the one backend, SQLite, so calls are static
-//! and inlinable. A second backend would turn it into an enum forwarding each
-//! method; nothing outside this module would change.
+//! [`Store`] is one of two backends: SQLite in this process, or a storage
+//! service elsewhere that speaks [`ubs_store_proto::wire`] (see
+//! [`RemoteStore`]). Every method's signature is listed once, in `methods.rs`,
+//! which forwards it to either backend and serves it for `store-serve`.
 //!
 //! Write methods return [`Committed`]: their result plus the push events the
 //! write produced, for [`crate::bus::Bus`] to deliver once the transaction
 //! has committed.
 
-pub mod rules;
+mod methods;
+mod remote;
 mod sqlite;
+
+use std::path::Path;
 
 use ubs_proto::{
     AccountKeys, CollectionInfo, Command, Device, KdfParams, NewPassphrase, PairingJoined,
-    PairingResult, PairingStatus, Record, RecordOrder, RecordUpload,
+    PairingResult, PairingStatus, RecordOrder, RecordUpload,
 };
-use ubs_store_proto::AccountExport;
+use ubs_store_proto::{AccountExport, StoreError};
 use uuid::Uuid;
 
+pub(crate) use methods::serve_methods;
+pub use remote::RemoteStore;
 pub use sqlite::{MIGRATOR, SqliteStore};
+pub use ubs_store_proto::rules;
+pub use ubs_store_proto::{
+    AccountSummary, CommandLimits, Committed, LoginRow, PurgeReport, RecordRead, RecoveryRow,
+    Totals,
+};
 
 use crate::auth::DeviceAuth;
-use crate::config::Limits;
 use crate::error::ApiResult;
-use crate::push::Event;
 
-pub type Store = SqliteStore;
+/// The storage backend.
+#[derive(Clone)]
+pub enum Store {
+    Sqlite(SqliteStore),
+    Remote(RemoteStore),
+}
 
-/// The result of a committed write and the events it produced.
-#[must_use = "events must be published"]
-pub struct Committed<T> {
-    pub value: T,
-    pub events: Vec<Event>,
+impl Store {
+    /// Opens a SQLite database (see [`SqliteStore::connect`]).
+    pub async fn connect(path: impl AsRef<Path>, readers: u32) -> anyhow::Result<Self> {
+        SqliteStore::connect(path, readers).await.map(Store::Sqlite)
+    }
+
+    /// The SQLite backend, if this is one.
+    pub fn sqlite(&self) -> Option<&SqliteStore> {
+        match self {
+            Store::Sqlite(s) => Some(s),
+            Store::Remote(_) => None,
+        }
+    }
+
+    /// A consistent copy of the database, for SQLite only: a storage service
+    /// backs itself up.
+    pub async fn backup_to(&self, path: &Path) -> ApiResult<()> {
+        match self {
+            Store::Sqlite(s) => s.backup_to(path).await,
+            Store::Remote(_) => Err(StoreError::Unsupported(
+                "a remote store backs itself up; UBS_BACKUP_DIR needs UBS_STORE=sqlite".into(),
+            )
+            .into()),
+        }
+    }
+
+    /// Closes every connection, as tests do to simulate a lost database.
+    #[doc(hidden)]
+    pub async fn close(&self) {
+        if let Store::Sqlite(s) = self {
+            s.close().await;
+        }
+    }
 }
 
 /// An account to create at sign-up.
@@ -50,55 +92,14 @@ pub struct NewAccount<'a> {
     pub wrapped_ak_recovery: &'a [u8],
 }
 
-pub struct LoginRow {
-    pub account_id: Uuid,
-    pub auth_hash: String,
-    pub wrapped_ak: Vec<u8>,
-}
-
-pub struct RecoveryRow {
-    pub account_id: Uuid,
-    pub recovery_auth_hash: String,
-    pub wrapped_ak_recovery: Vec<u8>,
-}
-
-pub struct RecordRead {
-    pub last_modified: i64,
-    pub tombstones_purged_until: i64,
-    pub restored_until: i64,
-    pub epoch: String,
-    pub records: Vec<Record>,
-}
-
 /// One upload to a collection.
+#[derive(Clone, Copy)]
 pub struct Upload<'a> {
     pub account_id: Uuid,
     pub device_id: Uuid,
     pub collection: &'a str,
     pub if_unmodified_since: Option<i64>,
     pub default_quota_bytes: i64,
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct PurgeReport {
-    pub records: u64,
-    pub commands: u64,
-    pub pairing_channels: u64,
-}
-
-#[derive(Debug)]
-pub struct AccountSummary {
-    pub login: String,
-    pub devices: i64,
-    pub used_bytes: i64,
-    pub quota_bytes: Option<i64>,
-    pub created: String,
-}
-
-pub struct Totals {
-    pub accounts: i64,
-    pub devices: i64,
-    pub stored_bytes: i64,
 }
 
 pub trait AccountStore {
@@ -231,7 +232,7 @@ pub trait CommandStore {
         sender: Uuid,
         target: Uuid,
         payload: &[u8],
-        limits: &Limits,
+        limits: CommandLimits,
     ) -> impl Future<Output = ApiResult<Committed<Uuid>>> + Send;
     fn list_commands(
         &self,
@@ -327,10 +328,6 @@ pub trait OpsStore {
     /// Gives one account a new sync epoch, after restoring only that account.
     /// False if no account has this login.
     fn start_account_epoch(&self, login: &str) -> impl Future<Output = ApiResult<bool>> + Send;
-    /// Writes a consistent copy of the database to `path`, which must not
-    /// exist, marked as a backup so a server started on it gives every account
-    /// a new sync epoch.
-    fn backup_to(&self, path: &std::path::Path) -> impl Future<Output = ApiResult<()>> + Send;
 }
 
 /// Moving an account to another cell: freeze it, copy it with

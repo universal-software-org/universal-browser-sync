@@ -35,7 +35,8 @@ metadata (how much, when) but not content.
 | `crates/ubs-crypto` | Key derivation, record encryption, device pairing. Pure Rust, the single source of truth for cryptography. |
 | `crates/ubs-wasm` | `ubs-crypto` compiled with wasm-bindgen for the extension. Parity tests check it matches native output. |
 | `crates/ubs-proto` | Wire types shared by server and clients (serde, plus OpenAPI schemas behind a feature). |
-| `crates/ubs-store-proto` | What a storage backend holds, as the account export that moves accounts between cells. |
+| `crates/ubs-store-proto` | The storage protocol: the account export that moves accounts between cells, the rules every backend applies, and the wire protocol a server uses to reach a storage service in another process. |
+| `crates/ubs-store-conformance` | Black-box checks that any storage service must pass before it carries accounts. |
 | `crates/ubs-server` | The sync server: axum, sqlx, SQLite. |
 | `crates/ubs-cli` | Rust client library and the `ubs` command-line client. Doubles as a second device in end-to-end tests. |
 | `extension/` | The browser extension. One codebase builds `chrome-mv3` and `firefox-mv3`. |
@@ -82,12 +83,14 @@ everything that reads or writes the database goes through the traits in
 `store/mod.rs` (`AccountStore`, `RecordStore`, ...). Each method is one use
 case and runs its whole transaction inside the backend, so a backend can use
 its own locking and bulk statements and a request costs no extra round trips.
-`Store` is an alias for the one backend, `store/sqlite`, so calls are static. A
-second backend would implement the same traits and turn `Store` into an enum
-forwarding to them, with no change outside `store/`. Rules every backend must
-apply the same way (monotonic timestamps, quota accounting) live in
-`store/rules.rs`. CI fails if `sqlx` appears outside `store/`, `bus/` and
-`error.rs`.
+`Store` is one of two backends: `store/sqlite`, in the server's process, or
+`store/remote`, a storage service in another process that speaks the wire
+protocol in `ubs-store-proto` (`UBS_STORE=remote`). Each storage method is
+listed once, in `store/methods.rs`, which forwards it to either backend and
+serves it for `ubs-server store-serve`, the reference storage service on
+SQLite. Rules every backend must apply the same way (monotonic timestamps,
+quota accounting) live in `ubs_store_proto::rules`. CI fails if `sqlx` appears
+outside `store/`, `bus/` and `error.rs`.
 
 **Data model** (`migrations/`):
 
@@ -238,6 +241,22 @@ hashed, and the sync epoch belongs to the account, so nothing is signed in to or
 uploaded again. Export and import are storage operations, so the same steps
 move an account to a different kind of backend. The single-server default is
 cell `c1`.
+
+## A remote store
+
+With `UBS_STORE=remote`, a server keeps nothing itself, so any number of them
+can run in front of one storage service: a cell that grows by adding servers
+instead of moving accounts out. Each storage method is one CBOR request
+(`POST /store/v1/{name}`) and one transaction in the service. Its reply carries
+the write's push events, which the server delivers to its own connections; the
+service also sends them on its event stream (`GET /store/v1/events`), tagged
+with the server that wrote them, so every other server delivers them too.
+
+`ubs-server store-serve` serves a SQLite database this way. It is the
+reference the conformance checks (`ubs-store-conformance`) run against, and it
+lets the stateless servers be tested. A service built for scale, on a database
+that replicates, implements the same protocol, passes the same checks, and
+receives accounts from SQLite cells by the usual move.
 
 ## Deployment
 

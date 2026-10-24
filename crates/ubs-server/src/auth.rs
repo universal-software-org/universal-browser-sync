@@ -12,18 +12,13 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use uuid::Uuid;
 
 use crate::AppState;
 use crate::error::ApiError;
 use crate::store::{DeviceStore, Store};
 
 /// The authenticated device behind a request's bearer token.
-#[derive(Debug, Clone, Copy)]
-pub struct DeviceAuth {
-    pub account_id: Uuid,
-    pub device_id: Uuid,
-}
+pub use ubs_store_proto::DeviceAuth;
 
 impl FromRequestParts<AppState> for DeviceAuth {
     type Rejection = ApiError;

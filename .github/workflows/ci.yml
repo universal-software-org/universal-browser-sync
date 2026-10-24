@@ -22,6 +22,10 @@ jobs:
       - name: Database access stays behind the store
         run: "! grep -rl sqlx crates/ubs-server/src | grep -vE '^crates/ubs-server/src/(store/|bus/|error\\.rs$)'"
       - run: cargo test --workspace --release
+      # The same API scenarios, with the server reaching its store through store-serve.
+      - run: cargo test -p ubs-server --test api --release
+        env:
+          UBS_TEST_STORE: remote
       - run: wasm-pack test --node --release crates/ubs-wasm
 
   coverage:

@@ -14,7 +14,6 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
-use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use ubs_proto::{ClientMessage, PushMessage};
 use uuid::Uuid;
@@ -35,30 +34,7 @@ const CLOSE_REVOKED: u16 = 4403;
 const CLOSE_MOVED: u16 = 4421;
 const CLOSE_TOO_MANY: u16 = 4429;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Event {
-    pub account: Uuid,
-    /// Only this device should receive it.
-    pub target: Option<Uuid>,
-    /// Every device except this one (typically the writer) should receive it.
-    pub exclude: Option<Uuid>,
-    pub message: PushMessage,
-}
-
-impl Event {
-    pub fn to_account(account: Uuid, message: PushMessage) -> Self {
-        Event {
-            account,
-            target: None,
-            exclude: None,
-            message,
-        }
-    }
-
-    fn is_for(&self, device: Uuid) -> bool {
-        self.target.is_none_or(|t| t == device) && self.exclude != Some(device)
-    }
-}
+pub use ubs_store_proto::Event;
 
 /// Fan-out of events to WebSocket connections.
 #[derive(Default)]

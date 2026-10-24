@@ -2,7 +2,8 @@
 //! port, and the real client (`ubs_client`) doing real encryption.
 //!
 //! Every scenario gets a fresh SQLite database in a temporary directory, which
-//! is removed when the run ends.
+//! is removed when the run ends. With `UBS_TEST_STORE=remote`, the server
+//! reaches it through `store-serve` instead, as a stateless server would.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -69,6 +70,31 @@ fn past() -> i64 {
     now_ms() - 1000
 }
 
+/// `store-serve`'s token in tests.
+const STORE_TOKEN: &str = "store-token-store-token-store-token";
+
+/// `store` itself, or with `UBS_TEST_STORE=remote` a remote store serving it.
+async fn served(store: &Store) -> Store {
+    if std::env::var("UBS_TEST_STORE").as_deref() != Ok("remote") {
+        return store.clone();
+    }
+    remote(&store_serve(store).await)
+}
+
+/// Serves `store` as `ubs-server store-serve` does; returns its URL.
+async fn store_serve(store: &Store) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = ubs_server::store_serve::store_app(store.clone(), STORE_TOKEN);
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    url
+}
+
+/// A new server's store, at `store-serve`'s `url`.
+fn remote(url: &str) -> Store {
+    Store::Remote(ubs_server::store::RemoteStore::new(url, STORE_TOKEN))
+}
+
 /// The admin API's token in tests.
 const ADMIN_TOKEN: &str = "admin-token-admin-token-admin-token";
 
@@ -95,8 +121,13 @@ impl TestServer {
     }
 
     async fn serve_with(store: Store, settings: Settings) -> TestServer {
+        Self::serve_on(served(&store).await, store, settings).await
+    }
+
+    /// Serves from `backend`, which keeps its data in `store`.
+    async fn serve_on(backend: Store, store: Store, settings: Settings) -> TestServer {
         let header_timeout = settings.limits.request_header_timeout;
-        let state = AppState::new(store.clone(), settings);
+        let state = AppState::new(backend, settings);
         let admin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let admin_url = format!("http://{}", admin.local_addr().unwrap());
         let admin_app = ubs_server::admin_api::admin_app(state.clone(), ADMIN_TOKEN);
@@ -110,7 +141,11 @@ impl TestServer {
             header_timeout,
             std::future::pending(),
         ));
-        let db = store.pool().clone();
+        let db = store
+            .sqlite()
+            .expect("tests start on SQLite")
+            .pool()
+            .clone();
         TestServer {
             url,
             admin_url,
@@ -196,6 +231,11 @@ async fn api() {
     scenario("signup, login and unlock", signup_login_and_unlock(&dbs)).await;
     scenario("tokens name the cell", tokens_name_the_cell(&dbs)).await;
     scenario("accounts move between cells", accounts_move(&dbs)).await;
+    scenario(
+        "servers share a remote store",
+        servers_share_a_remote_store(&dbs),
+    )
+    .await;
     scenario(
         "prelogin hides account existence",
         prelogin_hides_account_existence(&dbs),
@@ -905,7 +945,7 @@ async fn backup_and_restore(dbs: &Databases) {
         "SELECT (SELECT count(*) FROM records), (SELECT sync_epoch FROM accounts),
                 (SELECT restored_until FROM collections WHERE name = 'bookmarks')",
     )
-    .fetch_one(restored.pool())
+    .fetch_one(restored.sqlite().unwrap().pool())
     .await
     .unwrap();
     assert_eq!(
@@ -2460,6 +2500,47 @@ fn admin(srv: &TestServer, method: reqwest::Method, path: &str) -> reqwest::Requ
 }
 
 /// The close code and reason the server ends a push channel with.
+/// Stateless servers in front of one store: what a device writes through one
+/// reaches the push channels on every server, once.
+async fn servers_share_a_remote_store(dbs: &Databases) {
+    let db = dbs.fresh_db().await;
+    let url = store_serve(&db).await;
+    let one = TestServer::serve_on(remote(&url), db.clone(), test_settings(test_limits())).await;
+    let two = TestServer::serve_on(remote(&url), db, test_settings(test_limits())).await;
+    let login = "shared@example.com";
+    let a = one.signup(login).await;
+    let b = Session::login(two.client(), login, PASS, device("on two"))
+        .await
+        .unwrap();
+    let c = Session::login(one.client(), login, PASS, device("on one"))
+        .await
+        .unwrap();
+    let (mut wa, mut wb, mut wc) = (
+        push_channel(&a).await,
+        push_channel(&b).await,
+        push_channel(&c).await,
+    );
+
+    a.push("tabs", &[rec("t", "1")], None).await.unwrap();
+    let changed = Some(PushMessage::Changed {
+        collections: vec!["tabs".into()],
+    });
+    // The other server hears it from the store's event stream...
+    assert_eq!(next_push(&mut wb).await, changed);
+    // ...and the writer's own server from the write, not again from the stream.
+    assert_eq!(next_push(&mut wc).await, changed);
+    assert_silent(&mut wc).await;
+    assert_silent(&mut wa).await;
+
+    // Both see the same data, and a revocation through one signs out a device on the other.
+    assert_eq!(ids(&b.pull("tabs", 0, None).await.unwrap().records), ["t"]);
+    c.client
+        .revoke_device(&b.device_id.to_string())
+        .await
+        .unwrap();
+    assert_eq!(next_push(&mut wb).await, Some(PushMessage::DeviceRevoked));
+}
+
 async fn push_close(ws: &mut Ws) -> (u16, String) {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {

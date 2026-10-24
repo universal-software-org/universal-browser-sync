@@ -132,7 +132,8 @@ The server (`ubs-server`), the extension and `ubs-wasm` are
 run a modified version as a network service, you must offer its source to that
 service's users.
 
-The protocol, crypto, client and storage-format crates (`ubs-proto`,
-`ubs-crypto`, `ubs-cli`, `ubs-store-proto`) are [Apache-2.0](LICENSE-APACHE),
-so other clients and tools can build on them under any license. Contributions to a crate are accepted under that crate's
+The protocol, crypto, client and storage-protocol crates (`ubs-proto`,
+`ubs-crypto`, `ubs-cli`, `ubs-store-proto`, `ubs-store-conformance`) are
+[Apache-2.0](LICENSE-APACHE), so other clients, tools and storage services can
+build on them under any license. Contributions to a crate are accepted under that crate's
 license.

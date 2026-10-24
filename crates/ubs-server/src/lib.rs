@@ -18,6 +18,7 @@ pub mod push;
 pub mod routes;
 pub mod serve;
 pub mod store;
+pub mod store_serve;
 pub mod version;
 
 use std::sync::Arc;
@@ -36,9 +37,7 @@ pub use config::Settings;
 pub use serve::serve;
 pub use store::{MIGRATOR, Store};
 
-/// Storage charged per record on top of its payload, for the row and its ID.
-/// Without it, empty tombstones would be free and could fill the database.
-pub const RECORD_OVERHEAD_BYTES: i64 = 128;
+pub use ubs_store_proto::rules::RECORD_OVERHEAD_BYTES;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -53,7 +52,7 @@ pub struct AppState {
 impl AppState {
     pub fn new(store: Store, settings: Settings) -> Self {
         let hub = Arc::new(push::Hub::default());
-        let bus = bus::Bus::start(&hub);
+        let bus = bus::Bus::start(&hub, &store);
         let limits = limits::RateLimits::new(
             settings.limits.auth_requests_per_minute,
             settings.limits.requests_per_minute,

@@ -43,7 +43,7 @@ pub async fn send(
             auth.device_id,
             target,
             &upload.payload,
-            limits,
+            limits.commands(),
         )
         .await?;
     let id = state.publish(committed).await;

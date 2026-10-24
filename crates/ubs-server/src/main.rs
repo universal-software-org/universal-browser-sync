@@ -6,7 +6,8 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 use ubs_server::config::{Limits, Registration};
-use ubs_server::{AppState, Settings, Store, admin, admin_api, backup, maintenance};
+use ubs_server::store::RemoteStore;
+use ubs_server::{AppState, Settings, Store, admin, admin_api, backup, maintenance, store_serve};
 
 #[derive(Parser)]
 #[command(version, about = "Universal Browser Sync server")]
@@ -18,7 +19,10 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Open (or create) the database, run migrations and serve the API.
-    Serve(ServeArgs),
+    Serve(Box<ServeArgs>),
+    /// Serve the database to sync servers with UBS_STORE=remote, so several
+    /// can share it. Keep it private.
+    StoreServe(StoreServeArgs),
     /// Print the OpenAPI document as JSON.
     Openapi,
     /// Exit successfully if the server on this machine answers /healthz (it
@@ -102,12 +106,53 @@ enum AdminCommand {
 /// Where the image keeps its database (its `/data` volume).
 const DEFAULT_DATABASE: &str = "/data/ubs.db";
 
+/// Where a server keeps accounts.
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum StoreKind {
+    /// The SQLite database at UBS_DATABASE.
+    Sqlite,
+    /// A storage service at UBS_STORE_URL (`ubs-server store-serve`, or
+    /// another implementation of the storage protocol).
+    Remote,
+}
+
 #[derive(clap::Args)]
-struct ServeArgs {
-    /// The SQLite database file. Created, with its directory's write-ahead
-    /// log beside it, if it doesn't exist.
+struct StoreServeArgs {
     #[arg(long, env = "UBS_DATABASE", default_value = DEFAULT_DATABASE)]
     database: PathBuf,
+    #[arg(long, env = "UBS_STORE_BIND", default_value = "127.0.0.1:8090")]
+    bind: SocketAddr,
+    /// At least 32 characters; what servers send as UBS_STORE_TOKEN.
+    #[arg(long, env = "UBS_STORE_TOKEN", hide_env_values = true)]
+    store_token: String,
+    #[arg(long, env = "UBS_DB_READERS", default_value_t = 8)]
+    db_readers: u32,
+    /// Back up the database into this directory (see `admin backup`). Unset: no backups.
+    #[arg(long, env = "UBS_BACKUP_DIR")]
+    backup_dir: Option<PathBuf>,
+    #[arg(long, env = "UBS_BACKUP_EVERY_HOURS", default_value_t = 24)]
+    backup_every_hours: u64,
+    #[arg(long, env = "UBS_BACKUP_KEEP", default_value_t = 14)]
+    backup_keep: usize,
+    #[arg(long, env = "UBS_LOG_JSON")]
+    log_json: bool,
+}
+
+#[derive(clap::Args)]
+struct ServeArgs {
+    /// Where accounts are kept.
+    #[arg(long, env = "UBS_STORE", value_enum, default_value = "sqlite")]
+    store: StoreKind,
+    /// The SQLite database file, with UBS_STORE=sqlite. Created, with its
+    /// directory's write-ahead log beside it, if it doesn't exist.
+    #[arg(long, env = "UBS_DATABASE", default_value = DEFAULT_DATABASE)]
+    database: PathBuf,
+    /// The storage service, with UBS_STORE=remote, e.g. http://store:8090.
+    #[arg(long, env = "UBS_STORE_URL")]
+    store_url: Option<String>,
+    /// The storage service's token, with UBS_STORE=remote.
+    #[arg(long, env = "UBS_STORE_TOKEN", hide_env_values = true)]
+    store_token: Option<String>,
     #[arg(long, env = "UBS_BIND", default_value = "0.0.0.0:8080")]
     bind: SocketAddr,
     /// At least 32 characters; keys the fake salts returned for unknown logins.
@@ -178,7 +223,8 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", ubs_server::openapi().to_pretty_json()?);
             Ok(())
         }
-        Command::Serve(args) => serve(args).await,
+        Command::Serve(args) => serve(*args).await,
+        Command::StoreServe(args) => serve_store(args).await,
         Command::Healthcheck { bind } => ubs_server::serve::check_health(bind).await,
         Command::Admin {
             database,
@@ -253,10 +299,10 @@ async fn run_admin(
     Ok(())
 }
 
-async fn serve(args: ServeArgs) -> anyhow::Result<()> {
+fn init_logging(json: bool) {
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("info,tower_http=info"));
-    if args.log_json {
+    if json {
         tracing_subscriber::fmt()
             .with_env_filter(filter)
             .json()
@@ -264,6 +310,31 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     } else {
         tracing_subscriber::fmt().with_env_filter(filter).init();
     }
+}
+
+async fn serve_store(args: StoreServeArgs) -> anyhow::Result<()> {
+    init_logging(args.log_json);
+    anyhow::ensure!(
+        args.store_token.len() >= store_serve::MIN_TOKEN_LEN,
+        "UBS_STORE_TOKEN must be at least {} characters",
+        store_serve::MIN_TOKEN_LEN
+    );
+    let store = Store::connect(&args.database, args.db_readers).await?;
+    if let Some(dir) = args.backup_dir {
+        let every = Duration::from_secs(args.backup_every_hours.max(1) * 3600);
+        tracing::info!(dir = %dir.display(), hours = args.backup_every_hours, keep = args.backup_keep, "backing up");
+        backup::spawn(store.clone(), dir, every, args.backup_keep.max(1));
+    }
+    let listener = tokio::net::TcpListener::bind(args.bind).await?;
+    tracing::info!(addr = %args.bind, "serving the store");
+    axum::serve(listener, store_serve::store_app(store, &args.store_token))
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    Ok(())
+}
+
+async fn serve(args: ServeArgs) -> anyhow::Result<()> {
+    init_logging(args.log_json);
     check_server_secret(&args.server_secret)?;
     anyhow::ensure!(
         ubs_proto::cell::is_valid(&args.cell_id),
@@ -294,7 +365,26 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         (_, true) => {}
     }
 
-    let db = Store::connect(&args.database, args.db_readers).await?;
+    let db = match args.store {
+        StoreKind::Sqlite => Store::connect(&args.database, args.db_readers).await?,
+        StoreKind::Remote => {
+            let url = args
+                .store_url
+                .as_deref()
+                .context("UBS_STORE=remote needs UBS_STORE_URL")?;
+            let token = args
+                .store_token
+                .as_deref()
+                .context("UBS_STORE=remote needs UBS_STORE_TOKEN")?;
+            anyhow::ensure!(
+                args.backup_dir.is_none(),
+                "UBS_BACKUP_DIR needs UBS_STORE=sqlite: back up the storage service instead"
+            );
+            let store = Store::Remote(RemoteStore::new(url, token));
+            tracing::info!(url, "using a remote store");
+            store
+        }
+    };
     let settings = Settings {
         cell: args.cell_id,
         server_secret: args.server_secret.into_bytes(),

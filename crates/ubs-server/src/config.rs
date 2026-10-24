@@ -56,6 +56,17 @@ pub struct Limits {
     pub invite_failures_per_minute: u32,
 }
 
+impl Limits {
+    /// The limits on a device's queue of commands.
+    pub fn commands(&self) -> crate::store::CommandLimits {
+        crate::store::CommandLimits {
+            max_pending_commands: self.max_pending_commands,
+            max_pending_command_bytes: self.max_pending_command_bytes,
+            command_ttl_secs: self.command_ttl_secs,
+        }
+    }
+}
+
 impl Default for Limits {
     fn default() -> Self {
         Limits {

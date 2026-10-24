@@ -1826,6 +1826,7 @@ dependencies = [
  "bytes",
  "encoding_rs",
  "futures-core",
+ "futures-util",
  "h2",
  "http",
  "http-body",
@@ -1848,12 +1849,14 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "tower",
  "tower-http 0.6.11",
  "tower-service",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-streams",
  "web-sys",
 ]
 
@@ -2854,6 +2857,7 @@ dependencies = [
  "hyper-util",
  "reqwest",
  "serde",
+ "serde_bytes",
  "serde_json",
  "sha2 0.11.1",
  "sqlx",
@@ -2867,9 +2871,21 @@ dependencies = [
  "ubs-cli",
  "ubs-crypto",
  "ubs-proto",
+ "ubs-store-conformance",
  "ubs-store-proto",
  "utoipa",
  "utoipa-axum",
+ "uuid",
+]
+
+[[package]]
+name = "ubs-store-conformance"
+version = "0.1.0"
+dependencies = [
+ "serde_bytes",
+ "tokio",
+ "ubs-proto",
+ "ubs-store-proto",
  "uuid",
 ]
 
@@ -2878,8 +2894,13 @@ name = "ubs-store-proto"
 version = "0.1.0"
 dependencies = [
  "ciborium",
+ "futures-util",
+ "reqwest",
  "serde",
  "serde_bytes",
+ "thiserror",
+ "tokio",
+ "ubs-proto",
  "uuid",
 ]
 
@@ -3154,6 +3175,19 @@ name = "wasm-bindgen-test-shared"
 version = "0.2.129"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4f692aa943ccd88363733b77063f32cfed5bc6cbea8e6e8b251b302f881606fe"
+
+[[package]]
+name = "wasm-streams"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d1ec4f6517c9e11ae630e200b2b65d193279042e28edd4a2cda233e46670bbb"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
 
 [[package]]
 name = "web-sys"

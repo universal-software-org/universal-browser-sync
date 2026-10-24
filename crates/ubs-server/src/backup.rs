@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Context;
 
-use crate::store::{OpsStore, Store};
+use crate::store::Store;
 
 const PREFIX: &str = "ubs-";
 const SUFFIX: &str = ".db";

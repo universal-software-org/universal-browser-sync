@@ -2,6 +2,8 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
+use ubs_store_proto::StoreError;
+use ubs_store_proto::wire::CONFLICT_CODES;
 
 /// Error body for every non-2xx response: a stable machine-readable `error`
 /// code plus a human-readable `message`.
@@ -81,6 +83,64 @@ impl ApiError {
                 (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type")
             }
             ApiError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+        }
+    }
+}
+
+/// A backend's error, as clients see it.
+impl From<StoreError> for ApiError {
+    fn from(e: StoreError) -> Self {
+        match e {
+            StoreError::BadRequest { message, .. } => ApiError::bad_request(message),
+            StoreError::Unauthorized => ApiError::Unauthorized,
+            StoreError::InvalidCredentials => ApiError::InvalidCredentials,
+            StoreError::InvalidInvite => ApiError::InvalidInvite,
+            StoreError::QuotaExceeded => ApiError::QuotaExceeded,
+            StoreError::Busy => ApiError::Busy,
+            StoreError::AccountMoving => ApiError::AccountMoving,
+            StoreError::AccountMoved(cell) => ApiError::AccountMoved(cell),
+            StoreError::NotFound => ApiError::NotFound,
+            StoreError::Conflict { code, message } => {
+                let code = CONFLICT_CODES
+                    .iter()
+                    .find(|c| **c == code)
+                    .copied()
+                    .unwrap_or("conflict");
+                ApiError::Conflict(code, message)
+            }
+            StoreError::PreconditionFailed => ApiError::PreconditionFailed,
+            StoreError::Unsupported(message) => ApiError::BadRequest("unsupported", message),
+            StoreError::Internal(message) => {
+                ApiError::Internal(anyhow::anyhow!("storage: {message}"))
+            }
+        }
+    }
+}
+
+/// What `store-serve` answers for a failed operation.
+impl From<ApiError> for StoreError {
+    fn from(e: ApiError) -> Self {
+        match e {
+            ApiError::BadRequest(code, message) => StoreError::BadRequest {
+                code: code.into(),
+                message,
+            },
+            ApiError::Unauthorized => StoreError::Unauthorized,
+            ApiError::InvalidCredentials => StoreError::InvalidCredentials,
+            ApiError::InvalidInvite => StoreError::InvalidInvite,
+            ApiError::QuotaExceeded => StoreError::QuotaExceeded,
+            ApiError::Busy => StoreError::Busy,
+            ApiError::AccountMoving => StoreError::AccountMoving,
+            ApiError::AccountMoved(cell) => StoreError::AccountMoved(cell),
+            ApiError::NotFound => StoreError::NotFound,
+            ApiError::Conflict(code, message) => StoreError::conflict(code, message),
+            ApiError::PreconditionFailed => StoreError::PreconditionFailed,
+            ApiError::Internal(e) => {
+                tracing::error!(error = %e, "storage operation failed");
+                StoreError::Internal(e.to_string())
+            }
+            // Request-level errors no storage operation returns.
+            other => StoreError::Internal(other.to_string()),
         }
     }
 }

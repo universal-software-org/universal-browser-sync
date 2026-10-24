@@ -1,6 +1,6 @@
 [package]
 name = "ubs-store-proto"
-description = "What a Universal Browser Sync storage backend holds, and how accounts move between backends"
+description = "The storage protocol of Universal Browser Sync: what a backend holds, its rules, and how a server reaches it"
 edition.workspace = true
 license = "Apache-2.0"
 version.workspace = true
@@ -8,10 +8,16 @@ version.workspace = true
 [lints]
 workspace = true
 
+[features]
+client = ["dep:reqwest", "dep:tokio", "dep:futures-util"]
+
 [dependencies]
+ubs-proto.workspace = true
+ciborium.workspace = true
 serde.workspace = true
 serde_bytes.workspace = true
+thiserror.workspace = true
 uuid.workspace = true
-
-[dev-dependencies]
-ciborium.workspace = true
+futures-util = { workspace = true, optional = true }
+reqwest = { workspace = true, features = ["stream"], optional = true }
+tokio = { workspace = true, optional = true }

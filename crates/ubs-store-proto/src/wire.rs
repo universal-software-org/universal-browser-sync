@@ -1,0 +1,508 @@
+//! The wire protocol between a sync server and a storage backend in another
+//! process.
+//!
+//! Every storage operation is a [`Method`]: a request struct in [`call`],
+//! sent as CBOR in the body of `POST /store/v1/{NAME}` with
+//! `Authorization: Bearer <token>`. The answer is always `200` with a CBOR
+//! [`Reply`]: the operation's result and the push events its write produced,
+//! or the [`StoreError`] it failed with. Any other status is the transport's
+//! (`401` for a wrong token, `404` for an unknown method, `400` for a body
+//! that doesn't decode).
+//!
+//! A server names itself with `X-Store-Replica: <uuid>`. Every committed
+//! write's events go out on `GET /store/v1/events` to every server, tagged
+//! with the replica that wrote them: it delivered them already, from the
+//! reply, and skips them. The stream is [frames](encode_frame) of
+//! [`Published`], with an empty frame as a keepalive at least every
+//! [`KEEPALIVE_SECS`].
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use ubs_proto::{KdfParams, PushMessage, RecordUpload};
+use uuid::Uuid;
+
+use crate::AccountExport;
+
+/// The header naming the server that sends a request.
+pub const REPLICA_HEADER: &str = "X-Store-Replica";
+
+/// The most seconds between frames on the event stream.
+pub const KEEPALIVE_SECS: u64 = 15;
+
+/// A storage operation.
+pub trait Method: Serialize + DeserializeOwned + Send + 'static {
+    /// Its path segment, `POST /store/v1/{NAME}`.
+    const NAME: &'static str;
+    type Output: Serialize + DeserializeOwned + Send + 'static;
+}
+
+/// What a method answers.
+pub type Reply<T> = Result<Committed<T>, StoreError>;
+
+/// The result of a committed write and the events it produced. Reads produce none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[must_use = "events must be published"]
+pub struct Committed<T> {
+    pub value: T,
+    pub events: Vec<Event>,
+}
+
+impl<T> Committed<T> {
+    /// A result with no events.
+    pub fn quiet(value: T) -> Self {
+        Committed {
+            value,
+            events: vec![],
+        }
+    }
+}
+
+/// A push message for some of an account's devices.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    pub account: Uuid,
+    /// Only this device should receive it.
+    pub target: Option<Uuid>,
+    /// Every device except this one (typically the writer) should receive it.
+    pub exclude: Option<Uuid>,
+    pub message: PushMessage,
+}
+
+impl Event {
+    pub fn to_account(account: Uuid, message: PushMessage) -> Self {
+        Event {
+            account,
+            target: None,
+            exclude: None,
+            message,
+        }
+    }
+
+    pub fn is_for(&self, device: Uuid) -> bool {
+        self.target.is_none_or(|t| t == device) && self.exclude != Some(device)
+    }
+}
+
+/// Events on the stream, from one committed write.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Published {
+    /// The replica whose request wrote them, if it named itself.
+    pub origin: Option<Uuid>,
+    pub events: Vec<Event>,
+}
+
+/// A frame on the event stream: a 4-byte big-endian length, then that many
+/// bytes of CBOR. Zero length is a keepalive.
+pub fn encode_frame(published: &Published) -> Vec<u8> {
+    let mut buf = vec![0; 4];
+    ciborium::into_writer(published, &mut buf).expect("CBOR into a Vec");
+    let len = u32::try_from(buf.len() - 4).expect("frame under 4 GiB");
+    buf[..4].copy_from_slice(&len.to_be_bytes());
+    buf
+}
+
+/// Takes the first whole frame off `buf`: `None` until one has arrived,
+/// `Some(None)` for a keepalive.
+pub fn decode_frame(buf: &mut Vec<u8>) -> Option<Result<Option<Published>, String>> {
+    let len = u32::from_be_bytes(buf.get(..4)?.try_into().ok()?) as usize;
+    if buf.len() < 4 + len {
+        return None;
+    }
+    let frame: Vec<u8> = buf.drain(..4 + len).skip(4).collect();
+    if frame.is_empty() {
+        return Some(Ok(None));
+    }
+    Some(
+        ciborium::from_reader(frame.as_slice())
+            .map(Some)
+            .map_err(|e| e.to_string()),
+    )
+}
+
+/// Why a storage operation failed. A backend answers with these, never with
+/// its own database's errors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum StoreError {
+    #[error("{message}")]
+    BadRequest { code: String, message: String },
+    /// No device has this token.
+    #[error("missing or invalid device token")]
+    Unauthorized,
+    #[error("invalid login or passphrase")]
+    InvalidCredentials,
+    #[error("a valid invite code is required to sign up on this server")]
+    InvalidInvite,
+    #[error("storage quota exceeded")]
+    QuotaExceeded,
+    /// Contention: the caller should retry shortly.
+    #[error("storage is busy; retry shortly")]
+    Busy,
+    #[error("this account is moving to another server; retry shortly")]
+    AccountMoving,
+    #[error("this account has moved to cell {0}")]
+    AccountMoved(String),
+    #[error("not found")]
+    NotFound,
+    /// `code` is one of [`CONFLICT_CODES`].
+    #[error("{message}")]
+    Conflict { code: String, message: String },
+    #[error("collection was modified since the given timestamp")]
+    PreconditionFailed,
+    /// This backend can't do that (a backup to a local path, say).
+    #[error("{0}")]
+    Unsupported(String),
+    /// The backend's fault, described for its own logs.
+    #[error("internal storage error: {0}")]
+    Internal(String),
+}
+
+impl StoreError {
+    pub fn conflict(code: &'static str, message: impl Into<String>) -> Self {
+        StoreError::Conflict {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+/// The codes of [`StoreError::Conflict`], which clients see as `409 {"error": code}`.
+pub const CONFLICT_CODES: &[&str] = &[
+    "login_taken",
+    "too_many_devices",
+    "token_in_use",
+    "too_many_commands",
+    "already_joined",
+    "account_exists",
+    "not_frozen",
+];
+
+/// A new account, at sign-up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewAccount {
+    pub id: Uuid,
+    pub login: String,
+    pub auth_hash: String,
+    pub recovery_auth_hash: String,
+    #[serde(with = "serde_bytes")]
+    pub salt: Vec<u8>,
+    pub kdf: KdfParams,
+    #[serde(with = "serde_bytes")]
+    pub wrapped_ak: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    pub wrapped_ak_recovery: Vec<u8>,
+}
+
+/// Where an upload goes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Upload {
+    pub account_id: Uuid,
+    pub device_id: Uuid,
+    pub collection: String,
+    pub if_unmodified_since: Option<i64>,
+    /// The quota of accounts without their own.
+    pub default_quota_bytes: i64,
+}
+
+/// How many commands may wait for a device, and for how long.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandLimits {
+    pub max_pending_commands: i64,
+    pub max_pending_command_bytes: i64,
+    pub command_ttl_secs: u32,
+}
+
+/// The authenticated device behind a token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceAuth {
+    pub account_id: Uuid,
+    pub device_id: Uuid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginRow {
+    pub account_id: Uuid,
+    pub auth_hash: String,
+    #[serde(with = "serde_bytes")]
+    pub wrapped_ak: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryRow {
+    pub account_id: Uuid,
+    pub recovery_auth_hash: String,
+    #[serde(with = "serde_bytes")]
+    pub wrapped_ak_recovery: Vec<u8>,
+}
+
+/// A page of a collection and its timestamps, from one snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecordRead {
+    pub last_modified: i64,
+    pub tombstones_purged_until: i64,
+    pub restored_until: i64,
+    pub epoch: String,
+    pub records: Vec<ubs_proto::Record>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PurgeReport {
+    pub records: u64,
+    pub commands: u64,
+    pub pairing_channels: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSummary {
+    pub login: String,
+    pub devices: i64,
+    pub used_bytes: i64,
+    pub quota_bytes: Option<i64>,
+    pub created: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Totals {
+    pub accounts: i64,
+    pub devices: i64,
+    pub stored_bytes: i64,
+}
+
+macro_rules! methods {
+    ($(
+        $(#[doc = $doc:literal])*
+        $name:ident = $path:literal {
+            $( $(#[$attr:meta])* $field:ident: $ty:ty ),* $(,)?
+        } -> $out:ty;
+    )*) => {
+        $(
+            $(#[doc = $doc])*
+            #[derive(Debug, Clone, Serialize, Deserialize)]
+            pub struct $name {
+                $( $(#[$attr])* pub $field: $ty, )*
+            }
+
+            impl Method for $name {
+                const NAME: &'static str = $path;
+                type Output = $out;
+            }
+        )*
+
+        /// Every method's name.
+        pub const METHODS: &[&str] = &[$($path),*];
+    };
+}
+
+/// One request per storage operation. Each is one transaction in the backend;
+/// the documentation of ubs-server's storage traits says what each does.
+pub mod call {
+    use super::*;
+
+    methods! {
+        // ---- accounts ----
+        /// Salt and KDF parameters of the account with this login.
+        Prelogin = "prelogin" { login: String } -> Option<(Vec<u8>, KdfParams)>;
+        /// Whether an invite exists, is unused and has not expired.
+        InviteIsOpen = "invite_is_open" {
+            #[serde(with = "serde_bytes")] code_hash: Vec<u8>,
+        } -> bool;
+        /// Creates the account, claiming `invite` if given, and registers its
+        /// first device. Answers the device ID.
+        Signup = "signup" {
+            account: NewAccount,
+            invite: Option<serde_bytes::ByteBuf>,
+            #[serde(with = "serde_bytes")] token_hash: Vec<u8>,
+            max_devices: i64,
+        } -> Uuid;
+        LoginLookup = "login_lookup" { login: String } -> Option<LoginRow>;
+        /// Registers a device for a login whose `verified_hash` was checked
+        /// without a lock; fails if the passphrase changed since.
+        LoginAddDevice = "login_add_device" {
+            account_id: Uuid,
+            verified_hash: String,
+            #[serde(with = "serde_bytes")] token_hash: Vec<u8>,
+            max_devices: i64,
+        } -> Uuid;
+        DeleteAccount = "delete_account" { account_id: Uuid } -> ();
+        AccountKeys = "account_keys" { account_id: Uuid } -> ubs_proto::AccountKeys;
+        /// Used bytes and the account's own quota, if it has one.
+        Usage = "usage" { account_id: Uuid } -> (i64, Option<i64>);
+        AuthHash = "auth_hash" { account_id: Uuid } -> String;
+        /// With `revoke_others`, revokes every device but `current`.
+        ChangePassphrase = "change_passphrase" {
+            account_id: Uuid,
+            auth_hash: String,
+            new: ubs_proto::NewPassphrase,
+            current: Uuid,
+            revoke_others: bool,
+        } -> ();
+        RecoveryLookup = "recovery_lookup" { login: String } -> Option<RecoveryRow>;
+        /// Sets a new passphrase, revokes every device and registers a new one.
+        Recover = "recover" {
+            account_id: Uuid,
+            auth_hash: String,
+            new: ubs_proto::NewPassphrase,
+            #[serde(with = "serde_bytes")] token_hash: Vec<u8>,
+            max_devices: i64,
+        } -> Uuid;
+
+        // ---- devices ----
+        /// Resolves a token hash to its device. `AccountMoved` if the device's
+        /// account moved to another cell.
+        Authenticate = "authenticate" {
+            #[serde(with = "serde_bytes")] token_hash: Vec<u8>,
+        } -> DeviceAuth;
+        /// The cell a token's account moved to, if it moved away from here.
+        MovedTo = "moved_to" {
+            #[serde(with = "serde_bytes")] token_hash: Vec<u8>,
+        } -> Option<String>;
+        ListDevices = "list_devices" { account_id: Uuid, current: Uuid } -> Vec<ubs_proto::Device>;
+        SetDeviceMeta = "set_device_meta" {
+            account_id: Uuid,
+            device_id: Uuid,
+            #[serde(with = "serde_bytes")] meta: Vec<u8>,
+        } -> bool;
+        RevokeDevice = "revoke_device" { account_id: Uuid, device_id: Uuid } -> ();
+        DeviceExists = "device_exists" { device_id: Uuid } -> bool;
+        TokenInUse = "token_in_use" {
+            #[serde(with = "serde_bytes")] token_hash: Vec<u8>,
+        } -> bool;
+
+        // ---- records ----
+        ListCollections = "list_collections" { account_id: Uuid } -> Vec<ubs_proto::CollectionInfo>;
+        /// The collection's timestamps and up to `fetch` records after the
+        /// cursor in `order`, from one snapshot.
+        ReadRecords = "read_records" {
+            account_id: Uuid,
+            collection: String,
+            since: i64,
+            after_id: Option<String>,
+            order: ubs_proto::RecordOrder,
+            fetch: i64,
+        } -> RecordRead;
+        /// Upserts the batch under one new timestamp, which it answers.
+        UploadRecords = "upload_records" { upload: Upload, batch: Vec<RecordUpload> } -> i64;
+        DeleteCollection = "delete_collection" {
+            account_id: Uuid,
+            device_id: Uuid,
+            collection: String,
+        } -> ();
+
+        // ---- commands ----
+        /// Queues a command for `target`; `NotFound` if it isn't the account's device.
+        SendCommand = "send_command" {
+            account_id: Uuid,
+            sender: Uuid,
+            target: Uuid,
+            #[serde(with = "serde_bytes")] payload: Vec<u8>,
+            limits: CommandLimits,
+        } -> Uuid;
+        ListCommands = "list_commands" { device_id: Uuid, limit: i64 } -> Vec<ubs_proto::Command>;
+        AckCommand = "ack_command" { account_id: Uuid, device_id: Uuid, id: Uuid } -> bool;
+
+        // ---- pairing ----
+        /// Opens a channel; answers its expiry in unix milliseconds.
+        OfferPairing = "offer_pairing" {
+            id: String,
+            account_id: Uuid,
+            device_id: Uuid,
+            #[serde(with = "serde_bytes")] join_hash: Vec<u8>,
+            #[serde(with = "serde_bytes")] public_key: Vec<u8>,
+            #[serde(with = "serde_bytes")] meta: Vec<u8>,
+            ttl_secs: i64,
+        } -> i64;
+        JoinPairing = "join_pairing" {
+            id: String,
+            #[serde(with = "serde_bytes")] join_hash: Vec<u8>,
+            #[serde(with = "serde_bytes")] public_key: Vec<u8>,
+            #[serde(with = "serde_bytes")] token_hash: Vec<u8>,
+            #[serde(with = "serde_bytes")] meta: Vec<u8>,
+        } -> ubs_proto::PairingJoined;
+        PairingStatus = "pairing_status" { id: String, device_id: Uuid } -> Option<ubs_proto::PairingStatus>;
+        CompletePairing = "complete_pairing" {
+            id: String,
+            account_id: Uuid,
+            approver: Uuid,
+            #[serde(with = "serde_bytes")] sealed: Vec<u8>,
+            max_devices: i64,
+        } -> ();
+        CancelPairing = "cancel_pairing" { id: String, device_id: Uuid } -> bool;
+        PairingResult = "pairing_result" {
+            id: String,
+            #[serde(with = "serde_bytes")] token_hash: Vec<u8>,
+        } -> Option<ubs_proto::PairingResult>;
+
+        // ---- operations ----
+        /// Whether the database answers.
+        Ping = "ping" {} -> bool;
+        Totals = "totals" {} -> super::Totals;
+        /// Deletes expired records, commands, pairing channels and invites, and old tombstones.
+        Purge = "purge" {} -> PurgeReport;
+        InsertInvite = "insert_invite" {
+            #[serde(with = "serde_bytes")] code_hash: Vec<u8>,
+            days: u32,
+        } -> ();
+        SetQuota = "set_quota" { login: String, bytes: Option<i64> } -> bool;
+        ListAccounts = "list_accounts" {} -> Vec<AccountSummary>;
+        DeleteAccountByLogin = "delete_account_by_login" { login: String } -> bool;
+        /// Gives every account a new sync epoch if the database was restored
+        /// (or is new); with `restored`, regardless.
+        StartSyncEpoch = "start_sync_epoch" { restored: bool } -> bool;
+        StartAccountEpoch = "start_account_epoch" { login: String } -> bool;
+
+        // ---- moving accounts ----
+        SetFrozen = "set_frozen" { login: String, frozen: bool } -> bool;
+        ExportAccount = "export_account" { login: String } -> Option<AccountExport>;
+        /// Adds an exported account, frozen.
+        ImportAccount = "import_account" { export: AccountExport } -> ();
+        /// Deletes the frozen account and remembers where its tokens went.
+        MarkMoved = "mark_moved" { login: String, cell: String } -> bool;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn method_names_are_unique_paths() {
+        let mut names = call::METHODS.to_vec();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), call::METHODS.len());
+        assert!(
+            call::METHODS
+                .iter()
+                .all(|n| n.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+        );
+    }
+
+    #[test]
+    fn frames_carry_events_and_keepalives() {
+        let published = Published {
+            origin: Some(Uuid::nil()),
+            events: vec![Event::to_account(Uuid::nil(), PushMessage::Ready)],
+        };
+        let mut buf = encode_frame(&published);
+        buf.extend([0, 0, 0, 0]);
+        let whole = buf.clone();
+        // Arriving a byte at a time, nothing decodes early.
+        let mut partial = vec![];
+        for b in &whole[..whole.len() - 5] {
+            assert!(decode_frame(&mut partial).is_none());
+            partial.push(*b);
+        }
+        assert_eq!(decode_frame(&mut buf), Some(Ok(Some(published))));
+        assert_eq!(decode_frame(&mut buf), Some(Ok(None)));
+        assert_eq!(decode_frame(&mut buf), None);
+    }
+
+    #[test]
+    fn replies_round_trip() {
+        let reply: Reply<Option<(Vec<u8>, KdfParams)>> = Err(StoreError::AccountMoved("c4".into()));
+        let mut bytes = vec![];
+        ciborium::into_writer(&reply, &mut bytes).unwrap();
+        let back: Reply<Option<(Vec<u8>, KdfParams)>> =
+            ciborium::from_reader(bytes.as_slice()).unwrap();
+        assert_eq!(back.unwrap_err(), StoreError::AccountMoved("c4".into()));
+    }
+}

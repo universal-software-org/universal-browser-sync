@@ -11,7 +11,7 @@ workspace = true
 [dependencies]
 ubs-crypto.workspace = true
 ubs-proto = { workspace = true, features = ["openapi"] }
-ubs-store-proto.workspace = true
+ubs-store-proto = { workspace = true, features = ["client"] }
 anyhow.workspace = true
 argon2 = { workspace = true, features = ["password-hash", "getrandom"] }
 axum.workspace = true
@@ -19,10 +19,13 @@ base64.workspace = true
 ciborium.workspace = true
 clap.workspace = true
 data-encoding.workspace = true
+futures-util.workspace = true
 governor.workspace = true
 hmac.workspace = true
 getrandom.workspace = true
+reqwest.workspace = true
 serde.workspace = true
+serde_bytes.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
@@ -39,10 +42,11 @@ utoipa-axum.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-futures-util = "0.3"
+futures-util.workspace = true
 tokio-tungstenite = "0.29"
 reqwest.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 ubs-cli.workspace = true
+ubs-store-conformance.workspace = true
 tokio.workspace = true

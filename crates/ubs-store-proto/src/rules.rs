@@ -2,8 +2,11 @@
 
 use ubs_proto::RecordUpload;
 
-use crate::RECORD_OVERHEAD_BYTES;
-use crate::error::{ApiError, ApiResult};
+use crate::StoreError;
+
+/// Storage charged per record on top of its payload, for the row and its ID.
+/// Without it, empty tombstones would be free and could fill the database.
+pub const RECORD_OVERHEAD_BYTES: i64 = 128;
 
 /// The timestamp for a new write: now, but strictly after anything the account
 /// has already been given, so `modified` stays monotonic across clock steps.
@@ -19,10 +22,10 @@ pub fn batch_cost(batch: &[RecordUpload]) -> i64 {
 
 /// The account's usage after a write that adds `added` bytes and replaces
 /// `replaced`. Shrinking writes (deletions, smaller records) are always allowed.
-pub fn usage_after(used: i64, replaced: i64, added: i64, quota: i64) -> ApiResult<i64> {
+pub fn usage_after(used: i64, replaced: i64, added: i64, quota: i64) -> Result<i64, StoreError> {
     let after = used - replaced + added;
     if added > replaced && after > quota {
-        return Err(ApiError::QuotaExceeded);
+        return Err(StoreError::QuotaExceeded);
     }
     Ok(after)
 }
@@ -61,10 +64,7 @@ mod tests {
     #[test]
     fn quota_blocks_only_growth() {
         assert_eq!(usage_after(50, 0, 50, 100).unwrap(), 100);
-        assert!(matches!(
-            usage_after(50, 0, 51, 100),
-            Err(ApiError::QuotaExceeded)
-        ));
+        assert_eq!(usage_after(50, 0, 51, 100), Err(StoreError::QuotaExceeded));
         // Over quota already, but this write shrinks usage: allowed.
         assert_eq!(usage_after(200, 80, 30, 100).unwrap(), 150);
     }
