@@ -2,8 +2,10 @@
 //! timeouts `axum::serve` doesn't offer.
 
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
+
+use anyhow::Context;
 
 use axum::Router;
 use axum::extract::{ConnectInfo, Request};
@@ -11,12 +13,14 @@ use hyper::body::Incoming;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
 use hyper_util::server::graceful::GracefulShutdown;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tower::ServiceExt;
 
 /// How long shutdown waits for open requests and push channels to finish.
 /// Push channels never finish on their own; clients reconnect elsewhere.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+const HEALTH_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Serves `router` on `listener` until `shutdown` resolves. A client gets
 /// `header_timeout` to send each request's headers, including the idle wait
@@ -76,5 +80,38 @@ pub async fn serve(
     {
         tracing::info!("closed connections still open after shutdown");
     }
+    Ok(())
+}
+
+/// Asks the server listening on `bind` for `/healthz` and fails unless it
+/// answers 200: the container health check, as the image has no curl. A
+/// wildcard address (`0.0.0.0`) is checked on loopback.
+pub async fn check_health(mut bind: SocketAddr) -> anyhow::Result<()> {
+    if bind.ip().is_unspecified() {
+        bind.set_ip(match bind {
+            SocketAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
+            SocketAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
+        });
+    }
+    let request = async {
+        let mut stream = TcpStream::connect(bind).await?;
+        stream
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await?;
+        anyhow::Ok(response)
+    };
+    let response = tokio::time::timeout(HEALTH_CHECK_TIMEOUT, request)
+        .await
+        .context("no answer in time")?
+        .with_context(|| format!("asking {bind}"))?;
+    let response = String::from_utf8_lossy(&response);
+    let status = response.lines().next().unwrap_or_default();
+    let body = response.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+    anyhow::ensure!(
+        status.split_whitespace().nth(1) == Some("200"),
+        "unhealthy: {status}: {body}"
+    );
     Ok(())
 }

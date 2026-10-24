@@ -19,5 +19,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=build /ubs-server /usr/local/bin/ubs-server
 EXPOSE 8080
+# Healthy while the server answers and reaches Postgres; Unraid shows the state.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+    CMD ["/usr/local/bin/ubs-server", "healthcheck"]
 ENTRYPOINT ["ubs-server"]
 CMD ["serve"]

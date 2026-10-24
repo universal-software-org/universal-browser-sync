@@ -19,7 +19,10 @@ metrics on `127.0.0.1:9100`. The extension requires HTTPS for any server except
 `localhost` and local-network addresses (see below), so put a reverse proxy
 or a Cloudflare Tunnel in front of port 8080.
 
-Check it is up: `curl http://127.0.0.1:8080/healthz` prints `ok`.
+Check it is up: `curl http://127.0.0.1:8080/healthz` prints `ok`. The image
+runs the same check itself every 30 seconds (`ubs-server healthcheck`), so
+`docker ps` and Unraid's Docker tab show the server as healthy or unhealthy;
+it is unhealthy when the server stops answering or cannot reach Postgres.
 
 ### Plain http on a local network
 

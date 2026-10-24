@@ -20,6 +20,12 @@ enum Command {
     Serve(ServeArgs),
     /// Print the OpenAPI document as JSON.
     Openapi,
+    /// Exit successfully if the server on this machine answers /healthz (it
+    /// can reach its database). The container's HEALTHCHECK.
+    Healthcheck {
+        #[arg(long, env = "UBS_BIND", default_value = "0.0.0.0:8080")]
+        bind: SocketAddr,
+    },
     /// Operator commands against the database.
     Admin {
         /// Needed by every command except `generate-invite-code`.
@@ -111,6 +117,7 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Serve(args) => serve(args).await,
+        Command::Healthcheck { bind } => ubs_server::serve::check_health(bind).await,
         Command::Admin {
             database_url,
             server_secret,

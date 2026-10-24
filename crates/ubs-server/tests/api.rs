@@ -2497,9 +2497,23 @@ async fn health_without_db(pg: &Postgres) {
             .status()
             .as_u16()
     };
+    // The container's health check asks the same endpoint.
+    let bind: std::net::SocketAddr = srv.url.trim_start_matches("http://").parse().unwrap();
+    let check = || ubs_server::serve::check_health(bind);
     assert_eq!(health().await, 200);
+    check().await.unwrap();
     srv.db.close().await;
     assert_eq!(health().await, 503);
+    let err = check().await.unwrap_err().to_string();
+    assert!(
+        err.contains("503") && err.contains("database unavailable"),
+        "{err}"
+    );
+
+    let nothing = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed = nothing.local_addr().unwrap();
+    drop(nothing);
+    assert!(ubs_server::serve::check_health(closed).await.is_err());
 }
 
 async fn permanent_invites(pg: &Postgres) {
