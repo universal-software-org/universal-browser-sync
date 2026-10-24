@@ -1,0 +1,6 @@
+Universal Browser Sync
+Copyright 2026 ke-d
+
+The crates ubs-proto, ubs-crypto and ubs-cli are licensed under the Apache
+License, Version 2.0 (LICENSE-APACHE). Everything else in this repository is
+licensed under the GNU Affero General Public License v3.0 or later (LICENSE).

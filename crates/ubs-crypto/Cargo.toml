@@ -2,7 +2,7 @@
 name = "ubs-crypto"
 description = "Key hierarchy, record encryption and device pairing for Universal Browser Sync"
 edition.workspace = true
-license.workspace = true
+license = "Apache-2.0"
 version.workspace = true
 
 [lints]

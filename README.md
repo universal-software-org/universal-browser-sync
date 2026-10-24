@@ -127,6 +127,12 @@ Results and what limits a single server are in
 
 ## License
 
-[AGPL-3.0-or-later](LICENSE). You may use, modify and self-host everything
-here. If you run a modified version as a network service, you must offer its
-source to that service's users.
+The server (`ubs-server`), the extension and `ubs-wasm` are
+[AGPL-3.0-or-later](LICENSE). You may use, modify and self-host them. If you
+run a modified version as a network service, you must offer its source to that
+service's users.
+
+The protocol, crypto and client crates (`ubs-proto`, `ubs-crypto`, `ubs-cli`)
+are [Apache-2.0](LICENSE-APACHE), so other clients and tools can build on them
+under any license. Contributions to a crate are accepted under that crate's
+license.

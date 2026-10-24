@@ -2,7 +2,7 @@
 name = "ubs-proto"
 description = "Wire types shared by the Universal Browser Sync server and clients"
 edition.workspace = true
-license.workspace = true
+license = "Apache-2.0"
 version.workspace = true
 
 [lints]
