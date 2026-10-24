@@ -345,6 +345,34 @@ test('the options page shows the account bookmarks and history', async () => {
   await expect(popup.getByRole('tab', { name: 'History' })).toHaveAttribute('aria-selected', 'true');
 });
 
+test('the storage line updates after a sync, without a reload', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-usage-${Date.now()}@example.com`;
+  const extensionUrl = await signUpInBrowser(server, login);
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'login', '--server', server, '--login', login);
+
+  const options = await context.newPage();
+  await options.goto(`${extensionUrl}/options.html`);
+  const usage = options.getByText(/^Storage: \d+ KiB of \d+ MiB used$/);
+  await expect(usage).toBeVisible({ timeout: 15_000 });
+  const before = Number((await usage.textContent())!.match(/\d+/)![0]);
+
+  // Another device uploads ~20 KiB; the push makes this one sync, and the line follows.
+  const title = 'x'.repeat(20_000);
+  ubs(
+    session,
+    'put',
+    'bookmarks',
+    'cliBig000001',
+    JSON.stringify({ type: 'bookmark', parentId: 'toolbar', title, url: 'https://example.org/big' }),
+    '--raw-id',
+  );
+  await expect
+    .poll(async () => Number((await usage.textContent())!.match(/\d+/)![0]), { timeout: 15_000 })
+    .toBeGreaterThanOrEqual(before + 15);
+});
+
 test('open pages follow along when another device removes this one', async () => {
   const server = process.env.UBS_E2E_SERVER!;
   const login = `e2e-removed-${Date.now()}@example.com`;

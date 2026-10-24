@@ -3,9 +3,10 @@ import { useState } from 'preact/hooks';
 import { browser } from 'wxt/browser';
 
 import { type SignedInStatus, send } from '@/lib/messages';
+import { lastSyncItem } from '@/lib/page-state';
 import type { CollectionSettings } from '@/lib/storage';
 import { Form } from '@/ui/components';
-import { errorMessage, useAsync, useBusy } from '@/ui/hooks';
+import { errorMessage, useAsync, useBusy, useStorageItem } from '@/ui/hooks';
 
 import { useApp } from '../context';
 import { checkNewPassphrase } from '../helpers';
@@ -184,12 +185,17 @@ export function ChangePassphrase() {
   );
 }
 
+/** KiB below a MiB, so a first few bookmarks or tabs don't read as nothing. */
+const formatSize = (bytes: number) =>
+  bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KiB` : `${Number((bytes / 1024 / 1024).toFixed(1))} MiB`;
+
 export function Usage() {
-  const { value } = useAsync(() => send('getUsage', {}));
+  // Reloads after each sync, which is when the usage changes (a collection turned on uploads).
+  const syncedAt = useStorageItem(lastSyncItem)?.at;
+  const { value } = useAsync(() => send('getUsage', {}), [syncedAt]);
   // Offline: not worth an error here.
   if (!value) return null;
-  const mib = (b: number) => (b / 1024 / 1024).toFixed(1);
-  return <div class="muted">{`Storage: ${mib(value.usedBytes)} of ${mib(value.quotaBytes)} MiB used`}</div>;
+  return <div class="muted">{`Storage: ${formatSize(value.usedBytes)} of ${formatSize(value.quotaBytes)} used`}</div>;
 }
 
 export function DeleteAccount({ login }: { login: string }) {
