@@ -12,7 +12,6 @@ import {
   collectionSettingsItem,
   devicesItem,
   historyImportedItem,
-  remoteTabsItem,
   seenCommandsItem,
   sendQueueItem,
 } from '@/lib/storage';
@@ -289,9 +288,18 @@ export class Controller {
         await collectionSettingsItem.setValue(settings);
         // Turning history back on re-queues local history that changed meanwhile.
         if (settings.history && !previous.history) await historyImportedItem.setValue(false);
-        if (!settings.tabs && previous.tabs) await remoteTabsItem.setValue({});
         void this.syncer.syncAll();
         return settings;
+      },
+      browseTabs: async () => {
+        const { account, key, client } = await this.account.requireUnlocked();
+        // The device list is fetched with the tabs, so a just-added device's tabs aren't hidden.
+        const [view] = await Promise.all([this.browse.tabs(client, key), this.refreshDevices()]);
+        // A removed device's last snapshot stays on the server until it expires; hide it once
+        // the device list has been fetched (it always includes this device).
+        const known = new Set((await devicesItem.getValue()).map((d) => d.id));
+        const shown = (id: string) => id !== account.deviceId && (known.size === 0 || known.has(id));
+        return { ...view, devices: view.devices.filter((d) => shown(d.deviceId)) };
       },
       browseBookmarks: async ({ refresh }) => {
         const { key, client } = await this.account.requireUnlocked();
@@ -454,11 +462,6 @@ export class Controller {
         raw = await client.devices();
       }
       const devices = openDevices(key, raw);
-      // A removed device's last tabs snapshot stays on the server; hide it.
-      const ids = new Set(devices.map((d) => d.id));
-      const remote = await remoteTabsItem.getValue();
-      const kept = Object.fromEntries(Object.entries(remote).filter(([id]) => ids.has(id)));
-      if (Object.keys(kept).length !== Object.keys(remote).length) await remoteTabsItem.setValue(kept);
       const previous = await devicesItem.getValue();
       await devicesItem.setValue(devices);
       if (JSON.stringify(previous) !== JSON.stringify(devices)) await this.rebuildMenus(devices);

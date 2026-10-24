@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { loadTabs } from '@/background/browse';
 import { type RawTab, TabsCollection, type TabsRecord, parseTabsRecord, snapshotWindows } from '@/collections/tabs';
 import { SyncEngine } from '@/sync/engine';
 
@@ -89,18 +90,19 @@ describe('parseTabsRecord', () => {
 
 describe('TabsCollection', () => {
   function collection(tabs: RawTab[], deviceId = 'me') {
-    const state = { tabs };
-    const remoteTabs = memoryItem<Record<string, TabsRecord>>({});
+    const state = { tabs, shared: true };
     const c = new TabsCollection({
       deviceId,
       deviceName: `${deviceId}'s browser`,
       browser: 'firefox',
       readTabs: async () => state.tabs,
-      remoteTabs,
+      get shared() {
+        return state.shared;
+      },
       lastUpload: memoryItem<string | null>(null),
       now: () => 1234,
     });
-    return { c, state, remoteTabs };
+    return { c, state };
   }
 
   it('uploads only when the snapshot changes', async () => {
@@ -123,36 +125,44 @@ describe('TabsCollection', () => {
     expect(await c.collectOutgoing()).toHaveLength(1);
   });
 
-  it('ignores its own record and removes tombstoned devices', async () => {
-    const { c, remoteTabs } = collection([]);
-    const other: TabsRecord = { deviceId: 'other', deviceName: 'Other', browser: 'chrome', updated: 1, windows: [] };
-    await c.applyIncoming([
-      { id: 'me', modified: 1, schema: 1, deleted: false, data: { ...other, deviceId: 'me' } },
-      { id: 'other', modified: 1, schema: 1, deleted: false, data: other },
-    ]);
-    expect(Object.keys(await remoteTabs.getValue())).toEqual(['other']);
-    await c.applyIncoming([{ id: 'other', modified: 2, schema: 1, deleted: true, data: null }]);
-    expect(await remoteTabs.getValue()).toEqual({});
+  it('deletes its snapshot once when no longer shared', async () => {
+    const { c, state } = collection([tab({ url: 'https://a.example/' })]);
+    state.shared = false;
+    expect(await c.collectOutgoing()).toEqual([]); // never uploaded
+
+    state.shared = true;
+    await c.onUploaded(await c.collectOutgoing());
+    state.shared = false;
+    const deletion = await c.collectOutgoing();
+    expect(deletion).toEqual([{ id: 'me', data: null }]);
+    await c.onUploaded(deletion);
+    expect(await c.collectOutgoing()).toEqual([]);
+
+    state.shared = true;
+    expect(await c.collectOutgoing()).toHaveLength(1);
   });
 
   it('shows one device’s tabs on another through the real server', async () => {
     const a = await signupDevice();
     const b = await addDevice(a);
     const devA = collection([tab({ url: 'https://news.example/', title: 'News' })], a.deviceId);
-    const devB = collection([tab({ url: 'https://mail.example/' })], b.deviceId);
     const engineA = new SyncEngine(a.client, a.key, memoryCursors(), {}, 'a');
-    const engineB = new SyncEngine(b.client, b.key, memoryCursors(), {}, 'b');
 
     await engineA.sync(devA.c);
-    await engineB.sync(devB.c);
-    expect(Object.values(await devB.remoteTabs.getValue())).toEqual([
+    // B fetches without syncing tabs itself.
+    expect((await loadTabs(b.client, b.key)).devices).toEqual([
       expect.objectContaining({ deviceId: a.deviceId, windows: [[expect.objectContaining({ title: 'News' })]] }),
     ]);
 
     devA.state.tabs = [];
-    await engineA.sync(devA.c); // also receives B's tabs
-    await engineB.sync(devB.c);
-    expect((await devB.remoteTabs.getValue())[a.deviceId]?.windows).toEqual([]);
-    expect(Object.keys(await devA.remoteTabs.getValue())).toEqual([b.deviceId]);
+    await engineA.sync(devA.c);
+    expect((await loadTabs(b.client, b.key)).devices).toEqual([
+      expect.objectContaining({ deviceId: a.deviceId, windows: [] }),
+    ]);
+
+    // Turning tabs off on A removes its snapshot from the server.
+    devA.state.shared = false;
+    await engineA.sync(devA.c);
+    expect((await loadTabs(b.client, b.key)).devices).toEqual([]);
   });
 });

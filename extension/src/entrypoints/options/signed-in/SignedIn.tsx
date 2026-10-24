@@ -54,7 +54,6 @@ export function SignedIn(props: { status: SignedInStatus; onStatus: (status: Sig
           // The open tab lives in the URL hash, not in storage, so it survives reloads.
           initial={location.hash.slice(1)}
           onSelect={(view) => history.replaceState(null, '', view === 'options' ? location.pathname : `#${view}`)}
-          syncButton
         />
       </div>
     </>

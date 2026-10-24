@@ -116,6 +116,118 @@ describe('BrowseCache against the server', () => {
     expect(view.items).toHaveLength(HISTORY_PAGE - 1);
   });
 
+  it('brings bookmarks up to date, fetching only what changed', async () => {
+    const device = await signupDevice();
+    await upload(device, 'bookmarks', [
+      { id: 'other', data: { type: 'folder', parentId: 'places', title: '', children: ['a', 'b'] } },
+      { id: 'a', data: { type: 'bookmark', parentId: 'other', title: 'A', url: 'https://a.example/' } },
+      { id: 'b', data: { type: 'bookmark', parentId: 'other', title: 'B', url: 'https://b.example/' } },
+    ]);
+    const queries: number[] = [];
+    const api = {
+      getRecords: (name: string, query: { since?: number }) => {
+        queries.push(query.since ?? 0);
+        return device.client.getRecords(name, query);
+      },
+    };
+    const cache = new BrowseCache();
+    await cache.bookmarks(api, device.key);
+    await upload(device, 'bookmarks', [
+      { id: 'a', data: { type: 'bookmark', parentId: 'other', title: 'A renamed', url: 'https://a.example/' } },
+      { id: 'b', data: null },
+    ]);
+
+    const view = await cache.bookmarks(api, device.key);
+    expect(view.roots[0]).toMatchObject({
+      children: [{ kind: 'bookmark', title: 'A renamed', url: 'https://a.example/' }],
+    });
+    expect(queries).toHaveLength(2);
+    expect(queries[1]).toBeGreaterThan(0);
+  });
+
+  it('moves changed history to the top and drops deleted pages', async () => {
+    const device = await signupDevice();
+    await upload(device, 'history', [
+      { id: 'a', data: visit('https://example.com/a', 'A', 1_000) },
+      { id: 'b', data: visit('https://example.com/b', 'B', 2_000) },
+      { id: 'c', data: visit('https://example.com/c', 'C', 3_000) },
+    ]);
+    const cache = new BrowseCache();
+    expect((await cache.history(device.client, device.key)).items.map((i) => i.title)).toEqual(['C', 'B', 'A']);
+
+    await upload(device, 'history', [
+      { id: 'a', data: visit('https://example.com/a', 'A again', 4_000) },
+      { id: 'b', data: { url: 'https://example.com/b', deleted: true } },
+      { id: 'd', data: visit('https://example.com/d', 'D', 5_000) },
+    ]);
+    const view = await cache.history(device.client, device.key);
+    expect(view.items.map((i) => i.title)).toEqual(['D', 'A again', 'C']);
+    expect(view.hasMore).toBe(false);
+  });
+
+  it('starts history over when more than a page changed', async () => {
+    const device = await signupDevice();
+    await upload(device, 'history', [{ id: 'old', data: visit('https://example.com/old', 'Old', 1_000) }]);
+    const cache = new BrowseCache();
+    await cache.history(device.client, device.key);
+    await upload(
+      device,
+      'history',
+      Array.from({ length: HISTORY_PAGE + 1 }, (_, i) => ({
+        id: `n${i}`,
+        data: visit(`https://example.com/n${i}`, `N${i}`, 2_000 + i),
+      })),
+    );
+    const view = await cache.history(device.client, device.key);
+    expect(view.items).toHaveLength(HISTORY_PAGE);
+    expect(view.items[0]!.title).toBe(`N${HISTORY_PAGE}`);
+    expect(view.hasMore).toBe(true);
+  });
+
+  it('falls back to the last copy, with the error, when fetching fails', async () => {
+    const device = await signupDevice();
+    await upload(device, 'history', [{ id: 'a', data: visit('https://example.com/a', 'A', 1_000) }]);
+    await upload(device, 'bookmarks', [
+      { id: 'other', data: { type: 'folder', parentId: 'places', title: '', children: ['b'] } },
+      { id: 'b', data: { type: 'bookmark', parentId: 'other', title: 'B', url: 'https://b.example/' } },
+    ]);
+    let offline = false;
+    const api: Parameters<BrowseCache['history']>[0] = {
+      getRecords: (name, query) =>
+        offline ? Promise.reject(new Error('Server unreachable')) : device.client.getRecords(name, query),
+    };
+    const cache = new BrowseCache();
+    offline = true;
+    // Nothing loaded yet: the error is all there is.
+    await expect(cache.history(api, device.key)).rejects.toThrow('Server unreachable');
+    offline = false;
+    const history = await cache.history(api, device.key);
+    const bookmarks = await cache.bookmarks(api, device.key);
+    const tabs = await cache.tabs(api, device.key);
+
+    offline = true;
+    for (const refresh of [false, true]) {
+      expect(await cache.history(api, device.key, { refresh })).toEqual({ ...history, error: 'Server unreachable' });
+      expect(await cache.bookmarks(api, device.key, { refresh })).toEqual({
+        ...bookmarks,
+        error: 'Server unreachable',
+      });
+    }
+    expect(await cache.tabs(api, device.key)).toEqual({ ...tabs, error: 'Server unreachable' });
+
+    // Back online, the copy kept through the failed refresh is brought up to date as usual.
+    offline = false;
+    await upload(device, 'history', [{ id: 'c', data: visit('https://example.com/c', 'C', 2_000) }]);
+    const updated = await cache.history(api, device.key);
+    expect(updated.error).toBeUndefined();
+    expect(updated.items.map((i) => i.title)).toEqual(['C', 'A']);
+
+    // A lock clears the copy, so there is nothing to fall back to.
+    cache.clear();
+    offline = true;
+    await expect(cache.bookmarks(api, device.key)).rejects.toThrow('Server unreachable');
+  });
+
   it('forgets everything on clear, including a load that was running', async () => {
     const device = await signupDevice();
     await upload(device, 'history', [{ id: 'a', data: visit('https://example.com/a', 'A', 1_000) }]);
@@ -137,12 +249,25 @@ describe('browsing through the controller', () => {
     const { key, client } = await controller.account.requireUnlocked();
     const device = { key, client, deviceId: (await accountItem.getValue())!.deviceId };
     await upload(device, 'history', [{ id: 'a', data: visit('https://example.com/secret', 'Secret', 1_000) }]);
+    const tabs = {
+      deviceId: 'laptop',
+      deviceName: 'Laptop',
+      updated: 1,
+      windows: [[{ url: 'https://secret.example/' }]],
+    };
+    await upload(device, 'tabs', [{ id: 'laptop', data: tabs }]);
 
     const handlers = controller.handlers();
-    const before = JSON.stringify([await fakeBrowser.storage.local.get(), await fakeBrowser.storage.session.get()]);
+    // Browsing open tabs also refreshes the device list, which is stored on purpose.
+    const stored = async () => {
+      const { devices: _, ...local } = await fakeBrowser.storage.local.get();
+      return JSON.stringify([local, await fakeBrowser.storage.session.get()]);
+    };
+    const before = await stored();
     expect((await handlers.browseHistory({ type: 'browseHistory' })).items).toHaveLength(1);
     await handlers.browseBookmarks({ type: 'browseBookmarks' });
-    const after = JSON.stringify([await fakeBrowser.storage.local.get(), await fakeBrowser.storage.session.get()]);
+    await handlers.browseTabs({ type: 'browseTabs' });
+    const after = await stored();
     expect(after).toEqual(before);
     expect(after).not.toContain('secret');
 

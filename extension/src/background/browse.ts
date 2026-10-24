@@ -1,8 +1,12 @@
-// Read-only views of the account's bookmarks and history, for the options page.
+// Read-only views of the account's open tabs, bookmarks and history, for the popup and the
+// settings page.
 //
-// Decrypted data is kept only in this object's memory: never in extension storage, so it is gone
-// when the background restarts. The controller clears it on lock and sign-out, so it never
-// outlives the unlocked key.
+// Decrypted data is kept only in memory: never in extension storage, so it is gone when the
+// background restarts. Everything is cached in `BrowseCache`, which the controller clears on lock
+// and sign-out, so it never outlives the unlocked key. Bookmarks and history requests after the
+// first fetch only what changed since the last one; `refresh` starts over. Open tabs change too
+// often for that and are fetched in full every time. When fetching fails, the last copy comes back
+// with the error, so the views still show something offline.
 import type { RecordPage } from '@/api/client';
 import {
   BOOKMARKS_SCHEMA,
@@ -12,12 +16,15 @@ import {
   parseBookmarkRecord,
 } from '@/collections/bookmarks';
 import { HISTORY_SCHEMA, parseHistoryRecord } from '@/collections/history';
+import { TABS_SCHEMA, type TabsRecord, parseTabsRecord } from '@/collections/tabs';
 import type { AccountKey } from '@/crypto';
-import { type RecordApi, decryptRecords } from '@/sync/engine';
+import { type Incoming, type RecordApi, decryptRecords } from '@/sync/engine';
 
 type PageCursor = NonNullable<RecordPage['next']>;
 
 const BOOKMARK_PAGE = 1000;
+/** One record per device, each up to 256 KiB. */
+const TABS_PAGE = 50;
 export const HISTORY_PAGE = 100;
 
 export type BookmarkView =
@@ -25,7 +32,18 @@ export type BookmarkView =
   | { kind: 'bookmark'; title: string; url: string }
   | { kind: 'separator' };
 
-export interface BookmarksView {
+/** Set when fetching failed and the view is the last copy loaded (at `loadedAt`). */
+interface Stale {
+  error?: string;
+}
+
+export interface TabsView extends Stale {
+  /** Each device's latest snapshot, most recently changed first. */
+  devices: TabsRecord[];
+  loadedAt: number;
+}
+
+export interface BookmarksView extends Stale {
   roots: BookmarkView[];
   loadedAt: number;
 }
@@ -37,7 +55,7 @@ export interface HistoryItemView {
   visitCount: number;
 }
 
-export interface HistoryView {
+export interface HistoryView extends Stale {
   /** Most recently changed first, roughly most recently visited first. */
   items: HistoryItemView[];
   hasMore: boolean;
@@ -52,18 +70,40 @@ const ROOT_LABELS: Record<RootGuid, string> = {
 };
 export const UNSORTED_LABEL = 'Unsorted';
 
+/**
+ * How far the cache has read a collection: every record written later has a newer `modified`
+ * than the collection's last-modified time seen at the end of the last read.
+ */
+interface ReadMark {
+  upTo: number;
+  epoch: string;
+}
+
+interface BookmarksState {
+  records: Map<string, BookmarkRecord>;
+  mark: ReadMark;
+  view: BookmarksView;
+}
+
+interface HistoryEntry {
+  id: string;
+  item: HistoryItemView;
+}
+
 interface HistoryState {
-  items: HistoryItemView[];
+  entries: HistoryEntry[];
   seen: Set<string>;
-  /** Where the next page starts; null once the end is reached. */
+  /** Where the next older page starts; null once the end is reached. */
   next: PageCursor | null;
+  mark: ReadMark;
   loadedAt: number;
 }
 
 type Api = Pick<RecordApi, 'getRecords'>;
 
 export class BrowseCache {
-  private bookmarksView: BookmarksView | undefined;
+  private tabsView: TabsView | undefined;
+  private bookmarksState: BookmarksState | undefined;
   private historyState: HistoryState | undefined;
   private bookmarksLoading: Promise<BookmarksView> | undefined;
   private historyLoading: Promise<HistoryView> | undefined;
@@ -72,22 +112,33 @@ export class BrowseCache {
 
   clear(): void {
     this.generation += 1;
-    this.bookmarksView = undefined;
+    this.tabsView = undefined;
+    this.bookmarksState = undefined;
     this.historyState = undefined;
     this.bookmarksLoading = undefined;
     this.historyLoading = undefined;
   }
 
-  /** Every bookmark, as a tree; fetched once and then served from memory until `refresh`. */
-  bookmarks(api: Api, key: AccountKey, options: { refresh?: boolean } = {}): Promise<BookmarksView> {
-    if (options.refresh) this.bookmarksView = undefined;
-    if (this.bookmarksView) return Promise.resolve(this.bookmarksView);
-    if (this.bookmarksLoading) return this.bookmarksLoading;
+  /** Every device's open tabs, fetched in full each time. */
+  tabs(api: Api, key: AccountKey): Promise<TabsView> {
     const generation = this.generation;
-    const loading = loadBookmarks(api, key).then((view) => {
-      if (this.generation === generation) this.bookmarksView = view;
+    const loading = loadTabs(api, key).then((view) => {
+      if (this.generation === generation) this.tabsView = view;
       return view;
     });
+    return this.orLastCopy(loading, generation, () => this.tabsView);
+  }
+
+  /** Every bookmark, as a tree; fetched in full once, then brought up to date on each call until `refresh`. */
+  bookmarks(api: Api, key: AccountKey, options: { refresh?: boolean } = {}): Promise<BookmarksView> {
+    if (this.bookmarksLoading) return this.bookmarksLoading;
+    const generation = this.generation;
+    const previous = options.refresh ? undefined : this.bookmarksState;
+    const loaded = loadBookmarks(api, key, previous).then((state) => {
+      if (this.generation === generation) this.bookmarksState = state;
+      return state.view;
+    });
+    const loading = this.orLastCopy(loaded, generation, () => this.bookmarksState?.view);
     this.bookmarksLoading = loading;
     const done = () => {
       if (this.bookmarksLoading === loading) this.bookmarksLoading = undefined;
@@ -98,18 +149,23 @@ export class BrowseCache {
 
   /**
    * History loaded so far, newest first. The first call (or `refresh`) fetches the first page;
-   * `more` fetches the next one.
+   * `more` fetches the next one; any other call adds what changed since.
    */
   history(api: Api, key: AccountKey, options: { more?: boolean; refresh?: boolean } = {}): Promise<HistoryView> {
-    if (options.refresh) this.historyState = undefined;
     if (this.historyLoading) return this.historyLoading;
-    const state = this.historyState;
-    if (state && !(options.more && state.next)) return Promise.resolve(viewOf(state));
+    const state = options.refresh ? undefined : this.historyState;
+    if (state && options.more && !state.next) return Promise.resolve(viewOf(state));
     const generation = this.generation;
-    const loading = loadHistoryPage(api, key, state).then((next) => {
+    const load = !state
+      ? loadHistoryPage(api, key, undefined)
+      : options.more
+        ? loadHistoryPage(api, key, state)
+        : updateHistory(api, key, state);
+    const loaded = load.then((next) => {
       if (this.generation === generation) this.historyState = next;
       return viewOf(next);
     });
+    const loading = this.orLastCopy(loaded, generation, () => this.historyState && viewOf(this.historyState));
     this.historyLoading = loading;
     const done = () => {
       if (this.historyLoading === loading) this.historyLoading = undefined;
@@ -117,25 +173,47 @@ export class BrowseCache {
     loading.then(done, done);
     return loading;
   }
+
+  /** `loading`, or if it fails, the last copy with the error; throws only if there is none. */
+  private async orLastCopy<V extends Stale>(
+    loading: Promise<V>,
+    generation: number,
+    last: () => V | undefined,
+  ): Promise<V> {
+    try {
+      return await loading;
+    } catch (err) {
+      // Not across a clear(): that copy belonged to a lock or account that is gone.
+      const copy = this.generation === generation ? last() : undefined;
+      if (!copy) throw err;
+      return { ...copy, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
 }
 
 function viewOf(state: HistoryState): HistoryView {
-  return { items: state.items, hasMore: state.next !== null, loadedAt: state.loadedAt };
+  return { items: state.entries.map((e) => e.item), hasMore: state.next !== null, loadedAt: state.loadedAt };
 }
 
-async function loadBookmarks(api: Api, key: AccountKey): Promise<BookmarksView> {
-  const keys = key.collection('bookmarks');
-  const records = new Map<string, BookmarkRecord>();
+/** Whether reading on from `mark` sees every change, deletions included. */
+function canReadOn(mark: ReadMark, page: RecordPage): boolean {
+  return page.epoch === mark.epoch && page.tombstones_purged_until <= mark.upTo;
+}
+
+/** Every device's open tabs snapshot that hasn't expired. */
+export async function loadTabs(api: Api, key: AccountKey): Promise<TabsView> {
+  const keys = key.collection('tabs');
+  const records = new Map<string, TabsRecord>();
   try {
     let cursor: PageCursor | null | undefined;
     do {
-      const page = await api.getRecords('bookmarks', {
+      const page = await api.getRecords('tabs', {
         since: cursor?.since ?? 0,
         after_id: cursor?.after_id,
-        limit: BOOKMARK_PAGE,
+        limit: TABS_PAGE,
       });
       for (const r of decryptRecords(keys, page.records).incoming) {
-        const record = r.deleted || r.schema !== BOOKMARKS_SCHEMA ? null : parseBookmarkRecord(r.data);
+        const record = r.deleted || r.schema !== TABS_SCHEMA ? null : parseTabsRecord(r.data, r.id);
         if (record) records.set(r.id, record);
         else records.delete(r.id);
       }
@@ -144,7 +222,44 @@ async function loadBookmarks(api: Api, key: AccountKey): Promise<BookmarksView> 
   } finally {
     keys.free();
   }
-  return { roots: bookmarkTree(records), loadedAt: Date.now() };
+  return { devices: [...records.values()].sort((a, b) => b.updated - a.updated), loadedAt: Date.now() };
+}
+
+/**
+ * Every bookmark, or with `previous`, the bookmarks it holds plus what changed since. Starts over
+ * if changes may have been missed (a restore, or purged tombstones).
+ */
+async function loadBookmarks(api: Api, key: AccountKey, previous: BookmarksState | undefined): Promise<BookmarksState> {
+  const keys = key.collection('bookmarks');
+  let records = new Map(previous?.records);
+  let since = previous?.mark.upTo ?? 0;
+  let mark: ReadMark | undefined;
+  try {
+    let cursor: PageCursor | null | undefined;
+    do {
+      const page = await api.getRecords('bookmarks', {
+        since: cursor?.since ?? since,
+        after_id: cursor?.after_id,
+        limit: BOOKMARK_PAGE,
+      });
+      if (previous && !cursor && !canReadOn(previous.mark, page)) {
+        records = new Map();
+        since = 0;
+        previous = undefined;
+        continue;
+      }
+      for (const r of decryptRecords(keys, page.records).incoming) {
+        const record = r.deleted || r.schema !== BOOKMARKS_SCHEMA ? null : parseBookmarkRecord(r.data);
+        if (record) records.set(r.id, record);
+        else records.delete(r.id);
+      }
+      cursor = page.next;
+      mark = { upTo: page.last_modified, epoch: page.epoch };
+    } while (cursor || !mark);
+  } finally {
+    keys.free();
+  }
+  return { records, mark, view: { roots: bookmarkTree(records), loadedAt: Date.now() } };
 }
 
 /**
@@ -199,21 +314,65 @@ async function loadHistoryPage(api: Api, key: AccountKey, previous: HistoryState
       limit: HISTORY_PAGE,
       order: 'desc',
     });
-    const items = [...(previous?.items ?? [])];
+    const entries = [...(previous?.entries ?? [])];
     const seen = new Set(previous?.seen);
     for (const r of decryptRecords(keys, page.records).incoming) {
       const record = r.deleted || r.schema !== HISTORY_SCHEMA ? null : parseHistoryRecord(r.data);
       if (!record || record.deleted || seen.has(r.id)) continue;
       seen.add(r.id);
-      items.push({
-        url: record.url,
-        title: record.title || record.url,
-        lastVisit: record.visits[0] ?? r.modified,
-        visitCount: record.visits.length,
-      });
+      entries.push({ id: r.id, item: historyItem(record, r.modified) });
     }
-    return { items, seen, next: page.next ?? null, loadedAt: previous?.loadedAt ?? Date.now() };
+    return {
+      entries,
+      seen,
+      next: page.next ?? null,
+      // Older pages don't move the mark: what changed since the first page is newer than all of them.
+      mark: previous?.mark ?? { upTo: page.last_modified, epoch: page.epoch },
+      loadedAt: previous?.loadedAt ?? Date.now(),
+    };
   } finally {
     keys.free();
   }
+}
+
+/**
+ * The history already loaded with what changed since moved to the top, newest first, and what was
+ * deleted removed. Starts over from the first page if changes may have been missed, or if more
+ * than a page changed.
+ */
+async function updateHistory(api: Api, key: AccountKey, state: HistoryState): Promise<HistoryState> {
+  const keys = key.collection('history');
+  let page: RecordPage;
+  let changes: Incoming[];
+  try {
+    page = await api.getRecords('history', { since: state.mark.upTo, limit: HISTORY_PAGE });
+    changes = decryptRecords(keys, page.records).incoming;
+  } finally {
+    keys.free();
+  }
+  if (!canReadOn(state.mark, page) || page.next) return loadHistoryPage(api, key, undefined);
+  const changed = new Set(changes.map((r) => r.id));
+  const entries = state.entries.filter((e) => !changed.has(e.id));
+  // Oldest change first, so each goes on top of the ones before it.
+  for (const r of changes) {
+    const record = r.deleted || r.schema !== HISTORY_SCHEMA ? null : parseHistoryRecord(r.data);
+    if (record && !record.deleted) entries.unshift({ id: r.id, item: historyItem(record, r.modified) });
+  }
+  return {
+    entries,
+    // A changed record has left its place among the older pages, so paging can't return it again.
+    seen: new Set([...state.seen, ...changed]),
+    next: state.next,
+    mark: { upTo: page.last_modified, epoch: page.epoch },
+    loadedAt: Date.now(),
+  };
+}
+
+function historyItem(record: NonNullable<ReturnType<typeof parseHistoryRecord>>, modified: number): HistoryItemView {
+  return {
+    url: record.url,
+    title: record.title || record.url,
+    lastVisit: record.visits[0] ?? modified,
+    visitCount: record.visits.length,
+  };
 }

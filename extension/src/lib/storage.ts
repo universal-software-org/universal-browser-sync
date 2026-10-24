@@ -7,7 +7,7 @@ import { storage } from 'wxt/utils/storage';
 
 import { clearUbsDb } from './db';
 import { clearPersistedKey, persistedKeyItem, staySignedInItem } from './keystore';
-import { accountItem, devicesItem, lastSyncItem, remoteTabsItem } from './page-state';
+import { accountItem, devicesItem, lastSyncItem } from './page-state';
 
 import type { Cursor } from '@/sync/engine';
 
@@ -19,7 +19,6 @@ export {
   accountItem,
   devicesItem,
   lastSyncItem,
-  remoteTabsItem,
   signOutNoticeItem,
 } from './page-state';
 
@@ -66,7 +65,6 @@ export async function clearAccountData(): Promise<void> {
     accountKeyItem,
     cursorsItem,
     lastSyncItem,
-    remoteTabsItem,
     lastTabsUploadItem,
     devicesItem,
     seenCommandsItem,

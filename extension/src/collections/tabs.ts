@@ -1,7 +1,9 @@
 // Open tabs: each device publishes one record (ID = its device ID) holding a
-// snapshot of its windows. Other devices only display these snapshots; tabs
-// are never mirrored into local windows.
-import type { Collection, Incoming, Outgoing } from '@/sync/engine';
+// snapshot of its windows. Syncing only uploads this device's snapshot; the
+// Open tabs view fetches the others' when it opens (see background/browse.ts),
+// so it works even where tabs sync is off. Turning tabs sync off deletes this
+// device's snapshot from the server. Tabs are never mirrored into local windows.
+import type { Collection, Outgoing } from '@/sync/engine';
 
 export interface TabEntry {
   url: string;
@@ -41,7 +43,8 @@ export interface TabsDeps {
   deviceName: string;
   browser: string;
   readTabs(): Promise<RawTab[]>;
-  remoteTabs: Item<Record<string, TabsRecord>>;
+  /** Off: delete this device's snapshot from the server instead of uploading one. */
+  shared: boolean;
   lastUpload: Item<string | null>;
   now?(): number;
 }
@@ -66,19 +69,15 @@ export class TabsCollection implements Collection {
 
   constructor(private readonly deps: TabsDeps) {}
 
-  async applyIncoming(records: Incoming[]): Promise<void> {
-    const remote = { ...(await this.deps.remoteTabs.getValue()) };
-    for (const r of records) {
-      // Our own snapshot comes back on first sync after a reinstall; ignore it.
-      if (r.id === this.deps.deviceId) continue;
-      const parsed = r.deleted || r.schema !== TABS_SCHEMA ? null : parseTabsRecord(r.data, r.id);
-      if (parsed) remote[r.id] = parsed;
-      else delete remote[r.id];
-    }
-    await this.deps.remoteTabs.setValue(remote);
-  }
+  /** Other devices' snapshots are fetched by the Open tabs view, not kept here. */
+  async applyIncoming(): Promise<void> {}
 
   async collectOutgoing(): Promise<Outgoing[]> {
+    if (!this.deps.shared) {
+      // Nothing to delete unless a snapshot was uploaded since the last deletion.
+      if ((await this.deps.lastUpload.getValue()) === null) return [];
+      return [{ id: this.deps.deviceId, data: null }];
+    }
     const windows = snapshotWindows(await this.deps.readTabs());
     const key = JSON.stringify([this.deps.deviceName, windows]);
     if (key === (await this.deps.lastUpload.getValue())) return [];
@@ -97,8 +96,9 @@ export class TabsCollection implements Collection {
   }
 
   async onUploaded(records: Outgoing[]): Promise<void> {
-    const record = records[0]?.data as TabsRecord | undefined;
-    if (record) await this.deps.lastUpload.setValue(JSON.stringify([record.deviceName, record.windows]));
+    const record = records[0]?.data as TabsRecord | null | undefined;
+    if (record === null) await this.deps.lastUpload.setValue(null);
+    else if (record) await this.deps.lastUpload.setValue(JSON.stringify([record.deviceName, record.windows]));
   }
 }
 

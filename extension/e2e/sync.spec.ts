@@ -148,7 +148,7 @@ test('sign up in the browser and exchange tabs with a CLI device', async () => {
   };
   ubs(session, 'put', 'tabs', cliDevice, JSON.stringify(cliTabs), '--raw-id');
 
-  // 3. The browser has a web page open; syncing uploads it and downloads the CLI's tabs.
+  // 3. The browser has a web page open; syncing uploads it, and Open tabs fetches the CLI's tabs.
   const page = await context.newPage();
   const openUrl = `${server}/v1/collections?opened-in-browser`;
   await page.goto(openUrl);
@@ -338,7 +338,7 @@ test('the options page shows the account bookmarks and history', async () => {
   await expect(popup.getByRole('tab')).toHaveText(['Open tabs', 'History', 'Bookmarks']);
   await popup.getByRole('tab', { name: 'History' }).click();
   await expect(popup.locator('.history li').first()).toContainText(`Page ${pages - 1}`);
-  await expect(popup.getByText(/^View only · loaded/)).toBeVisible();
+  await expect(popup.getByText(/^View only · loaded/).filter({ visible: true })).toBeVisible();
   await popup.close();
   popup = await context.newPage();
   await popup.goto(`${extensionUrl}/popup.html`);

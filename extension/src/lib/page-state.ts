@@ -3,7 +3,6 @@
 import { storage } from 'wxt/utils/storage';
 
 import type { DeviceInfo } from './device-meta';
-import type { TabsRecord } from '@/collections/tabs';
 
 export interface KdfParams {
   m_cost: number;
@@ -48,9 +47,6 @@ export interface LastSync {
 }
 
 export const lastSyncItem = storage.defineItem<LastSync | null>('local:lastSync', { fallback: null });
-
-/** Other devices' open tabs, keyed by device ID. */
-export const remoteTabsItem = storage.defineItem<Record<string, TabsRecord>>('local:remoteTabs', { fallback: {} });
 
 /** The account's devices as last fetched from the server. */
 export const devicesItem = storage.defineItem<DeviceInfo[]>('local:devices', { fallback: [] });

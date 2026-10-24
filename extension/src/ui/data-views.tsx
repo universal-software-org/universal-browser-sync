@@ -1,8 +1,7 @@
 // View-only Open tabs | History | Bookmarks tabs, shared by the popup and the settings page.
 //
-// Open tabs are the other devices' snapshots that tabs sync keeps in storage; the list follows
-// it as syncs store new ones. History and bookmarks are the account's copy, fetched on demand into
-// the background's memory (see background/browse.ts).
+// All three are the account's copy, fetched on demand by the background (see background/browse.ts),
+// so they show other devices' data even where this browser doesn't sync that collection.
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { browser } from 'wxt/browser';
@@ -10,7 +9,7 @@ import { browser } from 'wxt/browser';
 import type { BookmarkView, HistoryView } from '@/background/browse';
 import { isSyncableUrl } from '@/collections/tabs';
 import { send } from '@/lib/messages';
-import { type LastSync, devicesItem, remoteTabsItem } from '@/lib/page-state';
+import { devicesItem } from '@/lib/page-state';
 import { Tabs } from '@/ui/components';
 import { errorMessage, useAsync, useStorageItem } from '@/ui/hooks';
 import { timeAgo, useNow } from '@/ui/time';
@@ -29,8 +28,6 @@ export interface DataViewsProps {
   initial: string | null;
   /** Lets the page remember the chosen tab. */
   onSelect?: (view: string) => void;
-  /** A Sync now button on Open tabs, for pages that don't have one of their own. */
-  syncButton?: boolean;
 }
 
 /** The tab bar and its panels. Each panel loads the first time it opens and stays loaded. */
@@ -46,7 +43,7 @@ export function DataViews(props: DataViewsProps) {
   const panel = (v: View): ComponentChildren => {
     if (v === 'options') return props.options;
     if (!props.unlocked) return <p class="muted">Unlock to see your {v === 'tabs' ? 'open tabs' : v}.</p>;
-    if (v === 'tabs') return <OpenTabs syncButton={props.syncButton === true} />;
+    if (v === 'tabs') return <OpenTabs />;
     if (v === 'bookmarks') return <Bookmarks />;
     return <History />;
   };
@@ -109,44 +106,20 @@ function deviceTimes(tabsUpdated: number, lastSeen: number | undefined, now: num
   return { label: `seen ${timeAgo(Math.max(lastSeen, tabsUpdated), now)}`, title: `Tabs changed ${changed}` };
 }
 
-function OpenTabs({ syncButton }: { syncButton: boolean }) {
-  const stored = useStorageItem(remoteTabsItem);
+function OpenTabs() {
+  const [refreshes, setRefreshes] = useState(0);
+  const { value, error, loading } = useAsync(() => send('browseTabs', {}), [refreshes]);
   const lastSeen = new Map((useStorageItem(devicesItem) ?? []).map((d) => [d.id, d.last_seen]));
   const now = useNow();
-  const [syncing, setSyncing] = useState(false);
-  const [outcome, setOutcome] = useState<LastSync>();
-  const sync = async () => {
-    setSyncing(true);
-    try {
-      // The list below follows storage, so it shows what this sync stored by itself.
-      setOutcome(await send('syncNow', {}));
-    } catch (err) {
-      setOutcome({ at: Date.now(), error: errorMessage(err) });
-    } finally {
-      setSyncing(false);
-    }
-  };
-  const devices = Object.values(stored ?? {}).sort((a, b) => b.updated - a.updated);
+  if (error) return <p class="error">{error}</p>;
+  if (!value || loading) return <p class="muted">Loading open tabs…</p>;
   const collapsed = loadCollapsed();
   return (
     <>
-      <div class="row">
-        <span class={outcome?.error ? 'error' : 'muted'}>
-          {!outcome
-            ? VIEW_ONLY
-            : outcome.error
-              ? `Sync failed: ${outcome.error}`
-              : `${VIEW_ONLY} · synced ${timeAgo(outcome.at, now)}`}
-        </span>
-        {syncButton && (
-          <button type="button" disabled={syncing} onClick={() => void sync()}>
-            Sync now
-          </button>
-        )}
-      </div>
+      <LoadedLine loadedAt={value.loadedAt} error={value.error} onRefresh={() => setRefreshes((n) => n + 1)} />
       <div>
-        {stored && devices.length === 0 && <p class="muted">No other devices have synced tabs yet.</p>}
-        {devices.map((d) => {
+        {value.devices.length === 0 && <p class="muted">No other devices have synced tabs yet.</p>}
+        {value.devices.map((d) => {
           const tabs = d.windows.flat();
           const times = deviceTimes(d.updated, lastSeen.get(d.deviceId), now);
           return (
@@ -208,13 +181,21 @@ function hostOf(url: string): string {
   }
 }
 
-/** "View only · loaded 2 min ago" and a Refresh button. */
-function LoadedLine({ loadedAt, onRefresh }: { loadedAt: number; onRefresh: () => void }) {
+/**
+ * "View only · loaded 2 min ago" and a Refresh button; with `error`, the list below is the last
+ * copy, so it says why it couldn't be updated.
+ */
+function LoadedLine(props: { loadedAt: number; error?: string; onRefresh: () => void }) {
   const now = useNow();
+  const loaded = `loaded ${timeAgo(props.loadedAt, now)}`;
   return (
     <div class="row">
-      <span class="muted">{`${VIEW_ONLY} · loaded ${timeAgo(loadedAt, now)}`}</span>
-      <button type="button" onClick={onRefresh}>
+      {props.error ? (
+        <span class="error">{`${VIEW_ONLY} · couldn't update: ${props.error} · ${loaded}`}</span>
+      ) : (
+        <span class="muted">{`${VIEW_ONLY} · ${loaded}`}</span>
+      )}
+      <button type="button" onClick={props.onRefresh}>
         Refresh
       </button>
     </div>
@@ -228,7 +209,7 @@ function Bookmarks() {
   if (!value || loading) return <p class="muted">Loading bookmarks…</p>;
   return (
     <>
-      <LoadedLine loadedAt={value.loadedAt} onRefresh={() => setRefreshes((n) => n + 1)} />
+      <LoadedLine loadedAt={value.loadedAt} error={value.error} onRefresh={() => setRefreshes((n) => n + 1)} />
       {value.roots.length === 0 && <p class="muted">No bookmarks yet.</p>}
       {value.roots.map((root, i) => (
         <BookmarkNode key={i} node={root} open />
@@ -267,7 +248,9 @@ function History() {
     try {
       const next = await send('browseHistory', request);
       setView(next);
-      setStatus({ text: next.items.length === 0 ? 'No history yet.' : '' });
+      // A stale copy says why in the loaded line; the error flag also stops loading more pages.
+      if (next.error) setStatus({ text: '', error: true });
+      else setStatus({ text: next.items.length === 0 ? 'No history yet.' : '' });
     } catch (err) {
       setStatus({ text: errorMessage(err), error: true });
     } finally {
@@ -292,7 +275,11 @@ function History() {
 
   return (
     <>
-      <div>{view && <LoadedLine loadedAt={view.loadedAt} onRefresh={() => void load({ refresh: true })} />}</div>
+      <div>
+        {view && (
+          <LoadedLine loadedAt={view.loadedAt} error={view.error} onRefresh={() => void load({ refresh: true })} />
+        )}
+      </div>
       <ul class="tabs history">
         {/* Pages only ever add to the end, so a row's position is a stable key. */}
         {view?.items.map((item, i) => (

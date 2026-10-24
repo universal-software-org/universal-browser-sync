@@ -33,8 +33,8 @@ encryption and merging; a Rust server stores only ciphertext.
 
 What syncs, per device (each can be switched off in settings):
 
-- **Open tabs**: each device publishes its tabs; the popup lists the tabs of
-  your other devices. Private windows are never included.
+- **Open tabs**: each device publishes its tabs. Private windows are never
+  included. Switching it off removes this device's tabs from the server.
 - **History**: the last 90 days. Deleting specific pages propagates; "clear
   all history" stays local on purpose.
 - **Bookmarks**: full two-way sync. Firefox's Bookmarks Menu appears in Chrome
@@ -42,11 +42,12 @@ What syncs, per device (each can be switched off in settings):
 - **Send tab**: from the popup or the right-click menu.
 
 The popup and the settings page have view-only **Open tabs**, **History** and
-**Bookmarks** tabs. Open tabs lists your other devices' tabs. History and
-Bookmarks show what is in your account, even in a browser that doesn't sync
-those collections (such as Firefox for Android). History loads newest first as
-you scroll. What those two show is kept in memory only and forgotten on lock or
-restart.
+**Bookmarks** tabs. They show what is in your account, fetched when you open
+them, even in a browser that doesn't sync that collection: Open tabs lists your
+other devices' tabs whether or not this one shares its own. History loads
+newest first as you scroll. What they show is kept in memory only, forgotten
+on lock or restart; opening History or Bookmarks again fetches only what
+changed since. If the server can't be reached, they show the last copy.
 
 ### Known limitations
 

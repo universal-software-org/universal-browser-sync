@@ -20,7 +20,6 @@ import {
   historyImportedItem,
   lastSyncItem,
   lastTabsUploadItem,
-  remoteTabsItem,
 } from '@/lib/storage';
 import { type Collection, SyncEngine, type SyncOptions, storageCursorStore } from '@/sync/engine';
 
@@ -231,14 +230,15 @@ export class Syncer {
       const engine = new SyncEngine(client, key, storageCursorStore(cursorsItem));
       const collections: Collection[] = [];
       const wanted = (name: string) => !only || only.has(name);
-      if (settings.tabs && wanted('tabs')) {
+      // With tabs off, the collection still syncs until this device's snapshot is deleted.
+      if ((settings.tabs || (await lastTabsUploadItem.getValue()) !== null) && wanted('tabs')) {
         collections.push(
           new TabsCollection({
             deviceId: account.deviceId,
             deviceName: account.deviceName,
             browser: this.browserName,
             readTabs: () => browser.tabs.query({}) as Promise<RawTab[]>,
-            remoteTabs: remoteTabsItem,
+            shared: settings.tabs,
             lastUpload: lastTabsUploadItem,
           }),
         );

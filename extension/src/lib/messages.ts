@@ -3,7 +3,7 @@
 import { browser } from 'wxt/browser';
 
 import type { DeviceInfo } from '@/lib/device-meta';
-import type { BookmarksView, HistoryView } from '@/background/browse';
+import type { BookmarksView, HistoryView, TabsView } from '@/background/browse';
 import type { ServerCheck } from '@/background/server';
 import type { CollectionSettings, LastSync } from '@/lib/storage';
 
@@ -79,9 +79,11 @@ interface Protocol {
   joinPoll: { req: object; res: { state: 'waiting' | 'done' | 'gone' | 'none' } };
   joinCancel: { req: object; res: object };
   setSettings: { req: { settings: CollectionSettings }; res: CollectionSettings };
-  /** The account's bookmarks, kept in the background's memory until `refresh` or lock. */
+  /** Other devices' open tabs, fetched fresh each time. Any of these views may come back stale, with `error`. */
+  browseTabs: { req: object; res: TabsView };
+  /** The account's bookmarks, kept in the background's memory; each call fetches only what changed. */
   browseBookmarks: { req: { refresh?: boolean }; res: BookmarksView };
-  /** History loaded so far, newest first; `more` fetches the next page. */
+  /** History loaded so far, newest first; `more` fetches the next page, any other call what changed. */
   browseHistory: { req: { more?: boolean; refresh?: boolean }; res: HistoryView };
 }
 
