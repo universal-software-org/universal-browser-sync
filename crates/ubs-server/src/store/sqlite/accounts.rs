@@ -1,7 +1,7 @@
 use ubs_proto::{AccountKeys, KdfParams, NewPassphrase, PushMessage};
 use uuid::Uuid;
 
-use super::{SqliteStore, insert_device};
+use super::{SqliteStore, forget_device, insert_device};
 use crate::error::{ApiError, ApiResult};
 use crate::push::Event;
 use crate::routes::now_ms;
@@ -288,14 +288,7 @@ async fn revoke_devices(
     .fetch_all(&mut *conn)
     .await?;
     for device in revoked {
-        // Commands outlive their sender's revocation by design, but not a
-        // revoked device's: whoever held a stolen token could otherwise leave
-        // links behind.
-        sqlx::query("DELETE FROM commands WHERE account_id = $1 AND sender_device = $2")
-            .bind(account_id)
-            .bind(device)
-            .execute(&mut *conn)
-            .await?;
+        forget_device(&mut *conn, account_id, device).await?;
         events.push(Event {
             account: account_id,
             target: Some(device),

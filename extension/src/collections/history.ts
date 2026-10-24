@@ -122,7 +122,8 @@ export class HistoryCollection implements Collection {
       } catch (err) {
         // The browser refuses some URLs (internal schemes, odd times). One page
         // it won't record must not stop the rest of the history, or bookmarks.
-        console.warn('[ubs] could not apply history record', rec.url, err);
+        // The record ID, not the URL, so browsing history stays out of logs.
+        console.warn('[ubs] could not apply history record', r.id, err);
       }
     }
   }

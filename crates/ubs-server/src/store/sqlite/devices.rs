@@ -1,7 +1,7 @@
 use ubs_proto::{Device, PushMessage};
 use uuid::Uuid;
 
-use super::SqliteStore;
+use super::{SqliteStore, forget_device};
 use crate::auth::DeviceAuth;
 use crate::error::{ApiError, ApiResult};
 use crate::push::Event;
@@ -77,12 +77,7 @@ impl DeviceStore for SqliteStore {
         if result.rows_affected() == 0 {
             return Err(ApiError::NotFound);
         }
-        // Anything it queued for other devices goes with it.
-        sqlx::query("DELETE FROM commands WHERE account_id = $1 AND sender_device = $2")
-            .bind(account_id)
-            .bind(device_id)
-            .execute(&mut *tx)
-            .await?;
+        forget_device(&mut tx, account_id, device_id).await?;
         tx.commit().await?;
         // Disconnects the revoked device's push channel right away.
         Ok(Committed {

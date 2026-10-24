@@ -140,11 +140,29 @@ fn save(path: &PathBuf, server: &str, s: &Session) -> anyhow::Result<()> {
         device_token: s.device_token.clone(),
         account_key: STANDARD.encode(s.account_key.as_bytes()),
     };
-    std::fs::write(path, serde_json::to_vec_pretty(&saved)?)?;
+    write_private(path, &serde_json::to_vec_pretty(&saved)?)?;
     eprintln!(
         "session saved to {} (contains the unlocked account key)",
         path.display()
     );
+    Ok(())
+}
+
+/// Writes a file only its owner can read: it holds the unlocked account key.
+fn write_private(path: &PathBuf, bytes: &[u8]) -> anyhow::Result<()> {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        options.mode(0o600);
+        // The mode applies only on creation; tighten a file saved by an earlier version.
+        if path.exists() {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    options.open(path)?.write_all(bytes)?;
     Ok(())
 }
 

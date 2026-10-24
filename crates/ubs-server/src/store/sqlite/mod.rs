@@ -128,6 +128,39 @@ fn current_uid() -> Option<u32> {
     line.split_whitespace().nth(1)?.parse().ok()
 }
 
+/// Deletes what a revoked device leaves behind: the commands it queued for other
+/// devices (whoever held a stolen token could otherwise leave links behind), and
+/// its open tabs snapshot, freeing the storage it counted for. Devices read the
+/// tabs collection in full each time, so the snapshot needs no tombstone.
+async fn forget_device(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: Uuid,
+    device_id: Uuid,
+) -> ApiResult<()> {
+    sqlx::query("DELETE FROM commands WHERE account_id = $1 AND sender_device = $2")
+        .bind(account_id)
+        .bind(device_id)
+        .execute(&mut *conn)
+        .await?;
+    let freed: Option<i64> = sqlx::query_scalar(
+        "DELETE FROM records WHERE account_id = $1 AND collection = 'tabs' AND id = $2
+         RETURNING length(payload) + $3",
+    )
+    .bind(account_id)
+    .bind(device_id.to_string())
+    .bind(crate::RECORD_OVERHEAD_BYTES)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(freed) = freed {
+        sqlx::query("UPDATE accounts SET used_bytes = max(used_bytes - $2, 0) WHERE id = $1")
+            .bind(account_id)
+            .bind(freed)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Registers a device under a known token hash. The device starts unnamed; it
 /// sets its own name later.
 async fn insert_device(

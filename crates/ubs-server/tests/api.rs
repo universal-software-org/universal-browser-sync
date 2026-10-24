@@ -258,6 +258,11 @@ async fn api() {
     )
     .await;
     scenario(
+        "revoking a device deletes its open tabs",
+        revoked_device_tabs_deleted(&dbs),
+    )
+    .await;
+    scenario(
         "sending while the target is revoked",
         send_while_revoking(&dbs),
     )
@@ -560,6 +565,45 @@ async fn revoked_sender_commands_dropped(dbs: &Databases) {
     let inbox = b.client.commands().await.unwrap();
     assert_eq!(inbox.len(), 1);
     assert_eq!(inbox[0].payload, b"open fine");
+}
+
+async fn revoked_device_tabs_deleted(dbs: &Databases) {
+    const OV: i64 = ubs_server::RECORD_OVERHEAD_BYTES;
+    let srv = TestServer::new(dbs).await;
+    let a = srv.signup("tabs-revoke@example.com").await;
+    let b = srv.login("tabs-revoke@example.com").await;
+    let tabs = |device: &str, n: usize| RecordUpload {
+        id: device.into(),
+        schema: 1,
+        deleted: false,
+        payload: vec![7; n],
+        ttl_secs: Some(3600),
+    };
+    a.client
+        .upload_records("tabs", &[tabs(&a.device_id, 300)], None)
+        .await
+        .unwrap();
+    b.client
+        .upload_records("tabs", &[tabs(&b.device_id, 500)], None)
+        .await
+        .unwrap();
+    assert_eq!(
+        used_bytes(&srv.db, "tabs-revoke@example.com").await,
+        800 + 2 * OV
+    );
+
+    a.client.revoke_device(&b.device_id).await.unwrap();
+    let left = a
+        .client
+        .get_records("tabs", &RecordQuery::default())
+        .await
+        .unwrap();
+    let ids: Vec<_> = left.records.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, [a.device_id.as_str()]);
+    assert_eq!(
+        used_bytes(&srv.db, "tabs-revoke@example.com").await,
+        300 + OV
+    );
 }
 
 async fn version_handshake(dbs: &Databases) {
