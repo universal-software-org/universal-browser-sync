@@ -91,6 +91,10 @@ tests and the dev server make their own.
 cargo test --workspace --release
 cargo clippy --workspace --all-targets
 
+# Known vulnerabilities, licenses and sources of dependencies (deny.toml);
+# CI also runs this weekly, with `npm audit` in extension/
+cargo deny check advisories licenses sources
+
 # Crypto parity between native Rust and WebAssembly
 (cd crates/ubs-wasm && wasm-pack test --node --release)
 

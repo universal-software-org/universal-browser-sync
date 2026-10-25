@@ -1,0 +1,33 @@
+# Dependency checks run in CI with `cargo deny check`.
+
+[graph]
+all-features = true
+
+[advisories]
+# Unmaintained crates are reported too; ignore one only with a reason.
+ignore = []
+
+[licenses]
+# Permissive licenses only, so the Apache-2.0 crates stay Apache-2.0.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+exceptions = [
+    { crate = "ubs-server", allow = ["AGPL-3.0-or-later"] },
+    { crate = "ubs-wasm", allow = ["AGPL-3.0-or-later"] },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
