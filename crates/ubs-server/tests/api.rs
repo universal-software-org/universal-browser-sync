@@ -5,7 +5,6 @@
 //! is removed when the run ends. With `UBS_TEST_STORE=remote`, the server
 //! reaches it through `store-serve` instead, as a stateless server would.
 
-use std::future::Future;
 use std::path::PathBuf;
 
 use futures_util::{SinkExt, StreamExt};
@@ -218,142 +217,82 @@ fn ids(records: &[PlainRecord]) -> Vec<&str> {
     records.iter().map(|r| r.id.as_str()).collect()
 }
 
-async fn scenario<F: Future<Output = ()>>(name: &str, f: F) {
-    eprintln!("--- {name}");
-    tokio::time::timeout(std::time::Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{name}: timed out"));
+/// Runs each scenario as its own test, on a fresh set of databases.
+macro_rules! scenarios {
+    ($($name:ident),* $(,)?) => {
+        mod scenarios {
+            $(
+                #[tokio::test(flavor = "multi_thread")]
+                async fn $name() {
+                    let dbs = super::Databases::new();
+                    tokio::time::timeout(std::time::Duration::from_secs(60), super::$name(&dbs))
+                        .await
+                        .expect("timed out");
+                }
+            )*
+        }
+    };
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn api() {
-    let dbs = Databases::new();
-    scenario("signup, login and unlock", signup_login_and_unlock(&dbs)).await;
-    scenario("tokens name the cell", tokens_name_the_cell(&dbs)).await;
-    scenario("accounts move between cells", accounts_move(&dbs)).await;
-    scenario(
-        "servers share a remote store",
-        servers_share_a_remote_store(&dbs),
-    )
-    .await;
-    scenario(
-        "prelogin hides account existence",
-        prelogin_hides_account_existence(&dbs),
-    )
-    .await;
-    scenario("signup validation", signup_validation(&dbs)).await;
-    scenario("closed registration", closed_registration(&dbs)).await;
-    scenario(
-        "records are end-to-end encrypted",
-        records_are_end_to_end_encrypted(&dbs),
-    )
-    .await;
-    scenario("optimistic concurrency", optimistic_concurrency(&dbs)).await;
-    scenario(
-        "restores start a new sync epoch",
-        restores_start_an_epoch(&dbs),
-    )
-    .await;
-    scenario("backups restore with a new epoch", backup_and_restore(&dbs)).await;
-    scenario("timestamps are monotonic", timestamps_are_monotonic(&dbs)).await;
-    scenario(
-        "concurrent writes take turns",
-        concurrent_writes_serialize(&dbs),
-    )
-    .await;
-    scenario(
-        "keyset paging survives concurrent updates",
-        keyset_paging_survives_updates(&dbs),
-    )
-    .await;
-    scenario(
-        "expired records are hidden",
-        expired_records_are_hidden(&dbs),
-    )
-    .await;
-    scenario("newest-first paging", newest_first_paging(&dbs)).await;
-    scenario(
-        "tombstones and collection delete",
-        tombstones_and_collection_delete(&dbs),
-    )
-    .await;
-    scenario("upload validation", upload_validation(&dbs)).await;
-    scenario("accounts are isolated", accounts_are_isolated(&dbs)).await;
-    scenario("devices and revocation", devices_and_revocation(&dbs)).await;
-    scenario(
-        "device details are encrypted",
-        device_details_are_end_to_end_encrypted(&dbs),
-    )
-    .await;
-    scenario("account deletion", account_deletion(&dbs)).await;
-    scenario("send-tab commands", commands(&dbs)).await;
-    scenario("command validation", command_validation(&dbs)).await;
-    scenario("push requires authentication", push_requires_auth(&dbs)).await;
-    scenario("push targets the right devices", push_targets_devices(&dbs)).await;
-    scenario("push disconnects revoked devices", push_revocation(&dbs)).await;
-    scenario("recovery key resets the passphrase", recovery(&dbs)).await;
-    scenario("passphrase change", change_passphrase(&dbs)).await;
-    scenario("device pairing", pairing(&dbs)).await;
-    scenario("pairing channel access control", pairing_access(&dbs)).await;
-    scenario("storage quota", quota(&dbs)).await;
-    scenario(
-        "tombstones count against the quota",
-        tombstones_are_charged(&dbs),
-    )
-    .await;
-    scenario(
-        "failed logins are throttled per login",
-        login_throttle(&dbs),
-    )
-    .await;
-    scenario("invite-only registration", invites(&dbs)).await;
-    scenario(
-        "invites don't reveal existing logins",
-        invites_dont_reveal_logins(&dbs),
-    )
-    .await;
-    scenario("device cap", device_cap(&dbs)).await;
-    scenario("pending command bytes cap", command_bytes_cap(&dbs)).await;
-    scenario(
-        "revoking a device drops what it sent",
-        revoked_sender_commands_dropped(&dbs),
-    )
-    .await;
-    scenario(
-        "revoking a device deletes its open tabs",
-        revoked_device_tabs_deleted(&dbs),
-    )
-    .await;
-    scenario(
-        "sending while the target is revoked",
-        send_while_revoking(&dbs),
-    )
-    .await;
-    scenario("version handshake", version_handshake(&dbs)).await;
-    scenario("rate limiting", rate_limits(&dbs)).await;
-    scenario("push connection cap", push_connection_cap(&dbs)).await;
-    scenario("purge of expired data", purge(&dbs)).await;
-    scenario("health, metrics and admin", health_metrics_admin(&dbs)).await;
-    scenario(
-        "push re-checks revoked devices",
-        push_rechecks_revocation(&dbs),
-    )
-    .await;
-    scenario("last seen refreshes when stale", last_seen_refreshes(&dbs)).await;
-    scenario("pairing token reuse", pairing_token_reuse(&dbs)).await;
-    scenario("pairing respects the device cap", pairing_device_cap(&dbs)).await;
-    scenario("key and record length checks", length_checks(&dbs)).await;
-    scenario("trusted proxy addresses", trusted_proxy(&dbs)).await;
-    scenario("background maintenance", background_maintenance(&dbs)).await;
-    scenario("health check without a database", health_without_db(&dbs)).await;
-    scenario("permanent invite codes", permanent_invites(&dbs)).await;
-    scenario("slow clients are cut off", slow_clients(&dbs)).await;
-    scenario(
-        "unauthenticated push connections per address",
-        unauthenticated_push_cap(&dbs),
-    )
-    .await;
-}
+scenarios!(
+    signup_login_and_unlock,
+    tokens_name_the_cell,
+    accounts_move,
+    servers_share_a_remote_store,
+    prelogin_hides_account_existence,
+    signup_validation,
+    closed_registration,
+    records_are_end_to_end_encrypted,
+    optimistic_concurrency,
+    restores_start_an_epoch,
+    backup_and_restore,
+    timestamps_are_monotonic,
+    concurrent_writes_serialize,
+    keyset_paging_survives_updates,
+    expired_records_are_hidden,
+    newest_first_paging,
+    tombstones_and_collection_delete,
+    upload_validation,
+    accounts_are_isolated,
+    devices_and_revocation,
+    device_details_are_end_to_end_encrypted,
+    account_deletion,
+    commands,
+    command_validation,
+    push_requires_auth,
+    push_targets_devices,
+    push_revocation,
+    recovery,
+    change_passphrase,
+    pairing,
+    pairing_access,
+    quota,
+    tombstones_are_charged,
+    login_throttle,
+    invites,
+    invites_dont_reveal_logins,
+    device_cap,
+    command_bytes_cap,
+    revoked_sender_commands_dropped,
+    revoked_device_tabs_deleted,
+    send_while_revoking,
+    version_handshake,
+    rate_limits,
+    push_connection_cap,
+    purge,
+    health_metrics_admin,
+    push_rechecks_revocation,
+    last_seen_refreshes,
+    pairing_token_reuse,
+    pairing_device_cap,
+    length_checks,
+    trusted_proxy,
+    background_maintenance,
+    health_without_db,
+    permanent_invites,
+    slow_clients,
+    unauthenticated_push_cap,
+);
 
 async fn used_bytes(db: &SqlitePool, login: &str) -> i64 {
     sqlx::query_scalar("SELECT used_bytes FROM accounts WHERE login = $1")
