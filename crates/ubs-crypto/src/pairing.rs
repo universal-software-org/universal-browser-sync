@@ -98,7 +98,7 @@ impl PairingCode {
 
     /// Opens what [`seal_device_info`](Self::seal_device_info) produced for `role`.
     pub fn open_device_info(&self, role: Role, envelope: &[u8]) -> Result<Vec<u8>> {
-        aead::open(
+        aead::open_padded(
             &self.device_info_key(),
             &Self::device_info_aad(role),
             envelope,

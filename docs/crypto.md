@@ -41,11 +41,12 @@ AK ──HKDF("ubs/v1/coll/" ‖ name)──► 64 bytes = collection encryption
 ## Records
 
 Every ciphertext is an envelope `version ‖ nonce (24) ‖ XChaCha20-Poly1305(ct ‖ tag)`
-with a random nonce. Version 2 (what clients write) first frames the plaintext as
+with a random nonce. Records are always version 2, which first frames the plaintext as
 `len (4, big-endian) ‖ data ‖ zero padding` and pads it to a multiple of 256 bytes
 (1 KiB above 4 KiB), so stored sizes show only a size bucket, not the exact length of
 a URL or title. Version 2 also authenticates its own version byte. Version 1
-(unpadded, written by earlier clients) is still read. Associated data binds the
+(unpadded) is only for the account key, which is always 32 bytes: wrapped, or
+sent to a new device while pairing. Each opener refuses the other version. Associated data binds the
 envelope to its place:
 
 ```text

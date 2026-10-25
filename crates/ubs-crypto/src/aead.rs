@@ -1,9 +1,11 @@
 //! Versioned XChaCha20-Poly1305 envelope: `[version: u8][nonce: 24][ciphertext + tag]`.
 //!
-//! Version 1 encrypts the plaintext as is. Version 2 first frames it as
+//! Version 1 encrypts the plaintext as is, for fixed-size secrets (the account
+//! key, wrapped or sent while pairing). Version 2, for everything else, first frames it as
 //! `[len: u32 BE][data][zero padding]` and pads to a bucket size, so the length of
-//! a stored ciphertext says less about the URL, title or name inside it. Version 2
-//! also authenticates its own version byte, so an envelope cannot be relabelled.
+//! a stored ciphertext says less about the URL, title or name inside it. Each
+//! opener accepts only its own version, and version 2 also authenticates its
+//! version byte, so an envelope cannot be relabelled.
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -96,25 +98,19 @@ fn v2_aad(aad: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Opens a version-1 or version-2 envelope.
+/// Opens a version-1 envelope.
 pub(crate) fn open(key: &[u8; KEY_LEN], aad: &[u8], envelope: &[u8]) -> Result<Vec<u8>> {
-    let (&version, rest) = envelope.split_first().ok_or(Error::MalformedEnvelope)?;
-    if version != ENVELOPE_V1 && version != ENVELOPE_V2 {
-        return Err(Error::UnsupportedVersion(version));
-    }
-    if rest.len() < NONCE_LEN + TAG_LEN {
-        return Err(Error::MalformedEnvelope);
-    }
-    let (nonce, ct) = rest.split_at(NONCE_LEN);
-    let nonce = <&XNonce>::try_from(nonce).map_err(|_| Error::MalformedEnvelope)?;
-    let cipher = XChaCha20Poly1305::new(key.into());
-    if version == ENVELOPE_V1 {
-        return cipher
-            .decrypt(nonce, Payload { msg: ct, aad })
-            .map_err(|_| Error::Decrypt);
-    }
+    let (nonce, ct) = split(envelope, ENVELOPE_V1)?;
+    XChaCha20Poly1305::new(key.into())
+        .decrypt(nonce, Payload { msg: ct, aad })
+        .map_err(|_| Error::Decrypt)
+}
+
+/// Opens a version-2 envelope, as written by [`seal_padded`].
+pub(crate) fn open_padded(key: &[u8; KEY_LEN], aad: &[u8], envelope: &[u8]) -> Result<Vec<u8>> {
+    let (nonce, ct) = split(envelope, ENVELOPE_V2)?;
     let framed = Zeroizing::new(
-        cipher
+        XChaCha20Poly1305::new(key.into())
             .decrypt(
                 nonce,
                 Payload {
@@ -134,6 +130,20 @@ pub(crate) fn open(key: &[u8; KEY_LEN], aad: &[u8], envelope: &[u8]) -> Result<V
         return Err(Error::MalformedEnvelope);
     }
     Ok(framed[LEN_PREFIX..LEN_PREFIX + len].to_vec())
+}
+
+/// Splits an envelope of the `expected` version into its nonce and ciphertext.
+fn split(envelope: &[u8], expected: u8) -> Result<(&XNonce, &[u8])> {
+    let (&version, rest) = envelope.split_first().ok_or(Error::MalformedEnvelope)?;
+    if version != expected {
+        return Err(Error::UnsupportedVersion(version));
+    }
+    if rest.len() < NONCE_LEN + TAG_LEN {
+        return Err(Error::MalformedEnvelope);
+    }
+    let (nonce, ct) = rest.split_at(NONCE_LEN);
+    let nonce = <&XNonce>::try_from(nonce).map_err(|_| Error::MalformedEnvelope)?;
+    Ok((nonce, ct))
 }
 
 /// Builds associated data as a domain label followed by length-prefixed fields,
@@ -177,7 +187,7 @@ mod tests {
             let env = seal_padded(&KEY, b"aad", &data);
             assert_eq!(env[0], ENVELOPE_V2);
             assert_eq!(env.len(), 1 + NONCE_LEN + padded_len(n) + TAG_LEN, "n={n}");
-            assert_eq!(open(&KEY, b"aad", &env).unwrap(), data, "n={n}");
+            assert_eq!(open_padded(&KEY, b"aad", &env).unwrap(), data, "n={n}");
         }
     }
 
@@ -190,15 +200,28 @@ mod tests {
     }
 
     #[test]
-    fn version_one_still_opens_and_versions_cannot_be_swapped() {
-        let v1 = seal(&KEY, b"aad", b"old record");
-        assert_eq!(open(&KEY, b"aad", &v1).unwrap(), b"old record");
+    fn each_opener_takes_only_its_version() {
+        let v1 = seal(&KEY, b"aad", b"key");
+        let v2 = seal_padded(&KEY, b"aad", b"record");
+        assert_eq!(open(&KEY, b"aad", &v1).unwrap(), b"key");
+        assert_eq!(open_padded(&KEY, b"aad", &v2).unwrap(), b"record");
+        assert_eq!(
+            open(&KEY, b"aad", &v2).unwrap_err(),
+            Error::UnsupportedVersion(2)
+        );
+        assert_eq!(
+            open_padded(&KEY, b"aad", &v1).unwrap_err(),
+            Error::UnsupportedVersion(1)
+        );
 
         // Relabelling either version as the other must fail authentication.
         let mut as_v2 = v1.clone();
         as_v2[0] = ENVELOPE_V2;
-        assert_eq!(open(&KEY, b"aad", &as_v2).unwrap_err(), Error::Decrypt);
-        let mut as_v1 = seal_padded(&KEY, b"aad", b"new record");
+        assert_eq!(
+            open_padded(&KEY, b"aad", &as_v2).unwrap_err(),
+            Error::Decrypt
+        );
+        let mut as_v1 = v2.clone();
         as_v1[0] = ENVELOPE_V1;
         assert_eq!(open(&KEY, b"aad", &as_v1).unwrap_err(), Error::Decrypt);
     }
@@ -206,6 +229,9 @@ mod tests {
     #[test]
     fn padded_envelope_is_bound_to_its_aad() {
         let env = seal_padded(&KEY, b"aad", b"x");
-        assert_eq!(open(&KEY, b"other", &env).unwrap_err(), Error::Decrypt);
+        assert_eq!(
+            open_padded(&KEY, b"other", &env).unwrap_err(),
+            Error::Decrypt
+        );
     }
 }

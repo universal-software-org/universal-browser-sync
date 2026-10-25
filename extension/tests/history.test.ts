@@ -335,12 +335,15 @@ describe('switching history sync off', () => {
     const store = createHistoryStore(`test-off-${crypto.randomUUID()}`, queue.sealer);
     await store.markDirty({ url: 'https://a.example/', title: 'A' });
     await store.putMirror('id-a', [NOW]);
-    await cursorsItem.setValue({ history: { since: 5, lastModified: 5 }, tabs: { since: 7, lastModified: 7 } });
+    await cursorsItem.setValue({
+      history: { since: 5, lastModified: 5, complete: true },
+      tabs: { since: 7, lastModified: 7, complete: true },
+    });
 
     await new Syncer({} as AccountManager, 'firefox', store).forgetHistory();
     expect(await store.countDirty()).toBe(0);
     expect(await store.getMirror('id-a')).toBeUndefined();
-    expect(await cursorsItem.getValue()).toEqual({ tabs: { since: 7, lastModified: 7 } });
+    expect(await cursorsItem.getValue()).toEqual({ tabs: { since: 7, lastModified: 7, complete: true } });
   });
 });
 

@@ -155,12 +155,8 @@ fn write_private(path: &PathBuf, bytes: &[u8]) -> anyhow::Result<()> {
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
-        // The mode applies only on creation; tighten a file saved by an earlier version.
-        if path.exists() {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        }
     }
     options.open(path)?.write_all(bytes)?;
     Ok(())

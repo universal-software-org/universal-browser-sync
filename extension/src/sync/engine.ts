@@ -31,9 +31,9 @@ export interface Cursor {
   lastModified: number;
   /**
    * The last pull reached the end of the collection (or we uploaded since), so
-   * nothing up to `lastModified` is unread. Absent in cursors from older versions.
+   * nothing up to `lastModified` is unread.
    */
-  complete?: boolean;
+  complete: boolean;
   /** A pull from the start is under way; if interrupted, it starts over. */
   full?: boolean;
   /** The server's epoch when this cursor was saved; it changes on a restore. */
@@ -184,7 +184,7 @@ export class SyncEngine {
   }
 
   private async pull(collection: Collection, keys: CollectionKeys, result: SyncResult): Promise<Cursor> {
-    const fromStart: Cursor = { since: 0, lastModified: 0, full: true };
+    const fromStart: Cursor = { since: 0, lastModified: 0, complete: false, full: true };
     let cursor = (await this.cursors.get(collection.name)) ?? fromStart;
     // The IDs seen so far live only in memory, so an interrupted full pull restarts.
     if (cursor.full || (cursor.since === 0 && cursor.afterId === undefined)) {
@@ -284,7 +284,6 @@ function cursorAdvanced(prev: Cursor, next: Cursor): boolean {
   return (next.afterId ?? '') > (prev.afterId ?? '');
 }
 
-/** Cursor store backed by a single storage item holding a map. */
 /**
  * Decrypts and parses a page of records. A record we can't read (corrupt, or written by a newer
  * client with another key) is counted and skipped, so it can't wedge the whole collection.
@@ -306,6 +305,7 @@ export function decryptRecords(
   return { incoming, undecryptable };
 }
 
+/** Cursor store backed by a single storage item holding a map. */
 export function storageCursorStore(item: {
   getValue(): Promise<Record<string, Cursor>>;
   setValue(v: Record<string, Cursor>): Promise<void>;

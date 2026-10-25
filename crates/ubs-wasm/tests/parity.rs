@@ -76,18 +76,3 @@ fn full_flow_in_wasm() {
     assert!(typed.open_device_info(false, &info).is_err());
     assert_eq!(typed.join_token(), code.join_token());
 }
-
-#[wasm_bindgen_test]
-fn envelopes_written_before_padding_still_open() {
-    // Same version-1 vector as `records_written_by_older_clients_still_decrypt` in ubs-crypto.
-    let hex_str = "0183c83504a1a3e90eebd8040d0b08758fbdcc1c7c60ac7e43bb5d6fd2fe105cd690b62145f3d7938e46e53bc54898997e50c4bf7765375b3a7bb5dbcd9f4c10e0fa";
-    let v1: Vec<u8> = (0..hex_str.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex_str[i..i + 2], 16).unwrap())
-        .collect();
-    let ak = AccountKey::from_bytes(&[0x42; 32]).unwrap();
-    assert_eq!(
-        ak.collection("history").decrypt("rec-1", 1, &v1).unwrap(),
-        b"v1 envelope compatibility"
-    );
-}

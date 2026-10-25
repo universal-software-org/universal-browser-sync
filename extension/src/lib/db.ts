@@ -53,33 +53,27 @@ export interface BookmarkMirrorEntry {
   unrepresentable?: boolean;
 }
 
+const STORES = [
+  'historyMirror',
+  'historyDirty',
+  'historySynthetic',
+  'bookmarkMap',
+  'bookmarkMirror',
+  'bookmarkStaged',
+] as const satisfies readonly (keyof UbsDb)[];
+
 const DEFAULT_NAME = 'ubs';
 const open = new Map<string, Promise<IDBPDatabase<UbsDb>>>();
 
 export function openUbsDb(name = DEFAULT_NAME): Promise<IDBPDatabase<UbsDb>> {
   let db = open.get(name);
   if (db) return db;
+  // Pre-release, so there are no upgrades: a schema change starts over from an
+  // empty database. The version only goes up.
   db = openDB<UbsDb>(name, 4, {
-    upgrade(database, oldVersion, _newVersion, transaction) {
-      if (oldVersion < 1) {
-        database.createObjectStore('historyMirror');
-        database.createObjectStore('historySynthetic');
-      }
-      if (oldVersion < 2) {
-        database.createObjectStore('bookmarkMap');
-        database.createObjectStore('bookmarkMirror');
-        database.createObjectStore('bookmarkStaged');
-      }
-      if (oldVersion < 4) {
-        // Version 4 seals these; earlier versions held URLs and bookmarks in plaintext.
-        if (database.objectStoreNames.contains('historyDirty')) database.deleteObjectStore('historyDirty');
-        database.createObjectStore('historyDirty');
-        if (oldVersion >= 1) {
-          for (const name of ['historySynthetic', 'bookmarkMirror', 'bookmarkStaged'] as const) {
-            void transaction.objectStore(name).clear();
-          }
-        }
-      }
+    upgrade(database) {
+      for (const store of [...database.objectStoreNames]) database.deleteObjectStore(store);
+      for (const store of STORES) database.createObjectStore(store);
     },
   });
   open.set(name, db);
