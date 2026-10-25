@@ -68,6 +68,44 @@ None of these let the server read anything.
    login or server name, and either 16 characters or three kinds of
    character. With no word list, padded common passwords can still pass.
 
+## Server against OWASP ASVS and the API Security Top 10
+
+A second pass over `crates/ubs-server` at `aae85bb`, against OWASP ASVS 5.0
+level 2 (authentication, tokens, authorization, API, configuration, errors)
+and the OWASP API Security Top 10 (2023). The web Top 10 mostly doesn't apply:
+the server serves one static HTML page, sets no cookies (so no CSRF), and
+reaches SQLite only through bound parameters.
+
+| Check | Result |
+|---|---|
+| Object-level authorization (API1) | Every record, device, collection and limit query filters on the caller's `account_id`; commands on the caller's or target's device, which the send checks belongs to the account; pairing steps on the creating device or a token hash |
+| Authentication (API2) | Device tokens are 256-bit, stored as SHA-256; passphrase and recovery guesses capped per login in the store, so the cap holds across servers; unknown logins take as long and get a fake salt; changing the passphrase or deleting the account needs the passphrase as well as a token |
+| Property-level authorization (API3) | Requests deserialize into fixed types; nothing a client sends sets account, device or limit fields |
+| Resource consumption (API4) | Body size, record, batch, command and quota limits; header and body idle timeouts; Argon2 runs capped by CPU count; per-address rate limits, per /64 and per /48 for sign-in endpoints; unauthenticated push sockets capped per address |
+| Function-level authorization (API5) | Admin and store APIs on their own listeners, with tokens of 32 or more characters compared as digests |
+| SSRF (API7) | The server makes no outbound requests from client input. The `web-push` branch checks endpoints against `UBS_WEB_PUSH_HOSTS`, refuses user info in URLs, and follows no redirects |
+| Configuration (API8) | `X-Forwarded-For` is read only with `UBS_TRUST_PROXY`, and then its last entry; secrets hidden from `--help`; internal errors answer only `internal` |
+| Dependencies | `cargo deny` and `npm audit` in CI and weekly (`aae85bb`) |
+
+Fixed:
+
+8. **Fixed.** Responses had no cache headers, so session tokens, wrapped keys
+   and record pages could be kept in a browser's or proxy's cache. Every
+   response now has `Cache-Control: no-store` and
+   `X-Content-Type-Options: nosniff`, and the `/pair` help page a CSP that
+   allows no scripts and no framing.
+
+Accepted:
+
+- **Sign-up says whether a login is taken** (409), which prelogin and login
+  are careful not to. Telling a person the name is taken is the point of the
+  answer; probing is held to the sign-in rate limit, and needs a valid invite
+  on invite-only servers.
+- **A device token is the whole account, short of the passphrase.** A stolen
+  token can read ciphertext, upload or delete records, and revoke the other
+  devices, as in Firefox Sync. It cannot change the passphrase or delete the
+  account, so the owner can sign in again and revoke it.
+
 ## Cryptography against current guidance
 
 | Piece | UBS | Guidance | Verdict |
@@ -83,6 +121,8 @@ None of these let the server read anything.
 
 ## Sources
 
+- [OWASP Application Security Verification Standard](https://owasp.org/www-project-application-security-verification-standard/)
+- [OWASP API Security Top 10 (2023)](https://owasp.org/API-Security/editions/2023/en/0x11-t10/)
 - [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)
 - [argon2-cffi: Choosing parameters (RFC 9106 profiles)](https://argon2-cffi.readthedocs.io/en/latest/parameters.html)
 - [Bitwarden: KDF algorithms](https://bitwarden.com/help/kdf-algorithms/)

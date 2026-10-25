@@ -24,9 +24,10 @@ pub mod version;
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::routing::get;
 use axum::{Router, middleware};
+use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 use utoipa::OpenApi;
 use utoipa::openapi::security::{Http, HttpAuthScheme, SecurityScheme};
@@ -153,6 +154,16 @@ pub fn app(state: AppState) -> (Router, utoipa::openapi::OpenApi) {
         .layer(DefaultBodyLimit::max(
             state.settings.limits.max_request_bytes,
         ))
+        // Responses carry tokens and wrapped keys: keep them out of browser
+        // and proxy caches.
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
     (router, openapi)
@@ -182,18 +193,26 @@ pub fn metrics_app(state: AppState) -> Router {
 /// Pairing links point here (`/pair#CODE`). The code after `#` never reaches the
 /// server; this page only tells someone who opened the link in a plain browser
 /// where to use it.
-async fn pair_help() -> axum::response::Html<&'static str> {
-    axum::response::Html(concat!(
-        "<!doctype html><meta charset=utf-8>",
-        "<meta name=viewport content=\"width=device-width,initial-scale=1\">",
-        "<title>Pair a device</title>",
-        "<body style=\"font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:2rem auto;padding:0 1rem\">",
-        "<h1>Pair a device</h1>",
-        "<p>This code adds a browser to a Universal Browser Sync account. ",
-        "In the browser you want to add, open the extension's settings, choose ",
-        "<b>Pair with a device</b> and scan the code again from there.</p>",
-        "<p>If you didn't expect to see this, close the page.</p>"
-    ))
+async fn pair_help() -> impl axum::response::IntoResponse {
+    // The only HTML the server serves: no scripts, and never inside a frame.
+    let csp = (
+        header::CONTENT_SECURITY_POLICY,
+        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+    );
+    (
+        [csp],
+        axum::response::Html(concat!(
+            "<!doctype html><meta charset=utf-8>",
+            "<meta name=viewport content=\"width=device-width,initial-scale=1\">",
+            "<title>Pair a device</title>",
+            "<body style=\"font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:2rem auto;padding:0 1rem\">",
+            "<h1>Pair a device</h1>",
+            "<p>This code adds a browser to a Universal Browser Sync account. ",
+            "In the browser you want to add, open the extension's settings, choose ",
+            "<b>Pair with a device</b> and scan the code again from there.</p>",
+            "<p>If you didn't expect to see this, close the page.</p>"
+        )),
+    )
 }
 
 async fn healthz(State(state): State<AppState>) -> (StatusCode, &'static str) {

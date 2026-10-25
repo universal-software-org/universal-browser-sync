@@ -1333,6 +1333,14 @@ async fn pairing(dbs: &Databases) {
     // The link opens a help page for phones that scan it with the camera app.
     let help = reqwest::get(format!("{}/pair", srv.url)).await.unwrap();
     assert_eq!(help.status(), 200);
+    assert!(
+        help.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("frame-ancestors 'none'")
+    );
+    assert_eq!(help.headers()["cache-control"], "no-store");
+    assert_eq!(help.headers()["x-content-type-options"], "nosniff");
     assert!(help.text().await.unwrap().contains("Pair with a device"));
 
     // Codes are typed in any case.
