@@ -9,6 +9,11 @@ import { DEV_ADMIN_TOKEN } from './dev-server';
 
 /** Minimum allowed Argon2 cost, so tests that don't exercise the UI flow stay fast. */
 export const FAST_KDF = { m_cost: 19 * 1024, t_cost: 2, p_cost: 1 };
+/**
+ * What clients create accounts with. The account manager refuses anything weaker from the
+ * server, so accounts it will adopt need these.
+ */
+export const DEFAULT_KDF = { m_cost: 64 * 1024, t_cost: 3, p_cost: 1 };
 export const PASSPHRASE = 'correct horse battery staple';
 
 export function serverUrl(): string {
@@ -53,15 +58,15 @@ export interface TestDevice {
 }
 
 /** Creates an account through the raw API and returns its first device. */
-export async function signupDevice(login = uniqueLogin()): Promise<TestDevice & { login: string }> {
+export async function signupDevice(login = uniqueLogin(), kdf = FAST_KDF): Promise<TestDevice & { login: string }> {
   const salt = generateSalt();
-  const keys = LoginKeys.derive(PASSPHRASE, salt, FAST_KDF.m_cost, FAST_KDF.t_cost, FAST_KDF.p_cost);
+  const keys = LoginKeys.derive(PASSPHRASE, salt, kdf.m_cost, kdf.t_cost, kdf.p_cost);
   const key = AccountKey.generate();
   const recovery = RecoveryKey.generate();
   const session = await new SyncClient(serverUrl()).signup({
     login,
     salt: toBase64(salt),
-    kdf: FAST_KDF,
+    kdf,
     auth_key: toBase64(keys.authKey()),
     wrapped_ak: toBase64(keys.wrapAccountKey(key)),
     wrapped_ak_recovery: toBase64(recovery.wrapAccountKey(key)),

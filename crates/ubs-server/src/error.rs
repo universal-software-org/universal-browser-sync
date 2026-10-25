@@ -32,6 +32,10 @@ pub enum ApiError {
     QuotaExceeded,
     #[error("too many requests; slow down")]
     RateLimited,
+    /// A guessing cap (per login, per account, or on invite codes) is used up
+    /// for this minute, whatever address the attempts came from.
+    #[error("too many attempts; try again in a minute")]
+    TooManyAttempts,
     #[error("server is busy; retry shortly")]
     Busy,
     /// The account is being moved to another cell; writes resume once it has.
@@ -71,6 +75,7 @@ impl ApiError {
             ApiError::InvalidInvite => (StatusCode::FORBIDDEN, "invalid_invite"),
             ApiError::QuotaExceeded => (StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"),
             ApiError::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+            ApiError::TooManyAttempts => (StatusCode::TOO_MANY_REQUESTS, "too_many_attempts"),
             ApiError::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
             ApiError::AccountMoving => (StatusCode::SERVICE_UNAVAILABLE, "account_moving"),
             ApiError::AccountMoved(_) => (StatusCode::MISDIRECTED_REQUEST, "account_moved"),
@@ -188,6 +193,8 @@ impl IntoResponse for ApiError {
             ApiError::Busy => Some("2"),
             // A move takes seconds.
             ApiError::AccountMoving => Some("5"),
+            // Windows last a minute.
+            ApiError::TooManyAttempts => Some("60"),
             _ => None,
         };
         if let Some(secs) = retry_after {

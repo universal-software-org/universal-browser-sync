@@ -10,7 +10,7 @@ import { openDevices } from '@/lib/device-meta';
 import { parsePairingLink } from '@/lib/pairing-link';
 import { accountItem } from '@/lib/storage';
 
-import { FAST_KDF, PASSPHRASE, serverUrl, signupDevice, uniqueLogin } from './helpers';
+import { DEFAULT_KDF, PASSPHRASE, serverUrl, signupDevice, uniqueLogin } from './helpers';
 
 const creds = (login: string, passphrase = PASSPHRASE) => ({
   serverUrl: serverUrl(),
@@ -96,7 +96,7 @@ describe('device pairing through the real server', () => {
   });
 
   it('signs the new device in through the account manager', async () => {
-    const existing = await signupDevice();
+    const existing = await signupDevice(uniqueLogin(), DEFAULT_KDF);
     const { offer, join } = await offerAndJoin(existing, 'n');
     await offer.poll();
     await offer.confirm(join.sas, existing.key);
@@ -163,10 +163,11 @@ describe('recovery and passphrase changes', () => {
       current.kdf.p_cost,
     );
     const salt = generateSalt();
-    const nextKeys = LoginKeys.derive('third passphrase!', salt, FAST_KDF.m_cost, FAST_KDF.t_cost, FAST_KDF.p_cost);
+    const { m_cost, t_cost, p_cost } = DEFAULT_KDF;
+    const nextKeys = LoginKeys.derive('third passphrase!', salt, m_cost, t_cost, p_cost);
     await client.changePassphrase(toBase64(currentKeys.authKey()), {
       salt: toBase64(salt),
-      kdf: FAST_KDF,
+      kdf: DEFAULT_KDF,
       auth_key: toBase64(nextKeys.authKey()),
       wrapped_ak: toBase64(nextKeys.wrapAccountKey((await account.accountKey())!)),
     });

@@ -1,9 +1,10 @@
 // Optional "stay signed in": keeps the account key across browser restarts.
 //
 // The key is sealed with AES-GCM under a non-extractable WebCrypto key that
-// lives in IndexedDB; the sealed bytes go in storage.local. Copying the profile
-// folder alone gives an attacker the ciphertext but no usable CryptoKey export,
-// though code running inside this browser profile can still use it.
+// lives in IndexedDB; the sealed bytes go in storage.local. That keeps it from
+// being exported through the JavaScript API, but it is not protection at rest:
+// Chromium writes the CryptoKey's raw bytes into the profile's IndexedDB files,
+// so a copy of the profile folder can open the account key (docs/crypto.md).
 import { type DBSchema, openDB } from 'idb';
 
 import { fromBase64, toBase64 } from './bytes';

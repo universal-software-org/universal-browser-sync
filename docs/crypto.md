@@ -22,9 +22,15 @@ AK ──HKDF("ubs/v1/coll/" ‖ name)──► 64 bytes = collection encryption
 ```
 
 - **KDF downgrade protection.** The server hands the salt and Argon2
-  parameters back at login. Clients refuse parameters below m=19 MiB, t=2,
-  p=1 (or absurdly high ones), so a malicious server cannot make passphrases
-  cheap to crack.
+  parameters back at login and after a passphrase change elsewhere. Every
+  client creates accounts at the defaults (m=64 MiB, t=3, p=1), so clients
+  refuse anything weaker (or absurdly high) wherever they take parameters from
+  the server, and a malicious server cannot make passphrases cheaper to crack.
+  The server only accepts new parameters down to m=19 MiB, t=2, p=1. Before
+  sending an auth key derived from the stored salt and parameters (changing
+  the passphrase, deleting the account), a signed-in client checks that the
+  derived key unwraps its copy of the account key, so a salt the server swapped
+  in fails on the device and nothing is sent.
 - **Passphrase strength.** Anyone holding a copy of the server's database can
   test passphrases offline against the wrapped account key, at one Argon2id run
   per guess. New passphrases (sign-up, change, recovery) must be at least 12
@@ -112,9 +118,14 @@ By default the unlocked account key lives only in `storage.session`, so closing
 the browser or reloading the extension locks it. The optional "Stay signed in
 on this device" setting also seals the key with AES-GCM under a non-extractable
 WebCrypto key kept in IndexedDB, and stores the sealed bytes in `storage.local`.
-A copied profile folder alone does not reveal the key, but code running in that
-browser profile can use it. Locking, signing out and turning the setting off
-all delete the sealed key and the WebCrypto key.
+That keeps the key out of `storage.local` in the clear and stops page and
+extension code from exporting it, but it is **not** protection at rest:
+"non-extractable" only limits the JavaScript API, and Chromium writes the
+WebCrypto key's raw bytes into the profile's IndexedDB files. Anyone with a copy
+of the profile folder (a backup, malware that can read files) can open the
+sealed key, and with it everything synced. Locking, signing out and turning the
+setting off delete both keys, though their bytes can linger in IndexedDB's log
+files until the database is compacted.
 
 ## What stays on the device
 
@@ -139,7 +150,8 @@ page or a bookmark in plaintext:
   uploads.
 
 Locked, or without "stay signed in" after a restart, a copied profile shows
-none of this. The browser's own history and bookmarks are stored in the
+none of this. With "stay signed in", a copied profile shows all of it (see
+above). The browser's own history and bookmarks are stored in the
 profile in plaintext regardless.
 
 ## What a malicious server can still do
@@ -147,9 +159,7 @@ profile in plaintext regardless.
 Each ciphertext is bound to its place, but not to a version. A server that
 turns hostile can withhold records, serve an older version of a record, or
 hide a deletion; it cannot forge or alter content. Devices do not detect
-this. Clients also accept whatever KDF parameters the server returns, down to
-the minimum above, so such a server could make passphrase guessing a few times
-cheaper than at the defaults.
+this.
 
 ## Device names
 

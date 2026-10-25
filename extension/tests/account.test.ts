@@ -6,6 +6,7 @@ import { AccountManager } from '@/background/account';
 import { Syncer } from '@/background/sync';
 import { LoginKeys } from '@/crypto';
 import { openDevices } from '@/lib/device-meta';
+import { toBase64 } from '@/lib/bytes';
 import { persistedKeyItem } from '@/lib/keystore';
 import { TOO_MANY_ATTEMPTS, WRONG_LOGIN } from '@/lib/messages';
 import { accountItem, accountKeyItem, collectionSettingsItem, signOutNoticeItem } from '@/lib/storage';
@@ -84,6 +85,29 @@ describe('AccountManager', () => {
     expect((await second.accountKey())!.toBytes()).toEqual(firstKey);
     await expect(new AccountManager('chrome').login(creds(login, 'wrong'))).rejects.toThrow(
       'Wrong login or passphrase',
+    );
+  });
+
+  it('refuses key material a server weakened or swapped', async () => {
+    const account = new AccountManager('firefox');
+    await account.signup(creds(uniqueLogin()));
+    const stored = (await accountItem.getValue())!;
+    const keys = await new SyncClient(serverUrl(), stored.deviceToken).me();
+
+    // Weakened parameters are never adopted.
+    await expect(
+      account.refreshKeys({
+        ...keys,
+        salt: toBase64(new Uint8Array(16)),
+        kdf: { m_cost: 19456, t_cost: 2, p_cost: 1 },
+      }),
+    ).rejects.toThrow();
+    expect(await accountItem.getValue()).toEqual(stored);
+
+    // A swapped salt means the passphrase no longer proves itself here, so nothing goes out.
+    await accountItem.setValue({ ...stored, salt: toBase64(new Uint8Array(16)) });
+    await expect(account.changePassphrase(PASSPHRASE, 'lantern quiver mosaic thimble')).rejects.toThrow(
+      'Current passphrase is wrong',
     );
   });
 

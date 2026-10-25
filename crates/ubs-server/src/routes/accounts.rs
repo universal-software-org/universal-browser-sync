@@ -13,7 +13,7 @@ use crate::auth::{self, DeviceAuth};
 use crate::config::Registration;
 use crate::error::{ApiError, ApiResult, ErrorBody};
 use crate::limits::{self, Guess};
-use crate::store::{AccountStore, LoginRow, NewAccount, RecoveryRow, ThrottleStore};
+use crate::store::{AccountStore, LoginRow, NewAccount, RecoveryRow};
 
 /// Wrong invite codes are counted together, whatever login they came with.
 const INVITE_THROTTLE_KEY: &str = "invite";
@@ -143,13 +143,15 @@ pub async fn signup(
     // An invalid invite must cost nothing and answer the same whether or not the
     // login exists, so look before hashing. This read takes no lock; the claim
     // below does.
-    if let Some(hash) = &single_use
-        && !state.store.invite_is_open(hash).await?
-    {
-        return Err(ApiError::InvalidInvite);
-    }
+    let open = match &single_use {
+        Some(hash) => state.store.invite_is_open(hash).await,
+        None => Ok(true),
+    };
     if invite_hash.is_some() {
-        state.store.throttle_give_back(INVITE_THROTTLE_KEY).await?;
+        limits::settle_attempt(&state.store, INVITE_THROTTLE_KEY, matches!(open, Ok(false))).await;
+    }
+    if !open? {
+        return Err(ApiError::InvalidInvite);
     }
     // Hash before taking a connection, so neither the pool slot nor the invite
     // row lock is held while argon2 runs.
@@ -201,12 +203,22 @@ pub async fn login(
     }
     let throttle_key = format!("login:{login}");
     limits::take_attempt(&state, Guess::Login, &throttle_key).await?;
-    let row = state.store.login_lookup(&login).await?;
-    let stored_hash = row.as_ref().map(|r| r.auth_hash.clone());
-    if !auth::verify_auth_key(req.auth_key, stored_hash).await? {
+    let checked = async {
+        let row = state.store.login_lookup(&login).await?;
+        let stored_hash = row.as_ref().map(|r| r.auth_hash.clone());
+        Ok::<_, ApiError>((auth::verify_auth_key(req.auth_key, stored_hash).await?, row))
+    }
+    .await;
+    limits::settle_attempt(
+        &state.store,
+        &throttle_key,
+        matches!(checked, Ok((false, _))),
+    )
+    .await;
+    let (verified, row) = checked?;
+    if !verified {
         return Err(ApiError::InvalidCredentials);
     }
-    state.store.throttle_give_back(&throttle_key).await?;
     let LoginRow {
         account_id,
         auth_hash,
@@ -271,11 +283,15 @@ async fn verify_current(state: &AppState, account_id: Uuid, auth_key: Vec<u8>) -
     }
     let throttle_key = format!("account:{account_id}");
     limits::take_attempt(state, Guess::Passphrase, &throttle_key).await?;
-    let stored = state.store.auth_hash(account_id).await?;
-    if !auth::verify_auth_key(auth_key, Some(stored)).await? {
+    let checked = async {
+        let stored = state.store.auth_hash(account_id).await?;
+        auth::verify_auth_key(auth_key, Some(stored)).await
+    }
+    .await;
+    limits::settle_attempt(&state.store, &throttle_key, matches!(checked, Ok(false))).await;
+    if !checked? {
         return Err(ApiError::InvalidCredentials);
     }
-    state.store.throttle_give_back(&throttle_key).await?;
     Ok(())
 }
 
@@ -320,12 +336,22 @@ async fn verify_recovery(
     }
     let throttle_key = format!("recover:{login}");
     limits::take_attempt(state, Guess::Recovery, &throttle_key).await?;
-    let row = state.store.recovery_lookup(login).await?;
-    let stored = row.as_ref().map(|r| r.recovery_auth_hash.clone());
-    if !auth::verify_auth_key(key, stored).await? {
+    let checked = async {
+        let row = state.store.recovery_lookup(login).await?;
+        let stored = row.as_ref().map(|r| r.recovery_auth_hash.clone());
+        Ok::<_, ApiError>((auth::verify_auth_key(key, stored).await?, row))
+    }
+    .await;
+    limits::settle_attempt(
+        &state.store,
+        &throttle_key,
+        matches!(checked, Ok((false, _))),
+    )
+    .await;
+    let (verified, row) = checked?;
+    if !verified {
         return Err(ApiError::InvalidCredentials);
     }
-    state.store.throttle_give_back(&throttle_key).await?;
     let RecoveryRow {
         account_id,
         wrapped_ak_recovery,

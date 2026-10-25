@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-use ubs_client::{Client, JoinedPairing, PlainRecord, Session};
+use ubs_client::{Client, ClientError, JoinedPairing, PlainRecord, Session};
 use ubs_crypto::pairing::{PairingCode, Role};
 use ubs_proto::{
     Browser, ChangePassphraseRequest, ClientMessage, DeleteAccountRequest, DeviceMeta, KdfParams,
@@ -233,7 +233,9 @@ fn ids(records: &[PlainRecord]) -> Vec<&str> {
     records.iter().map(|r| r.id.as_str()).collect()
 }
 
-/// Runs each scenario as its own test, on a fresh set of databases.
+/// Runs each scenario as its own test, on a fresh set of databases. The
+/// timeout only catches hangs: with more test threads than CPUs, scenarios
+/// queue for the server's passphrase-hashing slots and can take minutes.
 macro_rules! scenarios {
     ($($name:ident),* $(,)?) => {
         mod scenarios {
@@ -241,7 +243,7 @@ macro_rules! scenarios {
                 #[tokio::test(flavor = "multi_thread")]
                 async fn $name() {
                     let dbs = super::Databases::new();
-                    tokio::time::timeout(std::time::Duration::from_secs(60), super::$name(&dbs))
+                    tokio::time::timeout(std::time::Duration::from_secs(180), super::$name(&dbs))
                         .await
                         .expect("timed out");
                 }
@@ -1056,10 +1058,33 @@ async fn change_passphrase(dbs: &Databases) {
     let srv = TestServer::new(dbs).await;
     let a = srv.signup("chg@example.com").await;
     let before = a.client.me().await.unwrap();
+    // A wrong passphrase is caught before anything is sent.
     let wrong = a
         .change_passphrase("not the passphrase", "new one", false)
         .await;
-    assert_eq!(wrong.err().unwrap().code(), Some("invalid_credentials"));
+    assert!(matches!(wrong, Err(ClientError::WrongPassphrase)));
+
+    // So is a server handing out a salt of its choosing, or weakened
+    // parameters, to get an auth key that is cheaper to crack.
+    let tampered = |sql: &'static str| {
+        let db = srv.db.clone();
+        async move { sqlx::query(sql).execute(&db).await.unwrap() }
+    };
+    tampered("UPDATE accounts SET kdf_salt = zeroblob(16)").await;
+    let swapped = a.change_passphrase(PASS, "new one", false).await;
+    assert!(matches!(swapped, Err(ClientError::WrongPassphrase)));
+    sqlx::query("UPDATE accounts SET kdf_salt = $1")
+        .bind(&before.salt)
+        .execute(&srv.db)
+        .await
+        .unwrap();
+    tampered("UPDATE accounts SET kdf_m_cost = 19456, kdf_t_cost = 2").await;
+    let weakened = a.change_passphrase(PASS, "new one", false).await;
+    assert!(matches!(
+        weakened,
+        Err(ClientError::Crypto(ubs_crypto::Error::WeakKdfParams))
+    ));
+    tampered("UPDATE accounts SET kdf_m_cost = 65536, kdf_t_cost = 3").await;
 
     a.change_passphrase(PASS, "a brand new passphrase", false)
         .await
@@ -1117,20 +1142,24 @@ async fn login_throttle(dbs: &Databases) {
     }
     // Even the right passphrase is refused until the minute is up...
     let locked = Session::login(srv.client(), "throttle@example.com", PASS, device("x")).await;
-    assert_eq!(locked.err().unwrap().code(), Some("rate_limited"));
+    assert_eq!(locked.err().unwrap().code(), Some("too_many_attempts"));
     // ...other logins are unaffected, and a throttled device token can't be used to guess either.
     Session::login(srv.client(), "bystander@example.com", PASS, device("x"))
         .await
         .unwrap();
     for _ in 0..3 {
+        // Straight to the server, as a stolen token would be used.
         let bad = a
-            .change_passphrase("wrong passphrase", "whatever it is", false)
+            .client
+            .delete_account(&DeleteAccountRequest {
+                auth_key: vec![0; 32],
+            })
             .await;
         assert_eq!(bad.err().unwrap().code(), Some("invalid_credentials"));
     }
     assert_eq!(
         a.delete_account(PASS).await.err().unwrap().code(),
-        Some("rate_limited")
+        Some("too_many_attempts")
     );
     // Unknown logins are throttled identically, so this reveals nothing about which exist.
     for _ in 0..3 {
@@ -1138,7 +1167,7 @@ async fn login_throttle(dbs: &Databases) {
         assert_eq!(bad.err().unwrap().code(), Some("invalid_credentials"));
     }
     let locked = Session::login(srv.client(), "nobody@example.com", PASS, device("x")).await;
-    assert_eq!(locked.err().unwrap().code(), Some("rate_limited"));
+    assert_eq!(locked.err().unwrap().code(), Some("too_many_attempts"));
 
     // Each refusal is counted by what was guessed, without saying whose login.
     let metrics = srv.metrics().await;
@@ -2347,8 +2376,15 @@ async fn account_deletion(dbs: &Databases) {
     a.push("history", &[rec("r", "x")], None).await.unwrap();
 
     // A device token alone is not enough.
+    assert!(matches!(
+        a.delete_account("not the passphrase").await,
+        Err(ClientError::WrongPassphrase)
+    ));
     assert_eq!(
-        a.delete_account("not the passphrase")
+        a.client
+            .delete_account(&DeleteAccountRequest {
+                auth_key: vec![0; 32]
+            })
             .await
             .err()
             .unwrap()
@@ -2537,7 +2573,7 @@ async fn servers_share_throttles(dbs: &Databases) {
     }
     for srv in [&one, &two] {
         let locked = Session::login(srv.client(), login, PASS, device("x")).await;
-        assert_eq!(locked.err().unwrap().code(), Some("rate_limited"));
+        assert_eq!(locked.err().unwrap().code(), Some("too_many_attempts"));
     }
 
     // So do wrong invite codes.
@@ -2578,7 +2614,7 @@ async fn servers_share_throttles(dbs: &Databases) {
         .remove(0);
     assert_eq!(
         signup(&one, &code).await,
-        Err(Some("rate_limited".into())),
+        Err(Some("too_many_attempts".into())),
         "even a valid code waits out the minute"
     );
 }
@@ -3125,7 +3161,7 @@ async fn permanent_invites(dbs: &Databases) {
         signup("still-wrong").await,
         Err(Some("invalid_invite".into()))
     );
-    assert_eq!(signup(&family).await, Err(Some("rate_limited".into())));
+    assert_eq!(signup(&family).await, Err(Some("too_many_attempts".into())));
 
     // Clients learn the mode before asking for a code, but not whether one is configured.
     let info: serde_json::Value = reqwest::get(format!("{}/v1/info", srv.url))

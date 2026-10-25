@@ -43,15 +43,43 @@ export class NotUnlockedError extends Error {
 }
 
 function deriveKeys(passphrase: string, salt: Uint8Array, kdf: KdfParams): LoginKeys {
-  // Throws if a server handed out weakened parameters.
+  // Every client creates accounts at the default parameters, so anything weaker came from a
+  // server wanting an auth key that is cheaper to crack. This covers every path, not just login.
+  validateLoginKdfParams(kdf.m_cost, kdf.t_cost, kdf.p_cost);
   return LoginKeys.derive(passphrase, salt, kdf.m_cost, kdf.t_cost, kdf.p_cost);
+}
+
+/**
+ * Login keys for `passphrase`, checked here before anything derived from it goes to the server:
+ * they must unwrap this device's copy of the account key to the key it holds. A wrong passphrase
+ * fails without a request, and so do a salt or wrap a server swapped in through `/accounts/me`.
+ */
+function proveLoginKeys(passphrase: string, account: AccountState, key: AccountKey, wrong: string): LoginKeys {
+  const keys = deriveKeys(passphrase, fromBase64(account.salt), account.kdf);
+  let matches = false;
+  try {
+    const unwrapped = keys.unwrapAccountKey(fromBase64(account.wrappedAk));
+    matches = sameBytes(unwrapped.toBytes(), key.toBytes());
+    unwrapped.free();
+  } catch {
+    // Doesn't unwrap: wrong passphrase.
+  }
+  if (!matches) {
+    keys.free();
+    throw new Error(wrong);
+  }
+  return keys;
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
 }
 
 /** A sign-in's failure as the user should read it: `wrong` for bad credentials. */
 function signInError(err: unknown, wrong: string): unknown {
   if (!(err instanceof ApiError)) return err;
   if (err.code === 'invalid_credentials') return new Error(wrong);
-  if (err.code === 'rate_limited') return new Error(TOO_MANY_ATTEMPTS);
+  if (err.code === 'too_many_attempts') return new Error(TOO_MANY_ATTEMPTS);
   return err;
 }
 
@@ -163,8 +191,6 @@ export class AccountManager {
     const client = new SyncClient(serverUrl);
     const pre = await client.prelogin(c.login);
     const salt = fromBase64(pre.salt);
-    // A server could serve weak parameters to make the auth key it receives cheaper to crack.
-    validateLoginKdfParams(pre.kdf.m_cost, pre.kdf.t_cost, pre.kdf.p_cost);
     const keys = deriveKeys(c.passphrase, salt, pre.kdf);
     try {
       const session = await client.login({
@@ -222,7 +248,7 @@ export class AccountManager {
   /** Changes the passphrase everywhere; other devices pick it up on their next sync. */
   async changePassphrase(current: string, next: string, signOutOthers = false): Promise<void> {
     const { account, key, client } = await this.requireUnlocked();
-    const currentKeys = deriveKeys(current, fromBase64(account.salt), account.kdf);
+    const currentKeys = proveLoginKeys(current, account, key, 'Current passphrase is wrong');
     try {
       const { material } = newPassphraseMaterial(key, next);
       await client.changePassphrase(toBase64(currentKeys.authKey()), material, signOutOthers).catch((err: unknown) => {
@@ -245,6 +271,7 @@ export class AccountManager {
     const account = await accountItem.getValue();
     if (!account) return;
     if (account.salt === keys.salt && account.wrappedAk === keys.wrapped_ak) return;
+    validateLoginKdfParams(keys.kdf.m_cost, keys.kdf.t_cost, keys.kdf.p_cost);
     await this.updateAccount(account.deviceToken, { salt: keys.salt, kdf: keys.kdf, wrappedAk: keys.wrapped_ak });
   }
 
@@ -257,6 +284,7 @@ export class AccountManager {
     accountKey: AccountKey,
   ): Promise<void> {
     const url = normalizeServerUrl(serverUrl);
+    validateLoginKdfParams(keys.kdf.m_cost, keys.kdf.t_cost, keys.kdf.p_cost);
     await this.store(
       { serverUrl: url, login: keys.login, deviceName, kdf: keys.kdf, salt: fromBase64(keys.salt), session },
       accountKey,
@@ -340,9 +368,9 @@ export class AccountManager {
 
   /** Deletes the account on the server, then everything local. Needs the passphrase, not just this device's session. */
   async deleteAccount(confirmLogin: string, passphrase: string): Promise<void> {
-    const { account, client } = await this.requireUnlocked();
+    const { account, key, client } = await this.requireUnlocked();
     if (confirmLogin.trim().toLowerCase() !== account.login) throw new Error('Type your login to confirm');
-    const keys = deriveKeys(passphrase, fromBase64(account.salt), account.kdf);
+    const keys = proveLoginKeys(passphrase, account, key, 'Wrong passphrase');
     try {
       await this.signOutHere(() =>
         client.deleteAccount(toBase64(keys.authKey())).catch((err: unknown) => {

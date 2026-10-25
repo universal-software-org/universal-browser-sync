@@ -38,6 +38,9 @@ pub fn usage_after(used: i64, replaced: i64, added: i64, quota: i64) -> Result<i
 pub const THROTTLE_WINDOW: Duration = Duration::from_secs(60);
 /// Bound on tracked keys, so a flood of made-up logins can't grow the map without limit.
 pub const THROTTLE_MAX_KEYS: usize = 100_000;
+/// When the map is full of live windows, this many of the oldest are dropped at once,
+/// so the cost of finding them is spread over many new keys.
+const THROTTLE_EVICT: usize = THROTTLE_MAX_KEYS / 10;
 
 /// Counts attempts per key (a login, an account, invite codes as a whole) in
 /// fixed one-minute windows. It lives with the store, so every server sharing
@@ -62,7 +65,14 @@ impl Throttle {
         if map.len() >= THROTTLE_MAX_KEYS && !map.contains_key(key) {
             map.retain(|_, (_, since)| since.elapsed() < THROTTLE_WINDOW);
             if map.len() >= THROTTLE_MAX_KEYS {
-                return false;
+                // Full of live windows: a flood. Refusing new keys would lock out
+                // every real user and sign-up, so forget the oldest windows instead.
+                // That gives a flooder back a few guesses per hundred thousand
+                // requests, nothing more.
+                let mut started: Vec<Instant> = map.values().map(|(_, since)| *since).collect();
+                let (_, cutoff, _) = started.select_nth_unstable(THROTTLE_EVICT);
+                let cutoff = *cutoff;
+                map.retain(|_, (_, since)| *since > cutoff);
             }
         }
         let entry = map.entry(key.to_owned()).or_insert((0, Instant::now()));
@@ -159,18 +169,22 @@ mod tests {
     }
 
     #[test]
-    fn throttle_bounds_tracked_keys() {
+    fn a_flood_of_keys_neither_grows_the_map_nor_locks_anyone_out() {
         let t = Throttle::default();
         for i in 0..THROTTLE_MAX_KEYS {
-            assert!(t.take(&i.to_string(), 3));
+            assert!(t.take(&format!("login:bot{i}"), 3));
         }
-        // A flood of made-up logins can't grow the map; known keys still work.
-        assert!(!t.take("new", 3));
-        assert!(t.take("0", 3));
-        // Once the window has passed, pruning frees the space again.
+        // New keys still get their attempts; the oldest windows make room.
+        assert!(t.take("invite", 3));
+        assert!(t.take("login:someone", 3));
+        let map = t.attempts.lock().unwrap();
+        assert!(map.len() <= THROTTLE_MAX_KEYS);
+        assert!(map.len() > THROTTLE_MAX_KEYS - THROTTLE_EVICT - 2);
+        assert!(map.contains_key("invite") && !map.contains_key("login:bot0"));
+        drop(map);
+        // Once the window has passed, pruning frees the space.
         age(&t);
         t.prune();
         assert!(t.attempts.lock().unwrap().is_empty());
-        assert!(t.take("new", 3));
     }
 }

@@ -42,8 +42,8 @@ export function StaySignedIn(props: {
       </label>
       <div class="muted">
         Keeps sync unlocked after the browser restarts or the extension reloads, so you are not asked for your
-        passphrase. Anyone who can use this browser profile can then read your synced data. Use "Lock" to turn it off
-        for now.
+        passphrase. Anyone who can use this browser profile, or copy its files (a backup, say), can then read your
+        synced data. Use "Lock" to turn it off for now.
       </div>
       <div class="error">{error}</div>
     </fieldset>

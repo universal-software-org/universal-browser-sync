@@ -12,11 +12,15 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use ubs_crypto::pairing::{PairingChannel, PairingCode, PairingKeypair, Role};
 use ubs_crypto::{
-    AccountKey, KdfParams as CryptoKdf, RecoveryKey, derive_login_keys, generate_salt,
+    AccountKey, KdfParams as CryptoKdf, LoginKeys, RecoveryKey, derive_login_keys, generate_salt,
 };
 use ubs_proto::*;
 
 pub const CBOR: &str = "application/cbor";
+/// Tries of a request the server answers `busy`. Between them the client waits
+/// the server's `Retry-After` of two seconds, give or take one, so clients
+/// turned away together don't all come back together.
+const BUSY_ATTEMPTS: u32 = 10;
 pub const IF_UNMODIFIED_SINCE: &str = "X-If-Unmodified-Since";
 
 #[derive(Debug, thiserror::Error)]
@@ -37,6 +41,9 @@ pub enum ClientError {
     Crypto(#[from] ubs_crypto::Error),
     #[error("protocol violation: {0}")]
     Protocol(&'static str),
+    /// Checked locally, before anything was sent.
+    #[error("wrong passphrase")]
+    WrongPassphrase,
 }
 
 impl ClientError {
@@ -140,16 +147,38 @@ impl Client {
         })
     }
 
+    /// Sends `req`, trying again while the server answers `busy`: it has as
+    /// many passphrase hashes running as it allows, or its database is
+    /// contended, and asks for a retry shortly.
+    async fn send(req: RequestBuilder) -> Result<Response> {
+        let mut req = req;
+        for attempt in 1.. {
+            let again = req.try_clone();
+            match Self::check(req.send().await?).await {
+                Err(e) if e.code() == Some("busy") && attempt < BUSY_ATTEMPTS => {
+                    let Some(next) = again else { return Err(e) };
+                    let mut jitter = [0u8; 2];
+                    getrandom::fill(&mut jitter).expect("system random number generator");
+                    let ms = 1000 + u64::from(u16::from_le_bytes(jitter)) % 2000;
+                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                    req = next;
+                }
+                done => return done,
+            }
+        }
+        unreachable!("the loop returns by the last attempt")
+    }
+
     async fn json<T: DeserializeOwned>(&self, req: RequestBuilder) -> Result<T> {
-        Ok(Self::check(req.send().await?).await?.json().await?)
+        Ok(Self::send(req).await?.json().await?)
     }
 
     async fn empty(&self, req: RequestBuilder) -> Result<()> {
-        Self::check(req.send().await?).await.map(drop)
+        Self::send(req).await.map(drop)
     }
 
     async fn cbor<T: DeserializeOwned>(&self, req: RequestBuilder) -> Result<T> {
-        let bytes = Self::check(req.send().await?).await?.bytes().await?;
+        let bytes = Self::send(req).await?.bytes().await?;
         ciborium::from_reader(bytes.as_ref()).map_err(|e| ClientError::Cbor(e.to_string()))
     }
 
@@ -539,15 +568,29 @@ impl Session {
             .collect())
     }
 
-    /// Deletes the account and everything in it; needs the current passphrase.
-    pub async fn delete_account(&self, passphrase: &str) -> Result<()> {
+    /// Login keys for `passphrase`, checked before anything derived from it
+    /// goes to the server: the parameters must be as strong as a client sets
+    /// them, and the keys must unwrap the account's wrapped key to the one this
+    /// session holds. A wrong passphrase fails here, and so do weakened
+    /// parameters or a salt the server swapped in.
+    async fn prove_login_keys(&self, passphrase: &str) -> Result<LoginKeys> {
         let keys = self.client.me().await?;
         let kdf = CryptoKdf {
             m_cost: keys.kdf.m_cost,
             t_cost: keys.kdf.t_cost,
             p_cost: keys.kdf.p_cost,
         };
+        kdf.validate_for_login()?;
         let login_keys = derive_login_keys(passphrase.as_bytes(), &keys.salt, &kdf)?;
+        match login_keys.kek.unwrap(&keys.wrapped_ak) {
+            Ok(ak) if ak.as_bytes() == self.account_key.as_bytes() => Ok(login_keys),
+            _ => Err(ClientError::WrongPassphrase),
+        }
+    }
+
+    /// Deletes the account and everything in it; needs the current passphrase.
+    pub async fn delete_account(&self, passphrase: &str) -> Result<()> {
+        let login_keys = self.prove_login_keys(passphrase).await?;
         self.client
             .delete_account(&DeleteAccountRequest {
                 auth_key: login_keys.auth_key.to_vec(),
@@ -563,13 +606,7 @@ impl Session {
         new_passphrase: &str,
         revoke_other_devices: bool,
     ) -> Result<()> {
-        let keys = self.client.me().await?;
-        let kdf = CryptoKdf {
-            m_cost: keys.kdf.m_cost,
-            t_cost: keys.kdf.t_cost,
-            p_cost: keys.kdf.p_cost,
-        };
-        let current_keys = derive_login_keys(current.as_bytes(), &keys.salt, &kdf)?;
+        let current_keys = self.prove_login_keys(current).await?;
         let new = new_passphrase_material(&self.account_key, new_passphrase)?;
         self.client
             .change_passphrase(&ChangePassphraseRequest {

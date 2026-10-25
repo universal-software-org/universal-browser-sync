@@ -24,7 +24,7 @@ use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 use crate::AppState;
 use crate::config::Limits;
 use crate::error::ApiError;
-use crate::store::ThrottleStore;
+use crate::store::{Store, ThrottleStore};
 
 pub struct RateLimits {
     auth: DefaultKeyedRateLimiter<IpAddr>,
@@ -120,7 +120,21 @@ pub async fn take_attempt(state: &AppState, guess: Guess, key: &str) -> Result<(
         Ok(())
     } else {
         state.metrics.throttled(guess);
-        Err(ApiError::RateLimited)
+        Err(ApiError::TooManyAttempts)
+    }
+}
+
+/// Settles an attempt [`take_attempt`] reserved, once its check has run. Only
+/// a wrong guess keeps it. A success gives it back, and so does an error that
+/// judged nothing (the server busy, the store unreachable), so a client that
+/// retries a busy server isn't throttled for it. Best effort: failing to give
+/// one back costs an attempt of this minute's, not the request.
+pub async fn settle_attempt(store: &Store, key: &str, wrong_guess: bool) {
+    if wrong_guess {
+        return;
+    }
+    if let Err(e) = store.throttle_give_back(key).await {
+        tracing::warn!(error = %e, "could not give back a throttle attempt");
     }
 }
 

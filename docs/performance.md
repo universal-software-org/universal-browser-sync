@@ -120,10 +120,12 @@ then reconnected and ran a full sync, as after a server restart.
 | 64 | 403 | 203 ms | 64% |
 
 Server-side Argon2 caps logins at about 415 per second, with all CPUs busy.
-Beyond 32 at once (2 per CPU), the server refuses with `503` and
-`Retry-After` instead of queueing, and the logins it accepts keep a p99 under
-about 300 ms. Normal syncing never hashes, so only sign-in storms are
-affected.
+Beyond 32 at once (2 per CPU), logins wait up to 2 s for a slot, first come
+first served, and only then get `503` with `Retry-After`; clients retry. The
+table was measured when the server refused at once, so it then kept a p99
+under about 300 ms by turning 64% away; with the wait, a storm sees fewer
+refusals and a p99 of up to about 2 s. Normal syncing never hashes, so only
+sign-in storms are affected.
 
 ### Client request pattern
 
