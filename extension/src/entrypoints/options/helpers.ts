@@ -85,7 +85,9 @@ export function formatSas(sas: string): string {
 
 export function cameraMessage(err: unknown): string {
   const name = err instanceof DOMException ? err.name : '';
-  if (name === 'NotAllowedError') return 'Camera access was denied. Allow it for this page, or type the code.';
+  if (name === 'NotAllowedError') {
+    return 'Camera access was denied. Allow it for this page, take a photo of the code, or type it.';
+  }
   if (name === 'NotFoundError') return 'No camera found. Type the code instead.';
   return `Could not use the camera: ${err instanceof Error ? err.message : String(err)}`;
 }

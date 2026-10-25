@@ -1,4 +1,4 @@
-// Reads a QR code from the camera, for entering a pairing code without typing it.
+// Reads a QR code from the camera or a photo, for entering a pairing code without typing it.
 //
 // Uses the browser's BarcodeDetector where it reads QR codes (Chrome on macOS, Android and
 // ChromeOS), and otherwise the same API from the barcode-detector ponyfill: ZXing compiled to
@@ -49,6 +49,16 @@ export async function readQr(detector: Detector, source: ImageBitmapSource): Pro
     return (await detector.detect(source))[0]?.rawValue ?? null;
   } catch {
     return null;
+  }
+}
+
+/** The first QR code in a photo or image file, or null if there is none. */
+export async function readQrFromImage(file: Blob): Promise<string | null> {
+  const [qr, bitmap] = await Promise.all([detector(), createImageBitmap(file)]);
+  try {
+    return await readQr(qr, bitmap);
+  } finally {
+    bitmap.close();
   }
 }
 

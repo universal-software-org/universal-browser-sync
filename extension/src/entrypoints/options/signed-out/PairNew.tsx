@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { browser } from 'wxt/browser';
 
 import { send } from '@/lib/messages';
 import { parsePairingLink } from '@/lib/pairing-link';
-import { scanQr } from '@/lib/qr-scan';
+import { readQrFromImage, scanQr } from '@/lib/qr-scan';
 import { Form } from '@/ui/components';
 import { errorMessage, useBusy, usePoll } from '@/ui/hooks';
 
@@ -40,8 +41,12 @@ function PairForm({ onOffer }: { onOffer: (login: string, from: string) => void 
   const [deviceName, setDeviceName] = useDeviceName();
   const [replace, setReplace] = useState(false);
   const [scanning, setScanning] = useState(false);
+  // Firefox for Android never gives an extension page the camera, so there the phone's camera
+  // app takes a photo instead; elsewhere, once the live camera is refused.
+  const [photoOnly, setPhotoOnly] = useState(false);
   const { busy, error, setError, run } = useBusy();
   const video = useRef<HTMLVideoElement>(null);
+  const photo = useRef<HTMLInputElement>(null);
   const submitButton = useRef<HTMLButtonElement>(null);
 
   /** A link carries its server: fill it in, so only the code needs typing otherwise. */
@@ -59,6 +64,20 @@ function PairForm({ onOffer }: { onOffer: (login: string, from: string) => void 
     }
   };
 
+  useEffect(() => {
+    browser.runtime.getPlatformInfo().then(
+      (info) => info.os === 'android' && setPhotoOnly(true),
+      () => undefined,
+    );
+  }, []);
+
+  const scanned = (text: string) => {
+    setCode(text.trim());
+    codeChanged(text.trim());
+    // Asking for the server's permission needs a click, so the user continues from here.
+    submitButton.current?.focus();
+  };
+
   // The camera runs while `scanning`, and stops when it ends or this form goes away.
   useEffect(() => {
     if (!scanning) return;
@@ -66,19 +85,31 @@ function PairForm({ onOffer }: { onOffer: (login: string, from: string) => void 
     scanQr(video.current!, scan.signal).then(
       (text) => {
         setScanning(false);
-        setCode(text.trim());
-        codeChanged(text.trim());
-        // Asking for the server's permission needs a click, so the user continues from here.
-        submitButton.current?.focus();
+        scanned(text);
       },
       (err: unknown) => {
         if (scan.signal.aborted) return;
         setScanning(false);
+        if (err instanceof DOMException && err.name === 'NotAllowedError') setPhotoOnly(true);
         setError(cameraMessage(err));
       },
     );
     return () => scan.abort();
   }, [scanning]);
+
+  const photoTaken = async (input: HTMLInputElement) => {
+    const file = input.files?.[0];
+    // Cleared so that picking the same photo again still counts as a change.
+    input.value = '';
+    if (!file) return;
+    try {
+      const text = await readQrFromImage(file);
+      if (text) scanned(text);
+      else setError('No QR code found in the photo. Try again closer, or type the code.');
+    } catch (err) {
+      setError(`Could not read the photo: ${errorMessage(err)}`);
+    }
+  };
 
   const submit = () => {
     setScanning(false);
@@ -134,11 +165,20 @@ function PairForm({ onOffer }: { onOffer: (login: string, from: string) => void 
             hidden={scanning}
             onClick={() => {
               setError('');
-              setScanning(true);
+              if (photoOnly) photo.current?.click();
+              else setScanning(true);
             }}
           >
-            Scan QR code
+            {photoOnly ? 'Take a photo of the QR code' : 'Scan QR code'}
           </button>
+          <input
+            ref={photo}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            hidden
+            onChange={(e) => void photoTaken(e.currentTarget)}
+          />
         </div>
         <div class="scanner" hidden={!scanning}>
           <video ref={video} playsInline muted />
