@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 # Build context: repository root.
 #   docker build -f deploy/Dockerfile -t ubs-server .
-FROM rust:1.99-slim AS build
+# Same Debian release as the runtime image below: the binary needs the glibc it was built against.
+FROM rust:1.99-slim-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
