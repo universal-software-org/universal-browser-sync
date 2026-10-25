@@ -7,6 +7,7 @@ import { Syncer } from '@/background/sync';
 import { LoginKeys } from '@/crypto';
 import { openDevices } from '@/lib/device-meta';
 import { persistedKeyItem } from '@/lib/keystore';
+import { TOO_MANY_ATTEMPTS, WRONG_LOGIN } from '@/lib/messages';
 import { accountItem, accountKeyItem, collectionSettingsItem, signOutNoticeItem } from '@/lib/storage';
 
 import { FakeBookmarks } from './fake-bookmarks';
@@ -85,6 +86,15 @@ describe('AccountManager', () => {
       'Wrong login or passphrase',
     );
   });
+
+  it('suggests pairing when sign-ins for a login are throttled', async () => {
+    const login = uniqueLogin();
+    // The test server allows 10 failures per login per minute.
+    for (let i = 0; i < 10; i++) {
+      await expect(new AccountManager('chrome').login(creds(login, 'wrong'))).rejects.toThrow(WRONG_LOGIN);
+    }
+    await expect(new AccountManager('chrome').login(creds(login))).rejects.toThrow(TOO_MANY_ATTEMPTS);
+  }, 60_000);
 
   it('revokes the device on logout', async () => {
     const account = new AccountManager('firefox');

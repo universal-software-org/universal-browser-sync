@@ -10,6 +10,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 
 use crate::AppState;
+use crate::limits::Guess;
 use crate::store::{OpsStore, Totals};
 
 #[derive(Default)]
@@ -17,6 +18,8 @@ pub struct Metrics {
     /// Responses by status class: 1xx..5xx.
     responses: [AtomicU64; 5],
     rate_limited: AtomicU64,
+    /// Attempts refused by the guessing throttles, by [`Guess`].
+    throttled: [AtomicU64; Guess::ALL.len()],
     pub push_connections: AtomicI64,
     pub records_uploaded: AtomicU64,
     pub bytes_uploaded: AtomicU64,
@@ -27,6 +30,10 @@ pub struct Metrics {
 impl Metrics {
     pub fn inc(counter: &AtomicU64, by: u64) {
         counter.fetch_add(by, Ordering::Relaxed);
+    }
+
+    pub fn throttled(&self, guess: Guess) {
+        Self::inc(&self.throttled[guess as usize], 1);
     }
 }
 
@@ -77,6 +84,20 @@ pub async fn render(State(state): State<AppState>) -> String {
         "Requests rejected by rate limits.",
         m.rate_limited.load(Ordering::Relaxed),
     );
+    // A climbing `login` count means someone is guessing a login's passphrase,
+    // or keeping its owner from signing in on a new device.
+    let _ = writeln!(
+        out,
+        "# HELP ubs_guesses_throttled_total Attempts refused by the per-login and invite guessing caps, by what was guessed.\n# TYPE ubs_guesses_throttled_total counter"
+    );
+    for guess in Guess::ALL {
+        let _ = writeln!(
+            out,
+            "ubs_guesses_throttled_total{{kind=\"{}\"}} {}",
+            guess.label(),
+            m.throttled[guess as usize].load(Ordering::Relaxed)
+        );
+    }
     let _ = writeln!(
         out,
         "# HELP ubs_http_responses_total HTTP responses by status class.\n# TYPE ubs_http_responses_total counter"

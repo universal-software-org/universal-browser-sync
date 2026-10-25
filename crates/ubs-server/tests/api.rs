@@ -101,6 +101,8 @@ struct TestServer {
     url: String,
     /// The admin API (`UBS_ADMIN_BIND`), with `ADMIN_TOKEN`.
     admin_url: String,
+    /// This server's `/metrics` (`UBS_METRICS_BIND`).
+    metrics_url: String,
     store: Store,
     /// The database's writer connection, for reaching around the API.
     db: SqlitePool,
@@ -131,6 +133,10 @@ impl TestServer {
         let admin_url = format!("http://{}", admin.local_addr().unwrap());
         let admin_app = ubs_server::admin_api::admin_app(state.clone(), ADMIN_TOKEN);
         tokio::spawn(async move { axum::serve(admin, admin_app).await });
+        let metrics = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let metrics_url = format!("http://{}/metrics", metrics.local_addr().unwrap());
+        let metrics_app = ubs_server::metrics_app(state.clone());
+        tokio::spawn(async move { axum::serve(metrics, metrics_app).await });
         let (router, _) = ubs_server::app(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -148,6 +154,7 @@ impl TestServer {
         TestServer {
             url,
             admin_url,
+            metrics_url,
             store,
             db,
         }
@@ -159,6 +166,15 @@ impl TestServer {
 
     fn store(&self) -> Store {
         self.store.clone()
+    }
+
+    async fn metrics(&self) -> String {
+        reqwest::get(&self.metrics_url)
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
     }
 
     fn client(&self) -> Client {
@@ -1123,6 +1139,17 @@ async fn login_throttle(dbs: &Databases) {
     }
     let locked = Session::login(srv.client(), "nobody@example.com", PASS, device("x")).await;
     assert_eq!(locked.err().unwrap().code(), Some("rate_limited"));
+
+    // Each refusal is counted by what was guessed, without saying whose login.
+    let metrics = srv.metrics().await;
+    for line in [
+        "ubs_guesses_throttled_total{kind=\"login\"} 2",
+        "ubs_guesses_throttled_total{kind=\"passphrase\"} 1",
+        "ubs_guesses_throttled_total{kind=\"recovery\"} 0",
+    ] {
+        assert!(metrics.contains(line), "{line} in\n{metrics}");
+    }
+    assert!(!metrics.contains("example.com"), "no logins in metrics");
 }
 
 async fn pairing(dbs: &Databases) {

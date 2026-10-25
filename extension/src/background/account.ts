@@ -20,7 +20,7 @@ import { isCell, joinToken, splitToken } from '@/lib/cell';
 import { rememberServer } from '@/lib/known-servers';
 import { MAX_DEVICE_NAME, sealDeviceMeta } from '@/lib/device-meta';
 import { clearPersistedKey, loadPersistedKey, persistKey, staySignedInItem } from '@/lib/keystore';
-import { type Credentials, type Status, WRONG_LOGIN } from '@/lib/messages';
+import { type Credentials, type Status, TOO_MANY_ATTEMPTS, WRONG_LOGIN } from '@/lib/messages';
 import {
   type AccountState,
   type KdfParams,
@@ -45,6 +45,14 @@ export class NotUnlockedError extends Error {
 function deriveKeys(passphrase: string, salt: Uint8Array, kdf: KdfParams): LoginKeys {
   // Throws if a server handed out weakened parameters.
   return LoginKeys.derive(passphrase, salt, kdf.m_cost, kdf.t_cost, kdf.p_cost);
+}
+
+/** A sign-in's failure as the user should read it: `wrong` for bad credentials. */
+function signInError(err: unknown, wrong: string): unknown {
+  if (!(err instanceof ApiError)) return err;
+  if (err.code === 'invalid_credentials') return new Error(wrong);
+  if (err.code === 'rate_limited') return new Error(TOO_MANY_ATTEMPTS);
+  return err;
 }
 
 function normalizeServerUrl(url: string): string {
@@ -169,8 +177,7 @@ export class AccountManager {
         accountKey,
       );
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'invalid_credentials') throw new Error(WRONG_LOGIN);
-      throw err;
+      throw signInError(err, WRONG_LOGIN);
     } finally {
       keys.free();
     }
@@ -190,17 +197,19 @@ export class AccountManager {
     try {
       const recoveryAuthKey = toBase64(recovery.authKey());
       const start = await client.recoverStart(c.login, recoveryAuthKey).catch((err: unknown) => {
-        if (err instanceof ApiError && err.code === 'invalid_credentials')
-          throw new Error('Wrong login or recovery key');
-        throw err;
+        throw signInError(err, 'Wrong login or recovery key');
       });
       const accountKey = recovery.unwrapAccountKey(fromBase64(start.wrapped_ak_recovery));
       const { material, salt } = newPassphraseMaterial(accountKey, c.passphrase);
-      const session = await client.recoverFinish({
-        login: c.login,
-        recovery_auth_key: recoveryAuthKey,
-        new: material,
-      });
+      const session = await client
+        .recoverFinish({
+          login: c.login,
+          recovery_auth_key: recoveryAuthKey,
+          new: material,
+        })
+        .catch((err: unknown) => {
+          throw signInError(err, 'Wrong login or recovery key');
+        });
       await this.store(
         { serverUrl, login: c.login, deviceName: c.deviceName, kdf: material.kdf, salt, session },
         accountKey,

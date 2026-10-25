@@ -22,8 +22,9 @@ use governor::clock::Clock as _;
 use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 
 use crate::AppState;
+use crate::config::Limits;
 use crate::error::ApiError;
-use crate::store::{Store, ThrottleStore};
+use crate::store::ThrottleStore;
 
 pub struct RateLimits {
     auth: DefaultKeyedRateLimiter<IpAddr>,
@@ -70,12 +71,55 @@ impl RateLimits {
     }
 }
 
+/// What a throttled attempt was guessing, for its limit and its metric.
+#[derive(Clone, Copy)]
+pub enum Guess {
+    /// A passphrase, signing in.
+    Login,
+    /// The current passphrase, by a signed-in device (changing it, deleting the account).
+    Passphrase,
+    /// A recovery key.
+    Recovery,
+    /// An invite code.
+    Invite,
+}
+
+impl Guess {
+    pub const ALL: [Guess; 4] = [
+        Guess::Login,
+        Guess::Passphrase,
+        Guess::Recovery,
+        Guess::Invite,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Guess::Login => "login",
+            Guess::Passphrase => "passphrase",
+            Guess::Recovery => "recovery",
+            Guess::Invite => "invite",
+        }
+    }
+
+    fn max(self, limits: &Limits) -> u32 {
+        match self {
+            Guess::Invite => limits.invite_failures_per_minute,
+            _ => limits.login_failures_per_minute,
+        }
+    }
+}
+
 /// Reserves an attempt under `key` in the store's throttle, shared by every
-/// server on the store, refusing once `max` are used this minute.
-pub async fn take_attempt(store: &Store, key: &str, max: u32) -> Result<(), ApiError> {
-    if store.throttle_take(key, max).await? {
+/// server on the store, refusing once this minute's are used up.
+pub async fn take_attempt(state: &AppState, guess: Guess, key: &str) -> Result<(), ApiError> {
+    if state
+        .store
+        .throttle_take(key, guess.max(&state.settings.limits))
+        .await?
+    {
         Ok(())
     } else {
+        state.metrics.throttled(guess);
         Err(ApiError::RateLimited)
     }
 }

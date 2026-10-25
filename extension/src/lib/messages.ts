@@ -10,6 +10,13 @@ import type { CollectionSettings, LastSync } from '@/lib/storage';
 /** Reported for a failed sign-in; the same for an unknown login and a wrong passphrase. */
 export const WRONG_LOGIN = 'Wrong login or passphrase';
 
+/**
+ * Reported when the server refuses a sign-in for too many attempts. Someone else failing on
+ * purpose can cause it too, and pairing doesn't go through the passphrase, so it still works.
+ */
+export const TOO_MANY_ATTEMPTS =
+  'Too many sign-in attempts for this login. Try again in a minute, or pair this browser with one that is signed in.';
+
 export interface SignedInStatus {
   state: 'locked' | 'unlocked';
   login: string;

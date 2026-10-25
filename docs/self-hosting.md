@@ -290,5 +290,9 @@ How many users one server holds, what runs out first and what to tune is in
 - **Metrics** (`UBS_METRICS_BIND`): response counts by status class,
   rate-limited requests, uploads, commands, sign-ups, open push connections,
   and totals of accounts, devices and stored bytes. No per-user labels.
+  `ubs_guesses_throttled_total` counts attempts refused by the guessing caps,
+  by `kind` (`login`, `passphrase`, `recovery`, `invite`); a steady `login`
+  count means someone is guessing a passphrase or keeping an owner from
+  signing in on a new browser (see `TODO.md`).
 - Users who forget both passphrase and recovery key cannot be helped. That
   is the point of end-to-end encryption; say so in your sign-up page.

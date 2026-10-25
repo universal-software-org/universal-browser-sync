@@ -12,7 +12,7 @@ use crate::AppState;
 use crate::auth::{self, DeviceAuth};
 use crate::config::Registration;
 use crate::error::{ApiError, ApiResult, ErrorBody};
-use crate::limits;
+use crate::limits::{self, Guess};
 use crate::store::{AccountStore, LoginRow, NewAccount, RecoveryRow, ThrottleStore};
 
 /// Wrong invite codes are counted together, whatever login they came with.
@@ -127,12 +127,7 @@ pub async fn signup(
             let code = code.ok_or(ApiError::InvalidInvite)?;
             // Every attempt counts against the cap shared by every server until
             // the code proves valid, so short codes can't be guessed from many addresses.
-            limits::take_attempt(
-                &state.store,
-                INVITE_THROTTLE_KEY,
-                state.settings.limits.invite_failures_per_minute,
-            )
-            .await?;
+            limits::take_attempt(&state, Guess::Invite, INVITE_THROTTLE_KEY).await?;
             Some(crate::admin::invite_hash(
                 &state.settings.server_secret,
                 code,
@@ -205,12 +200,7 @@ pub async fn login(
         return Err(ApiError::bad_request("auth_key has the wrong length"));
     }
     let throttle_key = format!("login:{login}");
-    limits::take_attempt(
-        &state.store,
-        &throttle_key,
-        state.settings.limits.login_failures_per_minute,
-    )
-    .await?;
+    limits::take_attempt(&state, Guess::Login, &throttle_key).await?;
     let row = state.store.login_lookup(&login).await?;
     let stored_hash = row.as_ref().map(|r| r.auth_hash.clone());
     if !auth::verify_auth_key(req.auth_key, stored_hash).await? {
@@ -280,12 +270,7 @@ async fn verify_current(state: &AppState, account_id: Uuid, auth_key: Vec<u8>) -
         return Err(ApiError::bad_request("auth_key has the wrong length"));
     }
     let throttle_key = format!("account:{account_id}");
-    limits::take_attempt(
-        &state.store,
-        &throttle_key,
-        state.settings.limits.login_failures_per_minute,
-    )
-    .await?;
+    limits::take_attempt(state, Guess::Passphrase, &throttle_key).await?;
     let stored = state.store.auth_hash(account_id).await?;
     if !auth::verify_auth_key(auth_key, Some(stored)).await? {
         return Err(ApiError::InvalidCredentials);
@@ -334,12 +319,7 @@ async fn verify_recovery(
         ));
     }
     let throttle_key = format!("recover:{login}");
-    limits::take_attempt(
-        &state.store,
-        &throttle_key,
-        state.settings.limits.login_failures_per_minute,
-    )
-    .await?;
+    limits::take_attempt(state, Guess::Recovery, &throttle_key).await?;
     let row = state.store.recovery_lookup(login).await?;
     let stored = row.as_ref().map(|r| r.recovery_auth_hash.clone());
     if !auth::verify_auth_key(key, stored).await? {
