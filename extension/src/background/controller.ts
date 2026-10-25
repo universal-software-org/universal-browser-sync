@@ -6,6 +6,7 @@ import { browser } from 'wxt/browser';
 import { ApiError, pushUrl } from '@/api/client';
 import { isSyncableUrl } from '@/collections/tabs';
 import { type DeviceInfo, UNNAMED_DEVICE, openDevices } from '@/lib/device-meta';
+import { coalesce } from '@/lib/coalesce';
 import type { Handlers } from '@/lib/messages';
 import {
   accountItem,
@@ -419,7 +420,14 @@ export class Controller {
     this.push.start();
   }
 
-  async processCommands(): Promise<void> {
+  /**
+   * Fetches and opens the tabs sent to this device. The push channel and the
+   * periodic sync can ask at once: runs take turns, so two never read the same
+   * commands before either marks them seen.
+   */
+  readonly processCommands = coalesce(() => this.processCommandsOnce());
+
+  private async processCommandsOnce(): Promise<void> {
     try {
       const { account, key, client } = await this.account.requireUnlocked();
       await new CommandProcessor({
