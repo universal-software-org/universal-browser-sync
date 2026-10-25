@@ -328,7 +328,7 @@ test('the options page shows the account bookmarks and history', async () => {
   await expect(rows.last()).toContainText('Page 0');
 
   // The tab order, and open tabs shown as in the popup (none from other devices here).
-  await expect(options.getByRole('tab')).toHaveText(['Options', 'Open tabs', 'History', 'Bookmarks']);
+  await expect(options.getByRole('tab')).toHaveText(['Options', 'Open tabs', 'History', 'Bookmarks', 'About']);
   await options.getByRole('tab', { name: 'Open tabs' }).click();
   await expect(options.getByText('No other devices have synced tabs yet.')).toBeVisible();
 

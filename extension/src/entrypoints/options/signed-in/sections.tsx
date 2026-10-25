@@ -45,7 +45,9 @@ export function StaySignedIn(props: {
         passphrase. Anyone who can use this browser profile, or copy its files (a backup, say), can then read your
         synced data. Use "Lock" to turn it off for now.
       </div>
-      <div class="error">{error}</div>
+      <div class="error" role="alert">
+        {error}
+      </div>
     </fieldset>
   );
 }
@@ -111,7 +113,9 @@ export function CollectionToggles() {
       {shown.length < Object.keys(COLLECTION_LABELS).length && (
         <div class="muted">History and bookmarks can't sync in this browser.</div>
       )}
-      <div class="error">{error || loaded.error}</div>
+      <div class="error" role="alert">
+        {error || loaded.error}
+      </div>
     </fieldset>
   );
 }
@@ -179,7 +183,9 @@ export function ChangePassphrase({ login, serverUrl }: { login: string; serverUr
           {' Sign out all other devices (recommended if one may have been lost or compromised)'}
         </label>
         <button type="submit">Change passphrase</button>
-        <div class="error">{error}</div>
+        <div class="error" role="alert">
+          {error}
+        </div>
         <div class="muted">{done}</div>
       </Form>
     </details>
@@ -240,7 +246,9 @@ export function DeleteAccount({ login }: { login: string }) {
         <button type="submit" class="danger">
           Delete account
         </button>
-        <div class="error">{error}</div>
+        <div class="error" role="alert">
+          {error}
+        </div>
       </Form>
     </details>
   );

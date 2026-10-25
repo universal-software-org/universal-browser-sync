@@ -15,7 +15,7 @@ import { errorMessage, useAsync, useStorageItem } from '@/ui/hooks';
 import { timeAgo, useNow } from '@/ui/time';
 
 export type DataView = 'tabs' | 'history' | 'bookmarks';
-type View = DataView | 'options';
+type View = DataView | 'options' | 'about';
 const DATA_LABELS: Record<DataView, string> = { tabs: 'Open tabs', history: 'History', bookmarks: 'Bookmarks' };
 /** Nothing here changes the data it shows; each tab says so. */
 const VIEW_ONLY = 'View only';
@@ -23,6 +23,8 @@ const VIEW_ONLY = 'View only';
 export interface DataViewsProps {
   /** The settings page puts its options first, under this tab. */
   options?: ComponentChildren;
+  /** The settings page's About tab, last. */
+  about?: ComponentChildren;
   unlocked: boolean;
   /** The tab to show first; anything unknown shows the first tab. */
   initial: string | null;
@@ -32,7 +34,11 @@ export interface DataViewsProps {
 
 /** The tab bar and its panels. Each panel loads the first time it opens and stays loaded. */
 export function DataViews(props: DataViewsProps) {
-  const labels: Partial<Record<View, string>> = props.options ? { options: 'Options', ...DATA_LABELS } : DATA_LABELS;
+  const labels: Partial<Record<View, string>> = {
+    ...(props.options && { options: 'Options' }),
+    ...DATA_LABELS,
+    ...(props.about && { about: 'About' }),
+  };
   const views = Object.keys(labels) as View[];
   const [view, setView] = useState<View>(() =>
     props.initial && Object.hasOwn(labels, props.initial) ? (props.initial as View) : views[0]!,
@@ -42,6 +48,7 @@ export function DataViews(props: DataViewsProps) {
 
   const panel = (v: View): ComponentChildren => {
     if (v === 'options') return props.options;
+    if (v === 'about') return props.about;
     if (!props.unlocked) return <p class="muted">Unlock to see your {v === 'tabs' ? 'open tabs' : v}.</p>;
     if (v === 'tabs') return <OpenTabs />;
     if (v === 'bookmarks') return <Bookmarks />;
@@ -112,11 +119,12 @@ function OpenTabs() {
   const lastSeen = new Map((useStorageItem(devicesItem) ?? []).map((d) => [d.id, d.last_seen]));
   const now = useNow();
   if (error) return <p class="error">{error}</p>;
-  if (!value || loading) return <p class="muted">Loading open tabs…</p>;
+  if (!value) return <p class="muted">Loading open tabs…</p>;
   const collapsed = loadCollapsed();
   return (
     <>
       <LoadedLine loadedAt={value.loadedAt} error={value.error} onRefresh={() => setRefreshes((n) => n + 1)} />
+      {loading && <p class="muted">Refreshing…</p>}
       <div>
         {value.devices.length === 0 && <p class="muted">No other devices have synced tabs yet.</p>}
         {value.devices.map((d) => {
@@ -206,10 +214,11 @@ function Bookmarks() {
   const [refreshes, setRefreshes] = useState(0);
   const { value, error, loading } = useAsync(() => send('browseBookmarks', { refresh: refreshes > 0 }), [refreshes]);
   if (error) return <p class="error">{error}</p>;
-  if (!value || loading) return <p class="muted">Loading bookmarks…</p>;
+  if (!value) return <p class="muted">Loading bookmarks…</p>;
   return (
     <>
       <LoadedLine loadedAt={value.loadedAt} error={value.error} onRefresh={() => setRefreshes((n) => n + 1)} />
+      {loading && <p class="muted">Refreshing…</p>}
       {value.roots.length === 0 && <p class="muted">No bookmarks yet.</p>}
       {value.roots.map((root, i) => (
         <BookmarkNode key={i} node={root} open />

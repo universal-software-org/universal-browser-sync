@@ -163,7 +163,9 @@ function PairForm({ onOffer }: { onOffer: (login: string, from: string) => void 
             {host ? `Continue to ${host}` : 'Continue'}
           </button>
         </div>
-        <div class="error">{error}</div>
+        <div class="error" role="alert">
+          {error}
+        </div>
       </Form>
       <OtherWays current="pair" />
     </>
@@ -190,7 +192,9 @@ function JoinAccount(props: { login: string; from: string; onAccepted: () => voi
           Cancel
         </button>
       </div>
-      <div class="error">{error}</div>
+      <div class="error" role="alert">
+        {error}
+      </div>
     </>
   );
 }
@@ -231,7 +235,9 @@ function ShowSas(props: { from: string; onCancel: () => void }) {
       </p>
       <div class="sas">{sas ? formatSas(sas) : '…'}</div>
       <p class="muted">{gone ? '' : sas ? 'Waiting for approval…' : 'Exchanging keys…'}</p>
-      <div class="error">{error}</div>
+      <div class="error" role="alert">
+        {error}
+      </div>
       <div class="row">
         <button onClick={props.onCancel}>{gone ? 'Start over' : 'Cancel'}</button>
       </div>

@@ -146,7 +146,9 @@ export function SignIn() {
             {signup ? 'Create account' : 'Sign in'}
           </button>
         </div>
-        <div class="error">{error}</div>
+        <div class="error" role="alert">
+          {error}
+        </div>
         <p class="muted" hidden={!newHere}>
           New here?{' '}
           <button type="button" class="link" onClick={() => switchMode('signup')}>

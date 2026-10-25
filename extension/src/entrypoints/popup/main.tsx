@@ -105,7 +105,9 @@ function Locked({ status, onUnlocked }: { status: SignedInStatus; onUnlocked: ()
         <button class="primary" type="submit">
           Unlock
         </button>
-        <div class="error">{error}</div>
+        <div class="error" role="alert">
+          {error}
+        </div>
       </Form>
       <div class="row">
         <SettingsButton />
@@ -152,7 +154,7 @@ function Unlocked(props: {
           <button onClick={() => void send('lock', {}).then(props.onLocked)}>Lock</button>
         </div>
       </div>
-      <div class="sync-line">
+      <div class="sync-line" aria-live="polite">
         <span class={lastSync?.error ? 'error' : 'muted'}>{syncText(lastSync, now)}</span>
         <button
           class={syncing ? 'icon-button spinning' : 'icon-button'}
@@ -201,7 +203,9 @@ function SendTab({ active, initialDevices }: { active?: Browser.tabs.Tab; initia
           </button>
         ))}
       </div>
-      <div class="error">{error}</div>
+      <div class="error" role="alert">
+        {error}
+      </div>
     </div>
   );
 }

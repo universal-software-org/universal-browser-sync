@@ -83,7 +83,9 @@ export function Devices(props: {
           </div>
         </div>
       ))}
-      <div class="error">{error}</div>
+      <div class="error" role="alert">
+        {error}
+      </div>
     </fieldset>
   );
 }

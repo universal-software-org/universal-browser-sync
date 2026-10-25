@@ -103,7 +103,9 @@ export function Recover() {
         <button class="primary" type="submit">
           Recover account
         </button>
-        <div class="error">{error}</div>
+        <div class="error" role="alert">
+          {error}
+        </div>
       </Form>
       <OtherWays current="recover" />
     </>

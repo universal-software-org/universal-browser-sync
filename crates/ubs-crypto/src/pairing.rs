@@ -122,10 +122,19 @@ impl PairingCode {
     }
 
     pub fn parse(input: &str) -> Result<Self> {
-        let (channel_id, secret) = input
-            .trim()
-            .split_once('.')
-            .ok_or(Error::MalformedPairingCode)?;
+        // Typed from a screen or paper: spaces and dashes are separators, and 0, 1 and 8 (which
+        // base32 never uses) can only be the O, I and B they look like.
+        let input: String = input
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .map(|c| match c {
+                '0' => 'O',
+                '1' => 'I',
+                '8' => 'B',
+                c => c,
+            })
+            .collect();
+        let (channel_id, secret) = input.split_once('.').ok_or(Error::MalformedPairingCode)?;
         if channel_id.is_empty() {
             return Err(Error::MalformedPairingCode);
         }

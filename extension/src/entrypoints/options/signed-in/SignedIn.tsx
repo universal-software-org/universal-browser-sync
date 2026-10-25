@@ -6,6 +6,7 @@ import { DataViews } from '@/ui/data-views';
 
 import { useApp } from '../context';
 import { ServerField } from '../fields';
+import { About } from './About';
 import { AddDevice } from './AddDevice';
 import { Devices } from './Devices';
 import { ChangePassphrase, CollectionToggles, DeleteAccount, StaySignedIn, Usage } from './sections';
@@ -50,6 +51,7 @@ export function SignedIn(props: { status: SignedInStatus; onStatus: (status: Sig
         <ServerField value={status.serverUrl} readOnly />
         <DataViews
           options={options}
+          about={<About />}
           unlocked={unlocked}
           // The open tab lives in the URL hash, not in storage, so it survives reloads.
           initial={location.hash.slice(1)}

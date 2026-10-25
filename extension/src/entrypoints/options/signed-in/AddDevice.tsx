@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 
 import { send } from '@/lib/messages';
+import { parsePairingLink } from '@/lib/pairing-link';
 import { CopyButton, Form } from '@/ui/components';
 import { errorMessage, useBusy, usePoll } from '@/ui/hooks';
 
@@ -67,7 +68,9 @@ function Start({ note, onOffer }: { note?: string; onOffer: (offer: Offer) => vo
           Show a code for a new device
         </button>
       </div>
-      <div class="error">{error}</div>
+      <div class="error" role="alert">
+        {error}
+      </div>
     </>
   );
 }
@@ -102,8 +105,12 @@ function ShowCode(props: {
       <p>On the new device, choose "Pair with a device" and scan this code:</p>
       <Qr text={link} />
       <p class="error">{PAIRING_WARNING}</p>
-      <p class="muted">Or enter this code there, with this server:</p>
-      <div class="pairing-code">{code}</div>
+      <p class="muted">Or enter this code there, with this server ({parsePairingLink(link).serverUrl}):</p>
+      <div class="pairing-code" aria-label={code}>
+        {groupsOfFour(code).map((group, i) => (
+          <span key={i}>{group}</span>
+        ))}
+      </div>
       <div class="row">
         <CopyButton text={code} />
         <button type="button" onClick={props.onCancel}>
@@ -112,7 +119,9 @@ function ShowCode(props: {
       </div>
       <p class="muted">{`Code expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`}</p>
       <p class="muted">Waiting for the new device…</p>
-      <div class="error">{error}</div>
+      <div class="error" role="alert">
+        {error}
+      </div>
     </>
   );
 }
@@ -185,7 +194,14 @@ function Confirm(props: {
           Cancel
         </button>
       </div>
-      <div class="error">{error}</div>
+      <div class="error" role="alert">
+        {error}
+      </div>
     </Form>
   );
+}
+
+/** The code in groups of four, so lines break between them and it is easier to read aloud. */
+function groupsOfFour(code: string): string[] {
+  return code.match(/.{1,4}/g) ?? [code];
 }

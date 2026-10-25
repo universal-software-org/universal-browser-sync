@@ -223,7 +223,7 @@ fn record_ids_are_stable_per_account_and_collection() {
 
 #[test]
 fn pairing_transfers_account_key() {
-    let code = PairingCode::new("chan123").unwrap();
+    let code = PairingCode::new("chan234").unwrap();
     let scanned = PairingCode::parse(&code.to_string()).unwrap();
     assert!(scanned == code);
 
@@ -395,4 +395,24 @@ fn device_info_travels_under_the_pairing_code() {
             .unwrap_err(),
         Error::Decrypt
     );
+}
+
+#[test]
+fn pairing_codes_survive_being_typed_from_a_screen() {
+    use ubs_crypto::pairing::PairingCode;
+    let code = PairingCode::new("AB").unwrap();
+    let shown = code.to_string();
+    // Grouped with spaces and dashes, in lower case, with look-alike digits for O, I and B.
+    let typed: String = shown
+        .chars()
+        .collect::<Vec<_>>()
+        .chunks(4)
+        .map(|c| c.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join(" - ")
+        .to_lowercase()
+        .replace('o', "0")
+        .replace('i', "1")
+        .replace('b', "8");
+    assert_eq!(PairingCode::parse(&typed).unwrap().to_string(), shown);
 }
