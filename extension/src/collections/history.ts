@@ -29,6 +29,8 @@ export interface HistoryRecord {
   /** Visit times in ms, newest first. */
   visits: number[];
   deleted?: true;
+  /** When it was deleted (ms); visits after that survive the deletion. */
+  deletedAt?: number;
 }
 
 /** The parts of `browser.history` the collection uses. */
@@ -104,6 +106,10 @@ export class HistoryCollection implements Collection {
       try {
         if (rec.deleted) {
           await this.deps.store.deleteMirror(r.id);
+          // The browser can only delete a URL's whole history, so a visit made since the
+          // deletion (here, or on a device that hadn't heard of it) keeps the page.
+          const newer = (await localVisits(this.deps.history, rec.url)).some((t) => t > (rec.deletedAt ?? 0));
+          if (newer) continue;
           this.deps.guard.expect(rec.url);
           await this.deps.history.deleteUrl({ url: rec.url });
           continue;
@@ -139,7 +145,13 @@ export class HistoryCollection implements Collection {
     for (const entry of await this.deps.store.dirty(MAX_OUTGOING, this.deps.opener)) {
       const id = this.deps.recordId(entry.url);
       if (entry.removed) {
-        const record: HistoryRecord = { url: entry.url, title: '', visits: [], deleted: true };
+        const record: HistoryRecord = {
+          url: entry.url,
+          title: '',
+          visits: [],
+          deleted: true,
+          deletedAt: entry.removedAt ?? this.now(),
+        };
         this.pending.set(id, { entry, visits: [] });
         out.push({ id, data: record, ttlSecs: HISTORY_WINDOW_MS / 1000 });
         continue;
@@ -198,7 +210,10 @@ export function parseHistoryRecord(data: unknown): HistoryRecord | null {
   if (typeof data !== 'object' || data === null) return null;
   const d = data as Record<string, unknown>;
   if (typeof d.url !== 'string' || !isSyncableUrl(d.url)) return null;
-  if (d.deleted === true) return { url: d.url, title: '', visits: [], deleted: true };
+  if (d.deleted === true) {
+    const deletedAt = typeof d.deletedAt === 'number' && Number.isFinite(d.deletedAt) ? d.deletedAt : 0;
+    return { url: d.url, title: '', visits: [], deleted: true, deletedAt };
+  }
   if (!Array.isArray(d.visits)) return null;
   const visits = mergeVisits(
     d.visits.filter((t): t is number => typeof t === 'number' && Number.isFinite(t) && t > 0).map(Math.round),

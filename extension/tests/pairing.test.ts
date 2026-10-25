@@ -28,6 +28,14 @@ async function offerAndJoin(existing: Awaited<ReturnType<typeof signupDevice>>, 
   return { offer, join };
 }
 
+/** Runs the key exchange (commit, answer, reveal) and returns the number the new device shows. */
+async function exchange(offer: OfferFlow, join: JoinFlow): Promise<string> {
+  expect(await offer.poll()).toEqual({ state: 'waiting' });
+  expect(await join.poll()).toEqual({ state: 'waiting' });
+  await offer.poll();
+  return join.sas!;
+}
+
 describe('device pairing through the real server', () => {
   it('hands the account key to the new device once its number is typed on the offering one', async () => {
     const existing = await signupDevice();
@@ -40,10 +48,11 @@ describe('device pairing through the real server', () => {
     expect(linked).toBe(serverUrl());
     const join = await JoinFlow.join(linked!, code.toLowerCase(), { name: 'New laptop', browser: 'chrome' });
     expect(join.offer).toEqual(offerMeta(existing.login));
-    expect(await join.poll()).toEqual({ state: 'waiting' });
+    expect(join.sas).toBeNull();
 
+    const sas = await exchange(offer, join);
     expect(await offer.poll()).toEqual({ state: 'joined', device: { name: 'New laptop', browser: 'chrome' } });
-    expect(await offer.confirm(`${join.sas.slice(0, 3)} ${join.sas.slice(3)}`, existing.key)).toEqual({
+    expect(await offer.confirm(`${sas.slice(0, 3)} ${sas.slice(3)}`, existing.key)).toEqual({
       state: 'added',
     });
     const done = await join.poll();
@@ -58,13 +67,13 @@ describe('device pairing through the real server', () => {
   it('cancels after three wrong numbers', async () => {
     const existing = await signupDevice();
     const { offer, join } = await offerAndJoin(existing);
-    await offer.poll();
-    const wrong = String((Number(join.sas) + 1) % 1_000_000).padStart(6, '0');
+    const sas = await exchange(offer, join);
+    const wrong = String((Number(sas) + 1) % 1_000_000).padStart(6, '0');
     expect(await offer.confirm(wrong, existing.key)).toEqual({ state: 'wrong', left: 2 });
     expect(await offer.confirm(wrong, existing.key)).toEqual({ state: 'wrong', left: 1 });
     expect(await offer.confirm(wrong, existing.key)).toEqual({ state: 'cancelled' });
     // Even the right number is too late now, and the new device hears the offer is gone.
-    expect(await offer.confirm(join.sas, existing.key)).toEqual({ state: 'cancelled' });
+    expect(await offer.confirm(sas, existing.key)).toEqual({ state: 'cancelled' });
     await expect(join.poll()).rejects.toMatchObject({ status: 404 });
     expect(await offer.poll()).toEqual({ state: 'gone' });
   });
@@ -98,8 +107,8 @@ describe('device pairing through the real server', () => {
   it('signs the new device in through the account manager', async () => {
     const existing = await signupDevice(uniqueLogin(), DEFAULT_KDF);
     const { offer, join } = await offerAndJoin(existing, 'n');
-    await offer.poll();
-    await offer.confirm(join.sas, existing.key);
+    const sas = await exchange(offer, join);
+    await offer.confirm(sas, existing.key);
     const done = await join.poll();
     if (done.state !== 'done') throw new Error('expected done');
 

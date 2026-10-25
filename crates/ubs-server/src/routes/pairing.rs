@@ -11,8 +11,8 @@ use axum::http::{HeaderMap, StatusCode};
 use data_encoding::BASE32_NOPAD;
 use sha2::{Digest, Sha256};
 use ubs_proto::{
-    PairingComplete, PairingJoin, PairingJoined, PairingOffer, PairingOffered, PairingResult,
-    PairingStatus,
+    PairingComplete, PairingJoin, PairingJoined, PairingOffer, PairingOffered, PairingRespond,
+    PairingResult, PairingReveal, PairingStatus,
 };
 
 use crate::AppState;
@@ -76,7 +76,6 @@ pub async fn offer(
     auth: DeviceAuth,
     Json(req): Json<PairingOffer>,
 ) -> ApiResult<(StatusCode, Json<PairingOffered>)> {
-    check_public_key(&req.public_key)?;
     check_meta(&req.meta)?;
     if req.join_hash.len() != HASH_LEN {
         return Err(ApiError::bad_request("join_hash must be 32 bytes"));
@@ -89,7 +88,6 @@ pub async fn offer(
             auth.account_id,
             auth.device_id,
             &req.join_hash,
-            &req.public_key,
             &req.meta,
             TTL_SECS,
         )
@@ -119,8 +117,10 @@ pub async fn join(
     Json(req): Json<PairingJoin>,
 ) -> ApiResult<Json<PairingJoined>> {
     let join_hash = header_hash(&headers, JOIN_HEADER)?;
-    check_public_key(&req.public_key)?;
     check_meta(&req.meta)?;
+    if req.public_key_hash.len() != HASH_LEN {
+        return Err(ApiError::bad_request("public_key_hash must be 32 bytes"));
+    }
     if req.token_hash.len() != HASH_LEN {
         return Err(ApiError::bad_request("token_hash must be 32 bytes"));
     }
@@ -132,9 +132,64 @@ pub async fn join(
     }
     state
         .store
-        .join_pairing(&id, &join_hash, &req.public_key, &req.token_hash, &req.meta)
+        .join_pairing(
+            &id,
+            &join_hash,
+            &req.public_key_hash,
+            &req.token_hash,
+            &req.meta,
+        )
         .await
         .map(Json)
+}
+
+/// Signed-in device: sends its public key once it has seen a joiner's commitment.
+#[utoipa::path(post, path = "/pairing/{id}/respond", tag = "pairing", security(("device_token" = [])),
+    params(("id" = String, Path)), request_body = PairingRespond,
+    responses((status = 204), (status = 404, body = ErrorBody, description = "Unknown, expired, not this device's, nobody has joined, or already answered")))]
+pub async fn respond(
+    State(state): State<AppState>,
+    auth: DeviceAuth,
+    Path(id): Path<String>,
+    Json(req): Json<PairingRespond>,
+) -> ApiResult<StatusCode> {
+    check_public_key(&req.public_key)?;
+    if state
+        .store
+        .respond_pairing(&id, auth.device_id, &req.public_key)
+        .await?
+    {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::NotFound)
+    }
+}
+
+/// New device: reveals the public key it committed to, after it has the offering device's.
+#[utoipa::path(post, path = "/pairing/{id}/reveal", tag = "pairing",
+    params(("id" = String, Path), ("X-Pairing-Token" = String, Header)), request_body = PairingReveal,
+    responses((status = 204), (status = 404, body = ErrorBody, description = "Unknown or expired, the wrong token, already revealed, or not the key committed to")))]
+pub async fn reveal(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<PairingReveal>,
+) -> ApiResult<StatusCode> {
+    check_public_key(&req.public_key)?;
+    let token_hash = headers
+        .get(TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(crate::auth::token_hash)
+        .ok_or(ApiError::NotFound)?;
+    if state
+        .store
+        .reveal_pairing(&id, &token_hash, &req.public_key)
+        .await?
+    {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::NotFound)
+    }
 }
 
 /// Signed-in device: polls its channel to see whether a device has joined.

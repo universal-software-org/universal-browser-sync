@@ -14,10 +14,17 @@ use crate::store::Store;
 const PREFIX: &str = "ubs-";
 const SUFFIX: &str = ".db";
 
-/// Backs up into `dir` now and then every `every`, keeping the newest `keep`.
+/// Backs up into `dir` at start (unless the newest backup is younger than `every`) and then
+/// every `every`, keeping the newest `keep`.
 pub fn spawn(store: Store, dir: PathBuf, every: Duration, keep: usize) {
     tokio::spawn(async move {
-        let mut tick = tokio::time::interval(every);
+        // A restart soon after a backup must not take another: a crash loop would
+        // otherwise replace every older backup with copies of the current state.
+        let first = match newest_age(&dir) {
+            Some(age) if age < every => every - age,
+            _ => Duration::ZERO,
+        };
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + first, every);
         loop {
             tick.tick().await;
             match run(&store, &dir, keep).await {
@@ -47,8 +54,8 @@ pub async fn run(store: &Store, dir: &Path, keep: usize) -> anyhow::Result<PathB
     Ok(path)
 }
 
-/// Deletes all but the newest `keep` backups in `dir`.
-fn prune(dir: &Path, keep: usize) -> anyhow::Result<()> {
+/// The backups in `dir`, oldest first (the names sort by time).
+fn list(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut backups: Vec<PathBuf> = std::fs::read_dir(dir)?
         .filter_map(|entry| entry.ok().map(|e| e.path()))
         .filter(|p| {
@@ -57,8 +64,24 @@ fn prune(dir: &Path, keep: usize) -> anyhow::Result<()> {
                 .is_some_and(|n| n.starts_with(PREFIX) && n.ends_with(SUFFIX))
         })
         .collect();
-    // The names sort by time.
     backups.sort();
+    Ok(backups)
+}
+
+/// How long ago the newest backup in `dir` was written, if there is one.
+fn newest_age(dir: &Path) -> Option<Duration> {
+    let newest = list(dir).ok()?.pop()?;
+    std::fs::metadata(newest)
+        .ok()?
+        .modified()
+        .ok()?
+        .elapsed()
+        .ok()
+}
+
+/// Deletes all but the newest `keep` backups in `dir`.
+fn prune(dir: &Path, keep: usize) -> anyhow::Result<()> {
+    let backups = list(dir)?;
     let excess = backups.len().saturating_sub(keep);
     for old in &backups[..excess] {
         std::fs::remove_file(old).with_context(|| format!("deleting {}", old.display()))?;

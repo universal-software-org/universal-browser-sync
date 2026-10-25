@@ -384,6 +384,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/pairing/{id}/respond": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Signed-in device: sends its public key once it has seen a joiner's commitment. */
+        post: operations["respond"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/pairing/{id}/result": {
         parameters: {
             query?: never;
@@ -398,6 +415,23 @@ export interface paths {
         get: operations["result"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pairing/{id}/reveal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** New device: reveals the public key it committed to, after it has the offering device's. */
+        post: operations["reveal"];
         delete?: never;
         options?: never;
         head?: never;
@@ -524,8 +558,13 @@ export interface components {
              * @description The new device's name and browser, sealed under the code's secret.
              */
             meta: string;
-            /** Format: byte */
-            public_key: string;
+            /**
+             * Format: byte
+             * @description SHA-256 of the new device's public key. It commits to the key before it has seen the
+             *     offering device's, and reveals it afterwards (`PairingReveal`), so a relay that
+             *     substitutes keys cannot tune them to make the short codes agree.
+             */
+            public_key_hash: string;
             /**
              * Format: byte
              * @description SHA-256 of the device token the new device made for itself. The server
@@ -539,8 +578,6 @@ export interface components {
              * @description The existing device's sealed details, from its offer.
              */
             existing_meta: string;
-            /** Format: byte */
-            existing_public_key: string;
         };
         PairingOffer: {
             /**
@@ -553,19 +590,33 @@ export interface components {
              * @description The existing device's login, name and browser, sealed under the code's secret.
              */
             meta: string;
-            /** Format: byte */
-            public_key: string;
         };
         PairingOffered: {
             channel_id: string;
             expires: components["schemas"]["i64"];
         };
+        PairingRespond: {
+            /**
+             * Format: byte
+             * @description The offering device's public key, sent only once a joiner has committed to its own.
+             */
+            public_key: string;
+        };
         /** @description What the new device sees while it waits for approval; all set once approved. */
         PairingResult: {
+            /**
+             * Format: byte
+             * @description The offering device's public key, once it has answered the joiner's commitment.
+             */
+            existing_public_key?: string | null;
             keys?: components["schemas"]["AccountKeys"] | null;
             /** Format: byte */
             sealed?: string | null;
             session?: components["schemas"]["PairedSession"] | null;
+        };
+        PairingReveal: {
+            /** Format: byte */
+            public_key: string;
         };
         /** @description What the existing device sees while it waits for a joiner. */
         PairingStatus: {
@@ -573,6 +624,11 @@ export interface components {
             new_meta?: string | null;
             /** Format: byte */
             new_public_key?: string | null;
+            /**
+             * Format: byte
+             * @description What the joining device committed to; the key it reveals must hash to this.
+             */
+            new_public_key_hash?: string | null;
         };
         PreloginRequest: {
             login: string;
@@ -1466,6 +1522,39 @@ export interface operations {
             };
         };
     };
+    respond: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairingRespond"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unknown, expired, not this device's, nobody has joined, or already answered */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     result: {
         parameters: {
             query?: never;
@@ -1489,6 +1578,41 @@ export interface operations {
                 };
             };
             /** @description Unknown, expired or cancelled, or the wrong token */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    reveal: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Pairing-Token": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairingReveal"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unknown or expired, the wrong token, already revealed, or not the key committed to */
             404: {
                 headers: {
                     [name: string]: unknown;

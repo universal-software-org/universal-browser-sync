@@ -461,6 +461,8 @@ for (const entry of ['typed', 'scanned'] as const) {
 
     await expect(options.getByText(/'s account from /)).toContainText(login);
     await options.getByRole('button', { name: 'Join', exact: true }).click();
+    // The number appears once the devices have exchanged keys.
+    await expect(options.locator('.sas')).toHaveText(/\d/, { timeout: 20_000 });
     const shown = (await options.locator('.sas').textContent())!.replace(/\s/g, '');
     await offer.waitFor(/wants to join/);
     offer.child.stdin.write(`${shown}\n`);

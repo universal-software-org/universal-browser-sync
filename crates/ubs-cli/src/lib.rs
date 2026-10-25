@@ -256,6 +256,28 @@ impl Client {
         .await
     }
 
+    pub async fn pairing_respond(&self, channel: &str, public_key: Vec<u8>) -> Result<()> {
+        self.empty(
+            self.request(Method::POST, &format!("/pairing/{channel}/respond"))
+                .json(&PairingRespond { public_key }),
+        )
+        .await
+    }
+
+    pub async fn pairing_reveal(
+        &self,
+        channel: &str,
+        token: &str,
+        public_key: Vec<u8>,
+    ) -> Result<()> {
+        self.empty(
+            self.request(Method::POST, &format!("/pairing/{channel}/reveal"))
+                .header("X-Pairing-Token", token)
+                .json(&PairingReveal { public_key }),
+        )
+        .await
+    }
+
     pub async fn pairing_status(&self, channel: &str) -> Result<PairingStatus> {
         self.json(self.request(Method::GET, &format!("/pairing/{channel}")))
             .await
@@ -629,7 +651,6 @@ impl Session {
         let offered = self
             .client
             .pairing_offer(&PairingOffer {
-                public_key: keypair.public_bytes().to_vec(),
                 meta: code.seal_device_info(
                     Role::ExistingDevice,
                     &serde_json::to_vec(&meta).expect("PairingOfferMeta serializes"),
@@ -641,6 +662,8 @@ impl Session {
         Ok(OfferedPairing {
             session: self,
             keypair: Some(keypair),
+            committed: None,
+            answered: false,
             channel: None,
             code,
             expires: offered.expires,
@@ -828,6 +851,9 @@ pub fn parse_pairing_link(input: &str) -> (Option<&str>, &str) {
 pub struct OfferedPairing<'a> {
     session: &'a Session,
     keypair: Option<PairingKeypair>,
+    /// What the joining device committed to, as first seen; its key must match.
+    committed: Option<Vec<u8>>,
+    answered: bool,
     channel: Option<PairingChannel>,
     pub code: PairingCode,
     /// When the server drops the offer (ms since the epoch).
@@ -841,7 +867,9 @@ impl OfferedPairing<'_> {
         pairing_link(self.session.client.base(), &self.code)
     }
 
-    /// Whether a device has joined. Fails with 404 once the offer expires.
+    /// Whether a device has joined and both devices hold each other's keys. Call it until it
+    /// says so: it answers the joiner's commitment with this device's key, then waits for the
+    /// joiner's key, which must be the one committed to. Fails with 404 once the offer expires.
     pub async fn poll(&mut self) -> Result<bool> {
         if self.channel.is_some() {
             return Ok(true);
@@ -851,9 +879,33 @@ impl OfferedPairing<'_> {
             .client
             .pairing_status(self.code.channel_id())
             .await?;
+        let Some(hash) = status.new_public_key_hash else {
+            return Ok(false);
+        };
+        // Our key goes out only once the joiner's is fixed, and the joiner's must stay the one
+        // first seen: otherwise a relay could pick each after seeing the other.
+        if self.committed.get_or_insert_with(|| hash.clone()) != &hash {
+            return Err(ClientError::Protocol("pairing commitment changed"));
+        }
+        if !self.answered {
+            let keypair = self
+                .keypair
+                .as_ref()
+                .ok_or(ClientError::Protocol("pairing already finished"))?;
+            self.session
+                .client
+                .pairing_respond(self.code.channel_id(), keypair.public_bytes().to_vec())
+                .await?;
+            self.answered = true;
+        }
         let Some(peer) = status.new_public_key else {
             return Ok(false);
         };
+        if Sha256::digest(&peer).as_slice() != hash.as_slice() {
+            return Err(ClientError::Protocol(
+                "pairing key does not match its commitment",
+            ));
+        }
         let peer: [u8; 32] = peer
             .as_slice()
             .try_into()
@@ -901,7 +953,9 @@ impl OfferedPairing<'_> {
 /// The new device's side of a pairing, after joining an offer.
 pub struct JoinedPairing {
     client: Client,
-    channel: PairingChannel,
+    /// Held until the offering device's key arrives; then it is revealed and used up.
+    keypair: Option<PairingKeypair>,
+    channel: Option<PairingChannel>,
     code: PairingCode,
     /// The token this device made for itself; the server only ever sees its hash.
     token: String,
@@ -927,7 +981,7 @@ impl JoinedPairing {
                 code.channel_id(),
                 &code.join_token(),
                 &PairingJoin {
-                    public_key: keypair.public_bytes().to_vec(),
+                    public_key_hash: Sha256::digest(keypair.public_bytes()).to_vec(),
                     token_hash: Sha256::digest(secret.as_bytes()).to_vec(),
                     meta: code.seal_device_info(
                         Role::NewDevice,
@@ -942,15 +996,10 @@ impl JoinedPairing {
             .ok()
             .and_then(|json| serde_json::from_slice(&json).ok())
             .ok_or(ClientError::Protocol("unreadable pairing offer"))?;
-        let peer: [u8; 32] = joined
-            .existing_public_key
-            .as_slice()
-            .try_into()
-            .map_err(|_| ClientError::Protocol("bad public key"))?;
-        let channel = keypair.finish(Role::NewDevice, &code, &peer)?;
         Ok(JoinedPairing {
             client,
-            channel,
+            keypair: Some(keypair),
+            channel: None,
             code,
             token,
             device,
@@ -958,24 +1007,54 @@ impl JoinedPairing {
         })
     }
 
-    /// The number to enter on the offering device.
-    pub fn sas(&self) -> &str {
-        self.channel.sas()
+    /// The device token this joiner made, for tests that speak the protocol by hand.
+    #[doc(hidden)]
+    pub fn token(&self) -> &str {
+        &self.token
     }
 
-    /// The session once the offering device approves. Fails with 404 if it
-    /// cancelled or the offer expired.
-    pub async fn poll(&self) -> Result<Option<(Session, AccountKeys)>> {
+    /// The number to enter on the offering device, once [`poll`](Self::poll) has exchanged keys.
+    pub fn sas(&self) -> Option<&str> {
+        self.channel.as_ref().map(PairingChannel::sas)
+    }
+
+    /// The session once the offering device approves; `None` until then. The first calls
+    /// exchange keys: the offering device's arrives only after it has seen this device's
+    /// commitment, and this device reveals its own only after that. Fails with 404 if the
+    /// offering device cancelled or the offer expired.
+    pub async fn poll(&mut self) -> Result<Option<(Session, AccountKeys)>> {
         let result = self
             .client
             .pairing_result(self.code.channel_id(), &self.token)
             .await?;
+        if self.channel.is_none() {
+            let Some(peer) = result.existing_public_key else {
+                return Ok(None);
+            };
+            let peer: [u8; 32] = peer
+                .as_slice()
+                .try_into()
+                .map_err(|_| ClientError::Protocol("bad public key"))?;
+            let keypair = self
+                .keypair
+                .take()
+                .ok_or(ClientError::Protocol("pairing already finished"))?;
+            self.client
+                .pairing_reveal(
+                    self.code.channel_id(),
+                    &self.token,
+                    keypair.public_bytes().to_vec(),
+                )
+                .await?;
+            self.channel = Some(keypair.finish(Role::NewDevice, &self.code, &peer)?);
+        }
+        let channel = self.channel.as_ref().expect("set above");
         let (Some(sealed), Some(session), Some(keys)) =
             (result.sealed, result.session, result.keys)
         else {
             return Ok(None);
         };
-        let account_key = AccountKey::from_slice(&self.channel.open(&sealed)?)?;
+        let account_key = AccountKey::from_slice(&channel.open(&sealed)?)?;
         let session = Session {
             client: self.client.clone().with_token(&self.token),
             login: self.offer.login.clone(),

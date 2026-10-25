@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 use ubs_proto::{PairedSession, PairingJoined, PairingResult, PairingStatus};
 use uuid::Uuid;
 
@@ -7,8 +8,8 @@ use crate::error::{ApiError, ApiResult};
 use crate::routes::now_ms;
 use crate::store::PairingStore;
 
-/// The joining device's public key and sealed details, once it has joined.
-type JoinerRow = (Option<Vec<u8>>, Option<Vec<u8>>);
+/// The joining device's key commitment, public key and sealed details, as far as it has got.
+type JoinerRow = (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>);
 
 impl PairingStore for SqliteStore {
     async fn offer_pairing(
@@ -17,7 +18,6 @@ impl PairingStore for SqliteStore {
         account_id: Uuid,
         device_id: Uuid,
         join_hash: &[u8],
-        public_key: &[u8],
         meta: &[u8],
         ttl_secs: i64,
     ) -> ApiResult<i64> {
@@ -26,14 +26,13 @@ impl PairingStore for SqliteStore {
         let mut tx = self.write_account(account_id).await?;
         sqlx::query(
             "INSERT INTO pairing_channels
-                 (id, account_id, created_by, join_hash, existing_public_key, existing_meta, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                 (id, account_id, created_by, join_hash, existing_meta, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(id)
         .bind(account_id)
         .bind(device_id)
         .bind(join_hash)
-        .bind(public_key)
         .bind(meta)
         .bind(expires_at)
         .execute(&mut *tx)
@@ -46,29 +45,26 @@ impl PairingStore for SqliteStore {
         &self,
         id: &str,
         join_hash: &[u8],
-        public_key: &[u8],
+        public_key_hash: &[u8],
         token_hash: &[u8],
         meta: &[u8],
     ) -> ApiResult<PairingJoined> {
         let now = now_ms();
-        let joined: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
-            "UPDATE pairing_channels SET new_public_key = $3, token_hash = $4, new_meta = $5
-             WHERE id = $1 AND join_hash = $2 AND expires_at > $6 AND new_public_key IS NULL
-             RETURNING existing_public_key, existing_meta",
+        let joined: Option<(Vec<u8>,)> = sqlx::query_as(
+            "UPDATE pairing_channels SET new_public_key_hash = $3, token_hash = $4, new_meta = $5
+             WHERE id = $1 AND join_hash = $2 AND expires_at > $6 AND new_public_key_hash IS NULL
+             RETURNING existing_meta",
         )
         .bind(id)
         .bind(join_hash)
-        .bind(public_key)
+        .bind(public_key_hash)
         .bind(token_hash)
         .bind(meta)
         .bind(now)
         .fetch_optional(&self.writer)
         .await?;
-        if let Some((existing_public_key, existing_meta)) = joined {
-            return Ok(PairingJoined {
-                existing_public_key,
-                existing_meta,
-            });
+        if let Some((existing_meta,)) = joined {
+            return Ok(PairingJoined { existing_meta });
         }
         // Only someone holding the code learns that another device got there first.
         let exists: bool = sqlx::query_scalar(
@@ -90,9 +86,61 @@ impl PairingStore for SqliteStore {
         })
     }
 
+    async fn respond_pairing(
+        &self,
+        id: &str,
+        device_id: Uuid,
+        public_key: &[u8],
+    ) -> ApiResult<bool> {
+        let result = sqlx::query(
+            "UPDATE pairing_channels SET existing_public_key = $3
+             WHERE id = $1 AND created_by = $2 AND existing_public_key IS NULL
+               AND new_public_key_hash IS NOT NULL AND expires_at > $4",
+        )
+        .bind(id)
+        .bind(device_id)
+        .bind(public_key)
+        .bind(now_ms())
+        .execute(&self.writer)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn reveal_pairing(
+        &self,
+        id: &str,
+        token_hash: &[u8],
+        public_key: &[u8],
+    ) -> ApiResult<bool> {
+        let committed: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT new_public_key_hash FROM pairing_channels
+             WHERE id = $1 AND token_hash = $2 AND new_public_key IS NULL
+               AND existing_public_key IS NOT NULL AND expires_at > $3",
+        )
+        .bind(id)
+        .bind(token_hash)
+        .bind(now_ms())
+        .fetch_optional(&self.reader)
+        .await?
+        .flatten();
+        if committed.as_deref() != Some(Sha256::digest(public_key).as_slice()) {
+            return Ok(false);
+        }
+        let result = sqlx::query(
+            "UPDATE pairing_channels SET new_public_key = $3
+             WHERE id = $1 AND token_hash = $2 AND new_public_key IS NULL",
+        )
+        .bind(id)
+        .bind(token_hash)
+        .bind(public_key)
+        .execute(&self.writer)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     async fn pairing_status(&self, id: &str, device_id: Uuid) -> ApiResult<Option<PairingStatus>> {
         let row: Option<JoinerRow> = sqlx::query_as(
-            "SELECT new_public_key, new_meta FROM pairing_channels
+            "SELECT new_public_key_hash, new_public_key, new_meta FROM pairing_channels
              WHERE id = $1 AND created_by = $2 AND expires_at > $3",
         )
         .bind(id)
@@ -100,10 +148,13 @@ impl PairingStore for SqliteStore {
         .bind(now_ms())
         .fetch_optional(&self.reader)
         .await?;
-        Ok(row.map(|(new_public_key, new_meta)| PairingStatus {
-            new_public_key,
-            new_meta,
-        }))
+        Ok(row.map(
+            |(new_public_key_hash, new_public_key, new_meta)| PairingStatus {
+                new_public_key_hash,
+                new_public_key,
+                new_meta,
+            },
+        ))
     }
 
     async fn complete_pairing(
@@ -130,7 +181,7 @@ impl PairingStore for SqliteStore {
         }
         let row: Option<(Vec<u8>,)> = sqlx::query_as(
             "SELECT token_hash FROM pairing_channels
-             WHERE id = $1 AND created_by = $2 AND account_id = $3 AND token_hash IS NOT NULL
+             WHERE id = $1 AND created_by = $2 AND account_id = $3 AND new_public_key IS NOT NULL
                AND sealed IS NULL AND expires_at > $4",
         )
         .bind(id)
@@ -171,8 +222,8 @@ impl PairingStore for SqliteStore {
     ) -> ApiResult<Option<PairingResult>> {
         // The new device polls this until approval, so it reads without the
         // write lock until there is something to hand out.
-        let approved: Option<bool> = sqlx::query_scalar(
-            "SELECT sealed IS NOT NULL FROM pairing_channels
+        let approved: Option<(bool, Option<Vec<u8>>)> = sqlx::query_as(
+            "SELECT sealed IS NOT NULL, existing_public_key FROM pairing_channels
              WHERE id = $1 AND token_hash = $2 AND expires_at > $3",
         )
         .bind(id)
@@ -182,8 +233,13 @@ impl PairingStore for SqliteStore {
         .await?;
         match approved {
             None => return Ok(None),
-            Some(false) => return Ok(Some(PairingResult::default())),
-            Some(true) => {}
+            Some((false, existing_public_key)) => {
+                return Ok(Some(PairingResult {
+                    existing_public_key,
+                    ..PairingResult::default()
+                }));
+            }
+            Some((true, _)) => {}
         }
         let mut tx = self.write().await?;
         // Hand the result out exactly once: a second poll finds the channel gone.
@@ -208,6 +264,7 @@ impl PairingStore for SqliteStore {
             }),
             keys: Some(keys),
             sealed: Some(sealed),
+            existing_public_key: None,
         }))
     }
 }

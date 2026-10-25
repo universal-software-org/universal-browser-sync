@@ -189,11 +189,19 @@ pub struct RecoverFinishRequest {
 // The signed-in device offers, the new device joins (as Firefox does: the
 // signed-in device shows the code, the new one scans it).
 //
-// 1. Existing device: POST /pairing with its public key, its details sealed
-//    under the code secret, and the hash of the code's join token. It shows the
-//    code `CHANNEL.SECRET`; the server never sees the secret.
-// 2. New device: POST /pairing/{id}/join (X-Pairing-Join: join token) with its
-//    public key, its sealed details and the hash of a device token it made.
+// 1. Existing device: POST /pairing with its details sealed under the code
+//    secret and the hash of the code's join token. It shows the code
+//    `CHANNEL.SECRET`; the server never sees the secret.
+// 2. New device: POST /pairing/{id}/join (X-Pairing-Join: join token) with the
+//    hash of its public key (a commitment), its sealed details and the hash of a
+//    device token it made.
+// 2b. Existing device, polling GET /pairing/{id}, sees the commitment and only
+//    then POST /pairing/{id}/respond with its public key. The new device sees it
+//    in GET /pairing/{id}/result (X-Pairing-Token) and only then POST
+//    /pairing/{id}/reveal with its own key, which the existing device checks
+//    against the commitment. Each key is fixed before the other is known, so a
+//    relay that substitutes keys cannot tune them to make the short codes agree,
+//    even if it learned the code's secret.
 // 3. The new device shows the short code; the user types it on the existing
 //    device, which polls GET /pairing/{id} to see the joiner.
 // 4. Existing device: POST /pairing/{id}/complete with the account key sealed
@@ -204,9 +212,6 @@ pub struct RecoverFinishRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PairingOffer {
-    #[serde(with = "b64")]
-    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
-    pub public_key: Vec<u8>,
     /// The existing device's login, name and browser, sealed under the code's secret.
     #[serde(with = "b64")]
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
@@ -227,9 +232,12 @@ pub struct PairingOffered {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PairingJoin {
+    /// SHA-256 of the new device's public key. It commits to the key before it has seen the
+    /// offering device's, and reveals it afterwards (`PairingReveal`), so a relay that
+    /// substitutes keys cannot tune them to make the short codes agree.
     #[serde(with = "b64")]
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
-    pub public_key: Vec<u8>,
+    pub public_key_hash: Vec<u8>,
     /// SHA-256 of the device token the new device made for itself. The server
     /// never sees the token until the device uses it.
     #[serde(with = "b64")]
@@ -244,9 +252,6 @@ pub struct PairingJoin {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PairingJoined {
-    #[serde(with = "b64")]
-    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
-    pub existing_public_key: Vec<u8>,
     /// The existing device's sealed details, from its offer.
     #[serde(with = "b64")]
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
@@ -257,12 +262,33 @@ pub struct PairingJoined {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PairingStatus {
+    /// What the joining device committed to; the key it reveals must hash to this.
+    #[serde(default, with = "b64_opt")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = Byte))]
+    pub new_public_key_hash: Option<Vec<u8>>,
     #[serde(default, with = "b64_opt")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = Byte))]
     pub new_public_key: Option<Vec<u8>>,
     #[serde(default, with = "b64_opt")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = Byte))]
     pub new_meta: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PairingRespond {
+    /// The offering device's public key, sent only once a joiner has committed to its own.
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub public_key: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PairingReveal {
+    #[serde(with = "b64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
+    pub public_key: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -277,6 +303,10 @@ pub struct PairingComplete {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PairingResult {
+    /// The offering device's public key, once it has answered the joiner's commitment.
+    #[serde(default, with = "b64_opt")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = Byte))]
+    pub existing_public_key: Option<Vec<u8>>,
     #[serde(default, with = "b64_opt")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = Byte))]
     pub sealed: Option<Vec<u8>>,

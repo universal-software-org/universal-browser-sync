@@ -101,7 +101,7 @@ backups are in the `backups` folder beside it.
 | `UBS_ADMIN_TOKEN` | none | At least 32 characters; the admin API's bearer token. Required with `UBS_ADMIN_BIND`. |
 | `UBS_DB_READERS` | `8` | Connections reading the database at once. Writes go one at a time through a connection of their own. |
 | `UBS_BACKUP_DIR` | none (`/data/backups` in the image) | Back up the database here; unset, no backups. See [Backups](#backups). |
-| `UBS_BACKUP_EVERY_HOURS` | `24` | How often, after one at start. |
+| `UBS_BACKUP_EVERY_HOURS` | `24` | How often. One is taken at start unless the newest is younger than this. |
 | `UBS_BACKUP_KEEP` | `14` | Backups kept; older ones are deleted. |
 | `UBS_LOG_JSON` | off | JSON log lines. Logs never contain payloads. |
 
@@ -240,6 +240,8 @@ anyway:
   paired since must pair again.
 - Passphrase changes since the backup are undone: sign in with the old one.
 - Bookmarks and history deleted since the backup can come back.
+- Devices revoked since the backup (a stolen laptop, say) work again. Open the
+  device list after a restore and revoke them again.
 
 ## Exposure and abuse
 

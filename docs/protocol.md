@@ -150,9 +150,9 @@ device, keys and sync state, with nothing to sign in to or upload again.
 
 See [crypto.md](crypto.md#device-pairing) for the cryptography.
 
-1. Existing device (signed in): `POST /pairing {public_key, meta, join_hash}` → `{channel_id, expires}`. `meta` is its name, browser and the account's login, sealed under the pairing code's secret; `join_hash` is the SHA-256 of the code's join token.
-2. New device: makes a device token in the channel's cell (the first two characters of the channel ID number it, see [crypto.md](crypto.md#device-pairing)), then `POST /pairing/{id}/join {public_key, token_hash, meta}` with `X-Pairing-Join: <join token>` → `{existing_public_key, existing_meta}`. `token_hash` is the SHA-256 of the token's secret. A wrong or missing join token is a 404; a second joiner is a 409.
-3. Existing device: `GET /pairing/{id}` until it returns `new_public_key` and `new_meta`. Only the device that opened the channel can read it.
+1. Existing device (signed in): `POST /pairing {meta, join_hash}` → `{channel_id, expires}`. `meta` is its name, browser and the account's login, sealed under the pairing code's secret; `join_hash` is the SHA-256 of the code's join token.
+2. New device: makes a device token in the channel's cell (the first two characters of the channel ID number it, see [crypto.md](crypto.md#device-pairing)), then `POST /pairing/{id}/join {public_key_hash, token_hash, meta}` with `X-Pairing-Join: <join token>` → `{existing_meta}`. `public_key_hash` commits to its public key. `token_hash` is the SHA-256 of the token's secret. A wrong or missing join token is a 404; a second joiner is a 409.
+3. Existing device: `GET /pairing/{id}` until it returns `new_public_key_hash`, then `POST /pairing/{id}/respond {public_key}`. New device: `GET /pairing/{id}/result` until it returns `existing_public_key`, then `POST /pairing/{id}/reveal {public_key}` (`X-Pairing-Token`), refused unless it hashes to the commitment. The existing device keeps polling `GET /pairing/{id}` until `new_public_key` appears (with `new_meta`). Only the device that opened the channel can read it.
 4. Existing device: once the user has typed the new device's short code, `POST /pairing/{id}/complete {sealed}`; the server registers the new device under the token hash it was given. Or `DELETE /pairing/{id}` to withdraw the offer.
 5. New device: `GET /pairing/{id}/result` with `X-Pairing-Token: <its device token>` until it receives
    `sealed`, `session` (account and device IDs, no token) and `keys`; the channel is then deleted.

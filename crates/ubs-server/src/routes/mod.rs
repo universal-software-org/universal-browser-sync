@@ -53,6 +53,8 @@ pub fn v1() -> OpenApiRouter<AppState> {
         .routes(routes!(pairing::offer))
         .routes(routes!(pairing::status, pairing::cancel))
         .routes(routes!(pairing::join))
+        .routes(routes!(pairing::respond))
+        .routes(routes!(pairing::reveal))
         .routes(routes!(pairing::complete))
         .routes(routes!(pairing::result))
         .routes(routes!(devices::list))

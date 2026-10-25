@@ -406,17 +406,28 @@ pub mod call {
             account_id: Uuid,
             device_id: Uuid,
             #[serde(with = "serde_bytes")] join_hash: Vec<u8>,
-            #[serde(with = "serde_bytes")] public_key: Vec<u8>,
             #[serde(with = "serde_bytes")] meta: Vec<u8>,
             ttl_secs: i64,
         } -> i64;
         JoinPairing = "join_pairing" {
             id: String,
             #[serde(with = "serde_bytes")] join_hash: Vec<u8>,
-            #[serde(with = "serde_bytes")] public_key: Vec<u8>,
+            #[serde(with = "serde_bytes")] public_key_hash: Vec<u8>,
             #[serde(with = "serde_bytes")] token_hash: Vec<u8>,
             #[serde(with = "serde_bytes")] meta: Vec<u8>,
         } -> ubs_proto::PairingJoined;
+        /// Stores the new device's public key; false unless it matches the committed hash.
+        RevealPairing = "reveal_pairing" {
+            id: String,
+            #[serde(with = "serde_bytes")] token_hash: Vec<u8>,
+            #[serde(with = "serde_bytes")] public_key: Vec<u8>,
+        } -> bool;
+        /// Stores the offering device's public key once a joiner has committed to its own.
+        RespondPairing = "respond_pairing" {
+            id: String,
+            device_id: Uuid,
+            #[serde(with = "serde_bytes")] public_key: Vec<u8>,
+        } -> bool;
         PairingStatus = "pairing_status" { id: String, device_id: Uuid } -> Option<ubs_proto::PairingStatus>;
         CompletePairing = "complete_pairing" {
             id: String,

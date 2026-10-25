@@ -204,6 +204,14 @@ export class SyncEngine {
         await this.cursors.set(collection.name, cursor);
         continue;
       }
+      if (!cursor.full && cursor.epoch !== undefined && page.last_modified < readUpTo(cursor)) {
+        // The collection is older than what was already read: it was emptied or restored
+        // without a new epoch. Records this device has already seen are no longer there.
+        await collection.forgetRemote?.();
+        cursor = { ...fromStart, epoch: page.epoch };
+        await this.cursors.set(collection.name, cursor);
+        continue;
+      }
       if (!cursor.full && page.tombstones_purged_until > readUpTo(cursor)) {
         cursor = { ...fromStart, epoch: page.epoch };
         await this.cursors.set(collection.name, cursor);

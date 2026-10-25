@@ -10,8 +10,7 @@ import { useApp } from '../context';
 import { OtherWays, ReplaceLocalField, ServerField, confirmReplace, useDeviceName, useServerUrl } from '../fields';
 import { POLL_MS, cameraMessage, formatSas, hostOf, requestServerAccess } from '../helpers';
 
-type Step =
-  { step: 'form' } | { step: 'account'; login: string; from: string } | { step: 'sas'; sas: string; from: string };
+type Step = { step: 'form' } | { step: 'account'; login: string; from: string } | { step: 'sas'; from: string };
 
 /** New device: join a code shown on a signed-in device. */
 export function PairNew() {
@@ -25,11 +24,11 @@ export function PairNew() {
         <JoinAccount
           login={step.login}
           from={step.from}
-          onAccepted={(sas) => setStep({ step: 'sas', sas, from: step.from })}
+          onAccepted={() => setStep({ step: 'sas', from: step.from })}
           onCancel={startOver}
         />
       )}
-      {step.step === 'sas' && <ShowSas sas={step.sas} from={step.from} onCancel={startOver} />}
+      {step.step === 'sas' && <ShowSas from={step.from} onCancel={startOver} />}
     </>
   );
 }
@@ -171,7 +170,7 @@ function PairForm({ onOffer }: { onOffer: (login: string, from: string) => void 
   );
 }
 
-function JoinAccount(props: { login: string; from: string; onAccepted: (sas: string) => void; onCancel: () => void }) {
+function JoinAccount(props: { login: string; from: string; onAccepted: () => void; onCancel: () => void }) {
   const { busy, error, run } = useBusy();
   return (
     <>
@@ -183,7 +182,7 @@ function JoinAccount(props: { login: string; from: string; onAccepted: (sas: str
         <button
           class="primary"
           disabled={busy}
-          onClick={() => void run(async () => props.onAccepted((await send('joinAccept', {})).sas))}
+          onClick={() => void run(async () => (await send('joinAccept', {}), props.onAccepted()))}
         >
           Join
         </button>
@@ -196,7 +195,8 @@ function JoinAccount(props: { login: string; from: string; onAccepted: (sas: str
   );
 }
 
-function ShowSas(props: { sas: string; from: string; onCancel: () => void }) {
+function ShowSas(props: { from: string; onCancel: () => void }) {
+  const [sas, setSas] = useState('');
   const { refresh } = useApp();
   const [ended, setEnded] = useState<'done' | 'gone'>();
   const gone = ended === 'gone';
@@ -206,6 +206,7 @@ function ShowSas(props: { sas: string; from: string; onCancel: () => void }) {
       try {
         const progress = await send('joinPoll', {});
         if (!active()) return;
+        if (progress.sas) setSas(progress.sas);
         if (progress.state === 'done') {
           setEnded('done');
           return void refresh();
@@ -228,8 +229,8 @@ function ShowSas(props: { sas: string; from: string; onCancel: () => void }) {
       <p>
         Enter this number on <strong>{props.from}</strong>:
       </p>
-      <div class="sas">{formatSas(props.sas)}</div>
-      <p class="muted">{gone ? '' : 'Waiting for approval…'}</p>
+      <div class="sas">{sas ? formatSas(sas) : '…'}</div>
+      <p class="muted">{gone ? '' : sas ? 'Waiting for approval…' : 'Exchanging keys…'}</p>
       <div class="error">{error}</div>
       <div class="row">
         <button onClick={props.onCancel}>{gone ? 'Start over' : 'Cancel'}</button>

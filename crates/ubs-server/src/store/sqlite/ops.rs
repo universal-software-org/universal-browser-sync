@@ -5,7 +5,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use uuid::Uuid;
 
 use super::SqliteStore;
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::maintenance::TOMBSTONE_RETENTION_DAYS;
 use crate::routes::now_ms;
 use crate::store::{AccountSummary, OpsStore, PurgeReport, Totals};
@@ -225,6 +225,13 @@ impl SqliteStore {
             .execute(&mut copy)
             .await?;
         copy.close().await?;
+        // Holds logins and wrapped keys: for the server's user only.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| ApiError::Internal(e.into()))?;
+        }
         Ok(())
     }
 }

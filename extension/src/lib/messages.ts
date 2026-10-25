@@ -80,10 +80,10 @@ interface Protocol {
     req: { serverUrl: string; code: string; deviceName: string; replaceLocal?: boolean };
     res: { login: string; deviceName: string };
   };
-  /** New device: the user confirmed the account; returns the number to type on the other device. */
-  joinAccept: { req: object; res: { sas: string } };
+  /** New device: the user confirmed the account. The number to type on the other device comes with `joinPoll`. */
+  joinAccept: { req: object; res: object };
   /** `gone`: the other device withdrew the offer, or it expired. */
-  joinPoll: { req: object; res: { state: 'waiting' | 'done' | 'gone' | 'none' } };
+  joinPoll: { req: object; res: { state: 'waiting' | 'done' | 'gone' | 'none'; sas?: string } };
   joinCancel: { req: object; res: object };
   setSettings: { req: { settings: CollectionSettings }; res: CollectionSettings };
   /** Other devices' open tabs, fetched fresh each time. Any of these views may come back stale, with `error`. */

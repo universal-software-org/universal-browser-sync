@@ -173,17 +173,18 @@ methods! {
             account_id: Uuid,
             device_id: Uuid,
             join_hash: &[u8],
-            public_key: &[u8],
             meta: &[u8],
             ttl_secs: i64
         ) -> i64;
         read join_pairing = JoinPairing(
             id: &str,
             join_hash: &[u8],
-            public_key: &[u8],
+            public_key_hash: &[u8],
             token_hash: &[u8],
             meta: &[u8]
         ) -> PairingJoined;
+        read reveal_pairing = RevealPairing(id: &str, token_hash: &[u8], public_key: &[u8]) -> bool;
+        read respond_pairing = RespondPairing(id: &str, device_id: Uuid, public_key: &[u8]) -> bool;
         read pairing_status = PairingStatus(id: &str, device_id: Uuid) -> Option<PairingStatus>;
         read complete_pairing = CompletePairing(
             id: &str,

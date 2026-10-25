@@ -1193,7 +1193,7 @@ async fn pairing(dbs: &Databases) {
     assert!(help.text().await.unwrap().contains("Pair with a device"));
 
     // Codes are typed in any case.
-    let joined = JoinedPairing::join(
+    let mut joined = JoinedPairing::join(
         srv.client(),
         &offer.code.to_string().to_lowercase(),
         device("Paired laptop"),
@@ -1207,7 +1207,8 @@ async fn pairing(dbs: &Databases) {
         Some(CELL)
     );
     assert_eq!(joined.offer.device.name, "Desktop");
-    assert!(joined.poll().await.unwrap().is_none(), "not approved yet");
+    assert!(joined.sas().is_none(), "no keys exchanged yet");
+    assert!(joined.poll().await.unwrap().is_none(), "no answer yet");
 
     // The server holds both names only sealed, and only hashes of the join and device tokens.
     let (existing_meta, new_meta, join_hash, token_hash): (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) =
@@ -1226,12 +1227,21 @@ async fn pairing(dbs: &Databases) {
     assert_ne!(join_hash, offer.code.join_token().as_bytes());
     assert_eq!(token_hash.len(), 32);
 
+    // The offering device answers the commitment; only then does the joiner reveal its key.
+    assert!(
+        !offer.poll().await.unwrap(),
+        "answered, joiner not revealed"
+    );
+    assert!(
+        joined.poll().await.unwrap().is_none(),
+        "revealed, not approved"
+    );
     assert!(offer.poll().await.unwrap());
     assert_eq!(
         offer.new_device.as_ref().map(|d| d.name.as_str()),
         Some("Paired laptop")
     );
-    let sas = joined.sas().to_owned();
+    let sas = joined.sas().unwrap().to_owned();
     assert!(offer.check_sas(&format!("{} {}", &sas[..3], &sas[3..])));
     let wrong = format!("{:06}", (sas.parse::<u32>().unwrap() + 1) % 1_000_000);
     assert!(!offer.check_sas(&wrong));
@@ -1282,9 +1292,16 @@ async fn pairing(dbs: &Databases) {
 }
 
 /// A join request for `code`'s channel, as a new device would send it.
+/// Runs the key exchange: the offering device answers the commitment, the joiner reveals its key.
+async fn exchange(offer: &mut ubs_client::OfferedPairing<'_>, joined: &mut JoinedPairing) {
+    assert!(!offer.poll().await.unwrap());
+    assert!(joined.poll().await.unwrap().is_none());
+    assert!(offer.poll().await.unwrap());
+}
+
 fn join_request(code: &PairingCode, token_hash: Vec<u8>) -> PairingJoin {
     PairingJoin {
-        public_key: vec![2; 32],
+        public_key_hash: vec![2; 32],
         token_hash,
         meta: code.seal_device_info(Role::NewDevice, b"{}"),
     }
@@ -1300,7 +1317,6 @@ async fn pairing_access(dbs: &Databases) {
     // Offering needs a signed-in device.
     let anonymous = fresh
         .pairing_offer(&PairingOffer {
-            public_key: vec![1; 32],
             meta: vec![2; 64],
             join_hash: vec![3; 32],
         })
@@ -1340,7 +1356,7 @@ async fn pairing_access(dbs: &Databases) {
         assert_eq!(rejection(cancel).1, "not_found");
     }
 
-    let joined = JoinedPairing::join(srv.client(), &offer.code.to_string(), device("new"))
+    let mut joined = JoinedPairing::join(srv.client(), &offer.code.to_string(), device("new"))
         .await
         .unwrap();
     // Only one device can join; only someone holding the code learns that.
@@ -1361,6 +1377,16 @@ async fn pairing_access(dbs: &Databases) {
     let wrong_token = fresh.pairing_result(&channel, "guess").await;
     assert_eq!(rejection(wrong_token).1, "not_found");
 
+    // A key other than the one committed to is refused, so a relay can't swap it after the fact.
+    let token = joined.token().to_owned();
+    owner
+        .client
+        .pairing_respond(&channel, vec![5; 32])
+        .await
+        .unwrap();
+    let swapped = fresh.pairing_reveal(&channel, &token, vec![6; 32]).await;
+    assert_eq!(rejection(swapped).1, "not_found");
+
     // Withdrawing (after a mistyped number) ends it for the new device too.
     offer.cancel().await.unwrap();
     assert_eq!(joined.poll().await.err().unwrap().code(), Some("not_found"));
@@ -1369,10 +1395,10 @@ async fn pairing_access(dbs: &Databases) {
 
     // Once approved, the offer can't be withdrawn: the device is registered.
     let mut offer = owner.offer_pairing(device("owner")).await.unwrap();
-    JoinedPairing::join(srv.client(), &offer.code.to_string(), device("new"))
+    let mut joined = JoinedPairing::join(srv.client(), &offer.code.to_string(), device("new"))
         .await
         .unwrap();
-    assert!(offer.poll().await.unwrap());
+    exchange(&mut offer, &mut joined).await;
     let channel = offer.code.channel_id().to_owned();
     offer.approve().await.unwrap();
     let late = owner.client.pairing_cancel(&channel).await;
@@ -1381,10 +1407,10 @@ async fn pairing_access(dbs: &Databases) {
     // A device removed while its offer is open can't approve it.
     let doomed = srv.login("pair-acl@example.com").await;
     let mut offer = doomed.offer_pairing(device("doomed")).await.unwrap();
-    JoinedPairing::join(srv.client(), &offer.code.to_string(), device("new"))
+    let mut joined = JoinedPairing::join(srv.client(), &offer.code.to_string(), device("new"))
         .await
         .unwrap();
-    assert!(offer.poll().await.unwrap());
+    exchange(&mut offer, &mut joined).await;
     owner.client.revoke_device(&doomed.device_id).await.unwrap();
     assert_eq!(rejection(offer.approve().await).0, Some(401));
 
@@ -2832,6 +2858,11 @@ async fn pairing_token_reuse(dbs: &Databases) {
             .await
             .unwrap();
     }
+    // These joiners have no real keys; mark them as revealed.
+    sqlx::query("UPDATE pairing_channels SET new_public_key = zeroblob(32)")
+        .execute(&srv.db)
+        .await
+        .unwrap();
     a.client
         .pairing_complete(one.code.channel_id(), vec![0; 73])
         .await
@@ -2861,29 +2892,20 @@ async fn pairing_token_reuse(dbs: &Databases) {
     );
 
     // Malformed keys and hashes are refused up front.
-    let offer = |public_key: Vec<u8>, join_hash: Vec<u8>| PairingOffer {
-        public_key,
-        meta: three.code.seal_device_info(Role::ExistingDevice, b"{}"),
+    let offer = |meta_len: usize, join_hash: Vec<u8>| PairingOffer {
+        meta: vec![2; meta_len],
         join_hash,
     };
     assert_eq!(
-        rejection(
-            a.client
-                .pairing_offer(&offer(vec![1; 31], vec![1; 32]))
-                .await
-        ),
+        rejection(a.client.pairing_offer(&offer(10, vec![1; 32])).await),
         bad_request()
     );
     assert_eq!(
-        rejection(
-            a.client
-                .pairing_offer(&offer(vec![1; 32], vec![1; 5]))
-                .await
-        ),
+        rejection(a.client.pairing_offer(&offer(64, vec![1; 5])).await),
         bad_request()
     );
     let short_key = PairingJoin {
-        public_key: vec![2; 31],
+        public_key_hash: vec![2; 31],
         ..join_request(&three.code, vec![8; 32])
     };
     let short_hash = join_request(&three.code, vec![8; 5]);
@@ -2916,10 +2938,10 @@ async fn pairing_device_cap(dbs: &Databases) {
     let a = srv.signup("pair-cap@example.com").await;
     for expected in [None, Some("too_many_devices")] {
         let mut offer = a.offer_pairing(device("a")).await.unwrap();
-        JoinedPairing::join(srv.client(), &offer.code.to_string(), device("new"))
+        let mut joined = JoinedPairing::join(srv.client(), &offer.code.to_string(), device("new"))
             .await
             .unwrap();
-        assert!(offer.poll().await.unwrap());
+        exchange(&mut offer, &mut joined).await;
         assert_eq!(
             offer
                 .approve()

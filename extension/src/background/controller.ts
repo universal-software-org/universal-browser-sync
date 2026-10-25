@@ -260,7 +260,7 @@ export class Controller {
       joinAccept: async () => {
         if (!this.joining) throw new Error('No pairing in progress');
         this.joining.accepted = true;
-        return { sas: this.joining.flow.sas };
+        return {};
       },
       joinPoll: async () => {
         const pending = this.joining;
@@ -273,7 +273,10 @@ export class Controller {
           this.endJoin();
           return { state: 'gone' };
         }
-        if (progress.state !== 'done') return progress;
+        if (progress.state !== 'done') {
+          const sas = pending.flow.sas;
+          return sas ? { state: progress.state, sas } : progress;
+        }
         this.endJoin();
         await this.account.adoptPairedSession(
           pending.serverUrl,

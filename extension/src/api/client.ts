@@ -248,6 +248,26 @@ export class SyncClient {
     );
   }
 
+  /** Signed-in device: sends its public key once a joiner has committed to theirs. */
+  async pairingRespond(channel: string, publicKey: string): Promise<void> {
+    await this.unwrap(
+      this.json.POST('/v1/pairing/{id}/respond', {
+        params: { path: { id: channel } },
+        body: { public_key: publicKey },
+      }),
+    );
+  }
+
+  /** New device: reveals the key it committed to, after receiving the offering device's. */
+  async pairingReveal(channel: string, token: string, publicKey: string): Promise<void> {
+    await this.unwrap(
+      this.json.POST('/v1/pairing/{id}/reveal', {
+        params: { path: { id: channel }, header: { 'X-Pairing-Token': token } },
+        body: { public_key: publicKey },
+      }),
+    );
+  }
+
   pairingStatus(channel: string): Promise<PairingStatus> {
     return this.unwrap(this.json.GET('/v1/pairing/{id}', { params: { path: { id: channel } } }));
   }

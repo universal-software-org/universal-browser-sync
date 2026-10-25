@@ -91,8 +91,13 @@ does:
    (its number in base32: `AB` is `c1`), so a router can send the new
    device's requests there, then 80 random bits.
 2. The new device enters the code, presents the join token (so a channel ID
-   alone can't join), and sends its own public key and name. Only one device
-   can join a channel.
+   alone can't join), and sends the **SHA-256 of its public key** (a
+   commitment) and its name. Only one device can join a channel.
+   The existing device, seeing the commitment, sends its public key. Only
+   when the new device has that does it reveal its own key, and the existing
+   device checks it against the commitment. Neither key can be chosen after
+   seeing the other, so a relay can't grind keys until the six-digit codes
+   agree, even if it learned the code's secret.
 3. Both compute
    `HKDF(salt="ubs/v1/pair", ikm=X25519(a,B) ‖ secret, info=label ‖ new_pub ‖ existing_pub)`
    for two directional keys and a six-digit short code. Contributory
@@ -102,9 +107,12 @@ does:
    existing device, which checks it against its own and then seals AK with its
    directional key. Three wrong codes withdraw the offer.
 
-The server relays the public keys but never sees the secret, so if it
-substitutes its own keys it derives different keys: the sealed AK fails to
-open and the short codes differ. The new device collects its result with the
+The server relays the public keys. Without the secret, substituted keys give
+different derived keys: the sealed AK fails to open and the short codes
+differ. With it (the code was opened on a page the server controls, or seen
+over plain http), the commitment still leaves a substituting server only a
+one-in-a-million chance per attempt of matching the codes, and three wrong
+numbers withdraw the offer. The new device collects its result with the
 device token it made, so knowing the channel ID is not enough to take it.
 
 Because the code offers the account, whoever sees it can ask to join. That is

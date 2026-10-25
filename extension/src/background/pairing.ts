@@ -32,6 +32,9 @@ export type ConfirmResult = { state: 'added' } | { state: 'wrong'; left: number 
 export class OfferFlow {
   private keypair: PairingKeypair | undefined;
   private channel: PairingChannel | undefined;
+  /** What the joiner committed to, as first seen. */
+  private committed: string | undefined;
+  private answered = false;
   private triesLeft = SAS_TRIES;
   private withdrawn = false;
   /** What the joining device says it is called; null until it joins or if unreadable. */
@@ -56,7 +59,6 @@ export class OfferFlow {
     try {
       const joinHash = await sha256(code.joinToken());
       const offered = await client.pairingOffer({
-        public_key: toBase64(keypair.publicKey()),
         meta: sealPairingMeta(code, false, meta),
         join_hash: toBase64(joinHash),
       });
@@ -89,11 +91,24 @@ export class OfferFlow {
       if (err instanceof ApiError && err.status === 404) return { state: 'gone' };
       throw err;
     }
+    if (!status.new_public_key_hash) return { state: 'waiting' };
+    // Our key goes out only once the joiner's is fixed, and that one must stay the one first seen:
+    // otherwise a relay could pick each key after seeing the other.
+    this.committed ??= status.new_public_key_hash;
+    if (this.committed !== status.new_public_key_hash) throw new Error('The pairing commitment changed');
+    if (!this.answered) {
+      await this.client.pairingRespond(this.pairingCode.channelId(), toBase64(this.keypair!.publicKey()));
+      this.answered = true;
+    }
     if (!status.new_public_key) return { state: 'waiting' };
+    const peer = fromBase64(status.new_public_key);
+    if (toBase64(await sha256Bytes(peer)) !== this.committed) {
+      throw new Error('The pairing key does not match its commitment');
+    }
     const keypair = this.keypair!;
     this.keypair = undefined;
     // finish() consumes the keypair.
-    this.channel = keypair.finish(false, this.pairingCode, fromBase64(status.new_public_key));
+    this.channel = keypair.finish(false, this.pairingCode, peer);
     this.device = openPairingMeta(this.pairingCode, status.new_meta);
     return { state: 'joined', device: this.device };
   }
@@ -135,10 +150,13 @@ export type JoinProgress =
 
 /** The device being added: joins an offer, shows its number, then receives the account key. */
 export class JoinFlow {
+  private channel: PairingChannel | undefined;
+
   private constructor(
     private readonly client: SyncClient,
     private readonly pairingCode: PairingCode,
-    private readonly channel: PairingChannel,
+    /** Held until the offering device's key arrives; then revealed and used up. */
+    private keypair: PairingKeypair | undefined,
     /** The device token this device made for itself; the server only ever sees its hash. */
     private readonly token: string,
     /** The account and device that offered, as they describe themselves. */
@@ -164,7 +182,7 @@ export class JoinFlow {
       const token = joinToken(cell, secret);
       const joined = await client
         .pairingJoin(pairingCode.channelId(), pairingCode.joinToken(), {
-          public_key: toBase64(keypair.publicKey()),
+          public_key_hash: toBase64(await sha256Bytes(keypair.publicKey())),
           token_hash: toBase64(await sha256(secret)),
           meta: sealPairingMeta(pairingCode, true, device),
         })
@@ -177,8 +195,7 @@ export class JoinFlow {
       // Only the holder of the code could have sealed this, so it also proves the offer is genuine.
       const offer = openOfferMeta(pairingCode, joined.existing_meta);
       if (!offer) throw new Error('This code does not match the offer on the server');
-      const channel = keypair.finish(true, pairingCode, fromBase64(joined.existing_public_key));
-      return new JoinFlow(client, pairingCode, channel, token, offer);
+      return new JoinFlow(client, pairingCode, keypair, token, offer);
     } catch (err) {
       keypair.free();
       pairingCode.free();
@@ -186,14 +203,26 @@ export class JoinFlow {
     }
   }
 
-  /** The number to type on the offering device. */
-  get sas(): string {
-    return this.channel.sas();
+  /** The number to type on the offering device; null until {@link poll} has exchanged keys. */
+  get sas(): string | null {
+    return this.channel?.sas() ?? null;
   }
 
-  /** Throws (404) once the offer is withdrawn or expired. */
+  /**
+   * The first polls exchange keys: the offering device's arrives only after it has seen this
+   * device's commitment, and this device reveals its own only after that. Throws (404) once the
+   * offer is withdrawn or expired.
+   */
   async poll(): Promise<JoinProgress> {
     const result = await this.client.pairingResult(this.pairingCode.channelId(), this.token);
+    if (!this.channel) {
+      if (!result.existing_public_key || !this.keypair) return { state: 'waiting' };
+      const keypair = this.keypair;
+      await this.client.pairingReveal(this.pairingCode.channelId(), this.token, toBase64(keypair.publicKey()));
+      this.keypair = undefined;
+      // finish() consumes the keypair.
+      this.channel = keypair.finish(true, this.pairingCode, fromBase64(result.existing_public_key));
+    }
     if (!result.sealed || !result.session || !result.keys) return { state: 'waiting' };
     const accountKey = AccountKey.fromBytes(this.channel.open(fromBase64(result.sealed)));
     const session: SessionResponse = { ...result.session, device_token: this.token };
@@ -201,13 +230,18 @@ export class JoinFlow {
   }
 
   dispose(): void {
-    this.channel.free();
+    this.keypair?.free();
+    this.channel?.free();
     this.pairingCode.free();
   }
 }
 
 async function sha256(text: string): Promise<Uint8Array> {
-  return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+  return sha256Bytes(new TextEncoder().encode(text));
+}
+
+async function sha256Bytes(bytes: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as BufferSource));
 }
 
 function toBase64Url(bytes: Uint8Array): string {

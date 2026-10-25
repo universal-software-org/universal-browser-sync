@@ -257,7 +257,6 @@ pub trait PairingStore {
         account_id: Uuid,
         device_id: Uuid,
         join_hash: &[u8],
-        public_key: &[u8],
         meta: &[u8],
         ttl_secs: i64,
     ) -> impl Future<Output = ApiResult<i64>> + Send;
@@ -267,10 +266,25 @@ pub trait PairingStore {
         &self,
         id: &str,
         join_hash: &[u8],
-        public_key: &[u8],
+        public_key_hash: &[u8],
         token_hash: &[u8],
         meta: &[u8],
     ) -> impl Future<Output = ApiResult<PairingJoined>> + Send;
+    /// Stores the joined device's public key if it hashes to what it committed to at joining.
+    fn reveal_pairing(
+        &self,
+        id: &str,
+        token_hash: &[u8],
+        public_key: &[u8],
+    ) -> impl Future<Output = ApiResult<bool>> + Send;
+    /// Stores the offering device's public key, if a joiner has committed to its own and none
+    /// was stored yet.
+    fn respond_pairing(
+        &self,
+        id: &str,
+        device_id: Uuid,
+        public_key: &[u8],
+    ) -> impl Future<Output = ApiResult<bool>> + Send;
     /// What the offering device sees; `None` if the channel is unknown, expired or not its own.
     fn pairing_status(
         &self,

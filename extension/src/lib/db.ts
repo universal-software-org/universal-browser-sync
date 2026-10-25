@@ -19,6 +19,8 @@ export interface DirtyHistoryEntry {
   title?: string;
   /** The URL was deleted locally; upload a deletion. */
   removed?: boolean;
+  /** When the deletion was made (ms); visits after it are not part of it. */
+  removedAt?: number;
   /** The queue keys this entry stands for, in the order marked. Clearing after an upload removes
    *  exactly these, so a mark made meanwhile stays queued. */
   seqs?: number[];
@@ -41,6 +43,8 @@ interface UbsDb extends DBSchema {
   historySynthetic: { key: string; value: number[] };
   /** Sync GUID -> this browser's bookmark ID. */
   bookmarkMap: { key: string; value: string };
+  /** GUIDs given to local items whose first upload has not succeeded; value unused. */
+  bookmarkProvisional: { key: string; value: true };
   /** Sync GUID -> last known remote record (a sealed `BookmarkMirrorEntry`). */
   bookmarkMirror: { key: string; value: Uint8Array };
   /** Records pulled but not yet applied to the local tree (sealed; `null` = deleted). */
@@ -58,6 +62,7 @@ const STORES = [
   'historyDirty',
   'historySynthetic',
   'bookmarkMap',
+  'bookmarkProvisional',
   'bookmarkMirror',
   'bookmarkStaged',
 ] as const satisfies readonly (keyof UbsDb)[];
@@ -70,7 +75,7 @@ export function openUbsDb(name = DEFAULT_NAME): Promise<IDBPDatabase<UbsDb>> {
   if (db) return db;
   // Pre-release, so there are no upgrades: a schema change starts over from an
   // empty database. The version only goes up.
-  db = openDB<UbsDb>(name, 4, {
+  db = openDB<UbsDb>(name, 5, {
     upgrade(database) {
       for (const store of [...database.objectStoreNames]) database.deleteObjectStore(store);
       for (const store of STORES) database.createObjectStore(store);
@@ -124,7 +129,14 @@ export function createHistoryStore(dbName = DEFAULT_NAME, sealer: QueueSealer = 
       await (await db()).clear('historyMirror');
     },
     async markDirty(entry) {
-      const sealed = await sealer.seal(encodeJson({ url: entry.url, title: entry.title, removed: entry.removed }));
+      const sealed = await sealer.seal(
+        encodeJson({
+          url: entry.url,
+          title: entry.title,
+          removed: entry.removed,
+          removedAt: entry.removed ? Date.now() : undefined,
+        }),
+      );
       if (!sealed) return false;
       await (await db()).put('historyDirty', sealed, nextSeq());
       return true;
@@ -150,6 +162,7 @@ export function createHistoryStore(dbName = DEFAULT_NAME, sealer: QueueSealer = 
           // A later visit cancels an earlier removal; keep the newest known title.
           title: mark.title ?? earlier?.title,
           removed: mark.removed || undefined,
+          removedAt: mark.removed ? mark.removedAt : undefined,
           seqs: [...(earlier?.seqs ?? []), seq],
         });
       }
@@ -195,13 +208,20 @@ export interface BookmarkStore {
   allMap(): Promise<Map<string, string>>;
   setMap(guid: string, nativeId: string): Promise<void>;
   deleteMap(guid: string): Promise<void>;
+  /** GUIDs given to items not yet uploaded: they may still be adopted into a remote record. */
+  provisional(): Promise<Set<string>>;
+  setProvisional(guid: string, on: boolean): Promise<void>;
 }
 
 /** Forgets all bookmark sync state, for when bookmark sync is switched off. */
 export async function clearBookmarkState(dbName = DEFAULT_NAME): Promise<void> {
-  const tx = (await openUbsDb(dbName)).transaction(['bookmarkMap', 'bookmarkMirror', 'bookmarkStaged'], 'readwrite');
+  const tx = (await openUbsDb(dbName)).transaction(
+    ['bookmarkMap', 'bookmarkProvisional', 'bookmarkMirror', 'bookmarkStaged'],
+    'readwrite',
+  );
   await Promise.all([
     tx.objectStore('bookmarkMap').clear(),
+    tx.objectStore('bookmarkProvisional').clear(),
     tx.objectStore('bookmarkMirror').clear(),
     tx.objectStore('bookmarkStaged').clear(),
     tx.done,
@@ -271,6 +291,14 @@ export function createBookmarkStore(keys: LocalKeys, dbName = DEFAULT_NAME): Boo
     },
     async deleteMap(guid) {
       await (await db()).delete('bookmarkMap', guid);
+      await (await db()).delete('bookmarkProvisional', guid);
+    },
+    async provisional() {
+      return new Set((await (await db()).getAllKeys('bookmarkProvisional')) as string[]);
+    },
+    async setProvisional(guid, on) {
+      if (on) await (await db()).put('bookmarkProvisional', true, guid);
+      else await (await db()).delete('bookmarkProvisional', guid);
     },
   };
 }

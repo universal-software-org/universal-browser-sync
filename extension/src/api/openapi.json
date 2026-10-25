@@ -1074,6 +1074,55 @@
         }
       }
     },
+    "/v1/pairing/{id}/respond": {
+      "post": {
+        "tags": [
+          "pairing"
+        ],
+        "summary": "Signed-in device: sends its public key once it has seen a joiner's commitment.",
+        "operationId": "respond",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingRespond"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Unknown, expired, not this device's, nobody has joined, or already answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      }
+    },
     "/v1/pairing/{id}/result": {
       "get": {
         "tags": [
@@ -1112,6 +1161,58 @@
           },
           "404": {
             "description": "Unknown, expired or cancelled, or the wrong token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pairing/{id}/reveal": {
+      "post": {
+        "tags": [
+          "pairing"
+        ],
+        "summary": "New device: reveals the public key it committed to, after it has the offering device's.",
+        "operationId": "reveal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Pairing-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingReveal"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Unknown or expired, the wrong token, already revealed, or not the key committed to",
             "content": {
               "application/json": {
                 "schema": {
@@ -1433,7 +1534,7 @@
       "PairingJoin": {
         "type": "object",
         "required": [
-          "public_key",
+          "public_key_hash",
           "token_hash",
           "meta"
         ],
@@ -1443,9 +1544,10 @@
             "format": "byte",
             "description": "The new device's name and browser, sealed under the code's secret."
           },
-          "public_key": {
+          "public_key_hash": {
             "type": "string",
-            "format": "byte"
+            "format": "byte",
+            "description": "SHA-256 of the new device's public key. It commits to the key before it has seen the\noffering device's, and reveals it afterwards (`PairingReveal`), so a relay that\nsubstitutes keys cannot tune them to make the short codes agree."
           },
           "token_hash": {
             "type": "string",
@@ -1457,7 +1559,6 @@
       "PairingJoined": {
         "type": "object",
         "required": [
-          "existing_public_key",
           "existing_meta"
         ],
         "properties": {
@@ -1465,17 +1566,12 @@
             "type": "string",
             "format": "byte",
             "description": "The existing device's sealed details, from its offer."
-          },
-          "existing_public_key": {
-            "type": "string",
-            "format": "byte"
           }
         }
       },
       "PairingOffer": {
         "type": "object",
         "required": [
-          "public_key",
           "meta",
           "join_hash"
         ],
@@ -1489,10 +1585,6 @@
             "type": "string",
             "format": "byte",
             "description": "The existing device's login, name and browser, sealed under the code's secret."
-          },
-          "public_key": {
-            "type": "string",
-            "format": "byte"
           }
         }
       },
@@ -1511,10 +1603,31 @@
           }
         }
       },
+      "PairingRespond": {
+        "type": "object",
+        "required": [
+          "public_key"
+        ],
+        "properties": {
+          "public_key": {
+            "type": "string",
+            "format": "byte",
+            "description": "The offering device's public key, sent only once a joiner has committed to its own."
+          }
+        }
+      },
       "PairingResult": {
         "type": "object",
         "description": "What the new device sees while it waits for approval; all set once approved.",
         "properties": {
+          "existing_public_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "byte",
+            "description": "The offering device's public key, once it has answered the joiner's commitment."
+          },
           "keys": {
             "oneOf": [
               {
@@ -1544,6 +1657,18 @@
           }
         }
       },
+      "PairingReveal": {
+        "type": "object",
+        "required": [
+          "public_key"
+        ],
+        "properties": {
+          "public_key": {
+            "type": "string",
+            "format": "byte"
+          }
+        }
+      },
       "PairingStatus": {
         "type": "object",
         "description": "What the existing device sees while it waits for a joiner.",
@@ -1561,6 +1686,14 @@
               "null"
             ],
             "format": "byte"
+          },
+          "new_public_key_hash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "byte",
+            "description": "What the joining device committed to; the key it reveals must hash to this."
           }
         }
       },

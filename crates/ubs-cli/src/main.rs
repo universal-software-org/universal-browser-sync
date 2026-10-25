@@ -268,15 +268,19 @@ async fn main() -> anyhow::Result<()> {
                 .or(linked)
                 .context("give --server or the pairing link")?
                 .to_owned();
-            let pairing = JoinedPairing::join(Client::new(&server), code, device()).await?;
+            let mut pairing = JoinedPairing::join(Client::new(&server), code, device()).await?;
             println!(
-                "Joining {}'s account from {}.\nEnter this number on the other device: {}",
-                pairing.offer.login,
-                pairing.offer.device.name,
-                pairing.sas()
+                "Joining {}'s account from {}.",
+                pairing.offer.login, pairing.offer.device.name
             );
+            let mut shown = false;
             let session = loop {
-                if let Some((session, _)) = pairing.poll().await? {
+                let polled = pairing.poll().await?;
+                if !shown && let Some(sas) = pairing.sas() {
+                    println!("Enter this number on the other device: {sas}");
+                    shown = true;
+                }
+                if let Some((session, _)) = polled {
                     break session;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;

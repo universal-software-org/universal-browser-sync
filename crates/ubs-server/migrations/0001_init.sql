@@ -98,10 +98,11 @@ CREATE TABLE pairing_channels (
     account_id          BLOB NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     created_by          BLOB NOT NULL,         -- the signed-in device that offered it
     join_hash           BLOB NOT NULL,         -- SHA-256 of the code's join token
-    existing_public_key BLOB NOT NULL,
+    existing_public_key BLOB,                  -- sent once a joiner has committed to its key
     existing_meta       BLOB NOT NULL,         -- sealed under the code's secret
     -- Set when a new device joins.
-    new_public_key      BLOB,
+    new_public_key_hash BLOB,                  -- SHA-256 of its public key, committed at joining
+    new_public_key      BLOB,                  -- revealed after it has seen the offer's key
     new_meta            BLOB,
     token_hash          BLOB,                  -- SHA-256 of the token the new device made
     -- Set when the offering device approves.

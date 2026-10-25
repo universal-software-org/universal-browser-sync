@@ -230,6 +230,9 @@ class LocalTree {
   }
 }
 
+/** Unless it is everything, fewer deletions than this are applied from a full listing without question. */
+const MASS_DELETION_MIN = 10;
+
 export class BookmarksCollection implements Collection {
   readonly name = 'bookmarks';
   readonly schema = BOOKMARKS_SCHEMA;
@@ -249,9 +252,16 @@ export class BookmarksCollection implements Collection {
   }
 
   async reconcile(live: Set<string>): Promise<void> {
-    for (const guid of (await this.deps.store.allMirror()).keys()) {
-      if (!live.has(guid)) await this.deps.store.stage(guid, null);
+    const gone = [...(await this.deps.store.allMirror()).keys()].filter((guid) => !live.has(guid));
+    // A full listing that lacks most of what was synced is more likely a server that lost or
+    // withheld records than deletions made elsewhere. Deleting a person's bookmarks on that word
+    // is worse than bringing a few deleted ones back, so keep them and upload them again.
+    const synced = (await this.deps.store.allMirror()).size;
+    if (gone.length > 0 && (gone.length === synced || (gone.length >= MASS_DELETION_MIN && gone.length * 2 > synced))) {
+      for (const guid of gone) await this.deps.store.deleteMirror(guid);
+      return;
     }
+    for (const guid of gone) await this.deps.store.stage(guid, null);
   }
 
   async forgetRemote(): Promise<void> {
@@ -270,6 +280,7 @@ export class BookmarksCollection implements Collection {
         await this.deps.store.deleteMap(r.id);
       } else {
         await this.deps.store.putMirror(r.id, { record: r.data as BookmarkRecord });
+        await this.deps.store.setProvisional(r.id, false);
       }
     }
   }
@@ -325,6 +336,17 @@ export class BookmarksCollection implements Collection {
     const mirror = await store.allMirror();
     let tree = await this.loadTree();
 
+    // A GUID that was never uploaded (the upload lost a race) is only a placeholder. Dropping it
+    // lets first-sync matching adopt the node into the remote record it duplicates, instead of
+    // creating a second copy beside it.
+    const provisional = await store.provisional();
+    for (const [guid, id] of [...tree.map]) {
+      if (!provisional.has(guid) || mirror.has(guid) || staged.has(guid)) continue;
+      await store.deleteMap(guid);
+      tree.map.delete(guid);
+      tree.guidOf.delete(id);
+    }
+
     // The full remote state: the mirror overlaid with what was just pulled.
     const remote = new Map<string, BookmarkRecord>([...mirror].map(([g, e]) => [g, e.record]));
     for (const [g, r] of staged) {
@@ -336,7 +358,10 @@ export class BookmarksCollection implements Collection {
     const changedLocally = new Set<string>();
     for (const guid of staged.keys()) {
       const node = tree.node(guid);
-      if (node && !sameRecord(this.recordFor(tree, node, guid, mirror), mirror.get(guid)?.record)) {
+      // A node in a folder that was never synced was moved there, though its record names
+      // the root it fell back to.
+      const inNewFolder = !isRoot(guid) && node?.parentId !== undefined && !tree.guidOf.has(node.parentId);
+      if (node && (inNewFolder || !sameRecord(this.recordFor(tree, node, guid, mirror), mirror.get(guid)?.record))) {
         changedLocally.add(guid);
       }
     }
@@ -581,6 +606,7 @@ export class BookmarksCollection implements Collection {
         if (!tree.guidOf.has(c.id)) {
           const guid = this.newGuid();
           await store.setMap(guid, c.id);
+          await store.setProvisional(guid, true);
           tree.map.set(guid, c.id);
           tree.guidOf.set(c.id, guid);
         }

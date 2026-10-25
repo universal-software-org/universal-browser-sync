@@ -192,6 +192,20 @@ describe('history sync through the real server', () => {
     expect(b.history.visits.has('https://keep.example/')).toBe(true);
   });
 
+  it('keeps a page visited after another device deleted it', async () => {
+    const { a, b } = await twoDevices('firefox', 'firefox');
+    await a.visit('https://again.example/', NOW - MIN);
+    await a.sync();
+    await b.sync();
+
+    a.history.visits.delete('https://again.example/');
+    await a.tracker.removed({ allHistory: false, urls: ['https://again.example/'] });
+    await a.sync();
+    b.history.visits.set('https://again.example/', [Date.now() + 60_000]);
+    await b.sync();
+    expect(b.history.visits.has('https://again.example/')).toBe(true);
+  });
+
   it('keeps visits older than 90 days out of uploads and inserts', async () => {
     const { a, b } = await twoDevices('firefox', 'firefox');
     await a.visit('https://old.example/', NOW - HISTORY_WINDOW_MS - MIN);
