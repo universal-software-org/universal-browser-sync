@@ -13,7 +13,7 @@ use crate::store::{RecordStore, Upload};
 
 pub const IF_UNMODIFIED_SINCE: &str = "x-if-unmodified-since";
 
-fn validate_collection(name: &str) -> ApiResult<()> {
+pub fn validate_collection(name: &str) -> ApiResult<()> {
     let ok = (1..=32).contains(&name.len())
         && name
             .bytes()
@@ -120,6 +120,7 @@ pub async fn get_records(
     request_body(content = Vec<RecordUpload>, content_type = "application/cbor"),
     responses(
         (status = 200, body = UploadResult, content_type = "application/cbor"),
+        (status = 403, body = ErrorBody, description = "`collection_denied`: the account's limits don't let this collection grow"),
         (status = 412, body = ErrorBody, description = "Collection is not at the given time"),
     ))]
 pub async fn upload_records(
@@ -144,7 +145,7 @@ pub async fn upload_records(
         device_id: auth.device_id,
         collection: &name,
         if_unmodified_since,
-        default_quota_bytes: state.settings.limits.default_quota_bytes,
+        defaults: &state.settings.limits.account_defaults,
     };
     let committed = state.store.upload_records(upload, batch).await?;
     let modified = state.publish(committed).await;

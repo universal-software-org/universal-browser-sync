@@ -48,7 +48,7 @@ Rules that keep mismatches harmless:
 | `POST /auth/recover/start`, `/finish` | Recovery-key sign-in, setting a new passphrase and signing out every other device |
 | `GET /accounts/me` | Current salt, KDF parameters and wrapped key (to follow passphrase changes) |
 | `POST /accounts/passphrase` | Change passphrase (needs the current one); `revoke_other_devices` signs the other devices out |
-| `GET /accounts/usage` | Storage used and quota |
+| `GET /accounts/usage` | Storage used, and the account's limits: `quota_bytes`, `denied_collections`, `retention_days` (see [Account limits](#account-limits)) |
 | `DELETE /accounts` | Delete the account and everything in it (body: the current auth key, so a device token alone is not enough) |
 | `GET /devices`, `PATCH`/`DELETE /devices/{id}` | List (`meta` is the sealed name and browser, absent until the device sets it), set a device's `meta` (renaming), revoke |
 
@@ -72,8 +72,25 @@ before it, even if the server clock goes backwards.
 - `POST /collections/{name}` with `X-If-Unmodified-Since: <ms>`: upsert a
   batch (records or tombstones). 412 unless `<ms>` is the collection's
   current `last_modified`: another device wrote since then, or the server
-  was restored from a backup and lost writes.
+  was restored from a backup and lost writes. 413 `quota_exceeded` or 403
+  `collection_denied` if the account's limits refuse it.
 - `DELETE /collections/{name}`.
+
+### Account limits
+
+Each account has three limits, its own or the server's defaults, which
+`GET /accounts/usage` reports:
+
+- `quota_bytes`: storage, counting each record's payload plus 128 bytes.
+- `denied_collections`: collections the account may not grow. An upload that
+  would add bytes to one gets `403 collection_denied`; one that keeps it the
+  same size or smaller (tombstones, deleting the collection) still works, so
+  what it holds can be read, deleted or left to expire.
+- `retention_days`: the longest a record is kept. A longer `ttl_secs` is cut
+  to it; records without a TTL never expire.
+
+Clients leave denied collections alone. They fetch the limits again after a
+`collection_denied` and at least hourly, so a change reaches them either way.
 
 ### Client sync loop
 
@@ -102,7 +119,7 @@ in that pass as deleted.
 | Name | Record ID | Payload (JSON, then encrypted) |
 |---|---|---|
 | `tabs` | device ID | `{deviceId, deviceName, browser, updated, windows: [[{url, title, favIconUrl?, pinned}]]}`; expires after 21 days |
-| `history` | HMAC of URL | `{url, title, visits: [ms, newest first, ≤20]}` or `{url, deleted: true}`; expires 90 days after the newest visit |
+| `history` | HMAC of URL | `{url, title, visits: [ms, newest first, ≤20]}` or `{url, deleted: true}`; expires a sync window after it was uploaded: `retention_days` (90 by default), at most 90 days from Chrome, which can't backdate visits |
 | `bookmarks` | GUID or root name | `{type: "folder", parentId, title, children}`, `{type: "bookmark", parentId, title, url}` or `{type: "separator", parentId}`; roots have `parentId: "places"` |
 
 Receivers validate every payload and ignore what they cannot use. Only

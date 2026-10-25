@@ -17,7 +17,16 @@ import type { Collection, Incoming, Outgoing } from '@/sync/engine';
 import { isSyncableUrl } from './tabs';
 
 export const HISTORY_SCHEMA = 1;
-export const HISTORY_WINDOW_MS = 90 * 24 * 3600 * 1000;
+const DAY_MS = 24 * 3600 * 1000;
+/** Chrome keeps 90 days of history, so syncing more there gains nothing. */
+export const HISTORY_WINDOW_MS = 90 * DAY_MS;
+
+/** How far back history syncs: as long as the server keeps records, but at most 90 days where
+ *  visits can't be backdated (Chrome), since older ones would show up as visited today. */
+export function historyWindowMs(retentionDays: number, canSetVisitTime: boolean): number {
+  const retention = Math.max(1, retentionDays) * DAY_MS;
+  return canSetVisitTime ? retention : Math.min(retention, HISTORY_WINDOW_MS);
+}
 const MAX_VISITS = 20;
 /** Visits this soon after a deletion are taken to be part of it, for devices whose clocks differ. */
 const DELETION_SKEW_MS = 5 * 60 * 1000;
@@ -83,6 +92,8 @@ export interface HistoryDeps {
   canSetVisitTime: boolean;
   /** Queues all local history in the sync window for upload. */
   queueAll(): Promise<unknown>;
+  /** How far back history syncs (see `historyWindowMs`); 90 days if not given. */
+  windowMs?: number;
   now?(): number;
 }
 
@@ -98,8 +109,12 @@ export class HistoryCollection implements Collection {
     return (this.deps.now ?? Date.now)();
   }
 
+  private get windowMs(): number {
+    return this.deps.windowMs ?? HISTORY_WINDOW_MS;
+  }
+
   async applyIncoming(records: Incoming[]): Promise<void> {
-    const cutoff = this.now() - HISTORY_WINDOW_MS;
+    const cutoff = this.now() - this.windowMs;
     for (const r of records) {
       const rec = r.deleted || r.schema !== HISTORY_SCHEMA ? null : parseHistoryRecord(r.data);
       // The ID must match the URL, or another client is confused (or hostile).
@@ -156,7 +171,7 @@ export class HistoryCollection implements Collection {
 
   async collectOutgoing(): Promise<Outgoing[]> {
     this.pending.clear();
-    const cutoff = this.now() - HISTORY_WINDOW_MS;
+    const cutoff = this.now() - this.windowMs;
     const out: Outgoing[] = [];
     const nothingToSend: DirtyHistoryEntry[] = [];
     for (const entry of await this.deps.store.dirty(MAX_OUTGOING, this.deps.opener)) {
@@ -170,7 +185,7 @@ export class HistoryCollection implements Collection {
           deletedAt: entry.removedAt ?? this.now(),
         };
         this.pending.set(id, { entry, visits: [] });
-        out.push({ id, data: record, ttlSecs: HISTORY_WINDOW_MS / 1000 });
+        out.push({ id, data: record, ttlSecs: this.windowMs / 1000 });
         continue;
       }
       const remote = (await this.deps.store.getMirror(id)) ?? [];
@@ -185,7 +200,7 @@ export class HistoryCollection implements Collection {
       this.pending.set(id, { entry, visits });
       // A flat window from upload time. Tying it to the newest visit would let the server
       // read each page's last-visit time off the (plaintext) expiry.
-      out.push({ id, data: record, ttlSecs: HISTORY_WINDOW_MS / 1000 });
+      out.push({ id, data: record, ttlSecs: this.windowMs / 1000 });
     }
     await this.deps.store.clearDirty(nothingToSend);
     return out;
@@ -270,17 +285,18 @@ export class HistoryTracker {
     return false;
   }
 
-  /** Queues the last 90 days of local history for the first upload, least recently visited
-   *  first: uploads keep that order, so the server's newest-first order follows the visits. */
+  /** Queues the local history of the last `windowMs` for upload, least recently visited first:
+   *  uploads keep that order, so the server's newest-first order follows the visits. */
   async importExisting(
     search: (q: {
       text: string;
       startTime: number;
       maxResults: number;
     }) => Promise<Array<{ url?: string; title?: string; lastVisitTime?: number }>>,
+    windowMs = HISTORY_WINDOW_MS,
     now = Date.now(),
   ): Promise<number> {
-    const found = await search({ text: '', startTime: now - HISTORY_WINDOW_MS, maxResults: 100_000 });
+    const found = await search({ text: '', startTime: now - windowMs, maxResults: 100_000 });
     const items = found.sort((a, b) => (a.lastVisitTime ?? 0) - (b.lastVisitTime ?? 0));
     let queued = 0;
     for (const item of items) {

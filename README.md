@@ -37,8 +37,9 @@ What syncs, per device (each can be switched off in settings):
 
 - **Open tabs**: each device publishes its tabs. Private windows are never
   included. Switching it off removes this device's tabs from the server.
-- **History**: the last 90 days. Deleting specific pages propagates; "clear
-  all history" stays local on purpose. Switching it off forgets this device's
+- **History**: the last 90 days; on Firefox, as far back as the server keeps
+  records (90 days unless it allows more). Deleting specific pages propagates;
+  "clear all history" stays local on purpose. Switching it off forgets this device's
   sync state; switching it back on queues local history again.
 - **Bookmarks**: full two-way sync. Firefox's Bookmarks Menu appears in Chrome
   as a "Bookmarks Menu" folder under Other bookmarks. Switching it off forgets

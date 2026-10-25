@@ -21,6 +21,7 @@ pub mod client;
 
 pub use export::{Account, AccountExport, Collection, Command, Device, EXPORT_FORMAT, Record};
 pub use wire::{
-    AccountSummary, CommandLimits, Committed, DeviceAuth, Event, LoginRow, NewAccount, PurgeReport,
-    RecordRead, RecoveryRow, StoreError, Totals, Upload,
+    AccountLimits, AccountSummary, CommandLimits, Committed, DefaultLimits, DeviceAuth, Event,
+    LimitChange, LimitsChange, LoginRow, NewAccount, PurgeReport, RecordRead, RecoveryRow,
+    StoreError, Totals, Upload,
 };

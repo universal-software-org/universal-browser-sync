@@ -73,7 +73,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Storage used by the account and its quota. */
+        /** Storage used by the account, and its limits. */
         get: operations["usage"];
         put?: never;
         post?: never;
@@ -452,8 +452,18 @@ export interface components {
             wrapped_ak: string;
         };
         AccountUsage: {
+            /**
+             * @description Collections this account may not grow: uploads that would are refused
+             *     with `403 collection_denied`. What they hold can still be read and deleted.
+             */
+            denied_collections: string[];
             /** Format: int64 */
             quota_bytes: number;
+            /**
+             * Format: int32
+             * @description The longest the server keeps a record, in days: longer TTLs are cut to it.
+             */
+            retention_days: number;
             /** Format: int64 */
             used_bytes: number;
         };
@@ -1112,6 +1122,15 @@ export interface operations {
                 };
                 content: {
                     "application/cbor": components["schemas"]["UploadResult"];
+                };
+            };
+            /** @description `collection_denied`: the account's limits don't let this collection grow */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description Collection is not at the given time */

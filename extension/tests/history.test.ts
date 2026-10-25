@@ -9,6 +9,7 @@ import {
   HistoryCollection,
   type HistoryApi,
   HistoryTracker,
+  historyWindowMs,
   parseHistoryRecord,
 } from '@/collections/history';
 import { encodeJson } from '@/lib/bytes';
@@ -21,6 +22,7 @@ import { type TestDevice, addDevice, memoryCursors, memoryItem, restorableServer
 
 const NOW = Date.now();
 const MIN = 60_000;
+const DAY = 24 * 60 * MIN;
 
 /** In-memory `browser.history`. Like Chrome, it can be told to ignore visitTime. */
 class FakeHistory implements HistoryApi {
@@ -78,7 +80,13 @@ function queueKeyFor(device: TestDevice) {
   };
 }
 
-function browserDevice(device: TestDevice, kind: 'firefox' | 'chrome', name: string, api: RecordApi = device.client) {
+function browserDevice(
+  device: TestDevice,
+  kind: 'firefox' | 'chrome',
+  name: string,
+  api: RecordApi = device.client,
+  windowMs = HISTORY_WINDOW_MS,
+) {
   const history = new FakeHistory(kind === 'firefox', () => NOW + 30 * MIN);
   const queue = queueKeyFor(device);
   const store = createHistoryStore(`test-${name}-${crypto.randomUUID()}`, queue.sealer);
@@ -95,7 +103,8 @@ function browserDevice(device: TestDevice, kind: 'firefox' | 'chrome', name: str
     recordId: (url) => keys.recordId(url),
     guard,
     canSetVisitTime: kind === 'firefox',
-    queueAll: () => tracker.importExisting((q) => history.search(q), NOW),
+    windowMs,
+    queueAll: () => tracker.importExisting((q) => history.search(q), windowMs, NOW),
     now: () => NOW,
   });
   return {
@@ -245,15 +254,44 @@ describe('history sync through the real server', () => {
     expect(await a.sync()).toMatchObject({ uploaded: 0, downloaded: 0 });
   });
 
+  it('syncs as far back as the server keeps records, but 90 days at most on Chrome', () => {
+    expect(historyWindowMs(90, true)).toBe(HISTORY_WINDOW_MS);
+    expect(historyWindowMs(365, true)).toBe(365 * DAY);
+    expect(historyWindowMs(365, false)).toBe(HISTORY_WINDOW_MS);
+    expect(historyWindowMs(30, false)).toBe(30 * DAY);
+  });
+
+  it('uploads and imports older visits under a longer window', async () => {
+    const a = await signupDevice();
+    const year = 365 * DAY;
+    const dev = browserDevice(a, 'firefox', 'year', a.client, year);
+    dev.history.visit('https://old.example/', NOW - 200 * DAY);
+    const queued = await dev.tracker.importExisting(
+      async (q) => {
+        expect(q.startTime).toBe(NOW - year);
+        return [{ url: 'https://old.example/' }];
+      },
+      year,
+      NOW,
+    );
+    expect(queued).toBe(1);
+    const out = await dev.collection.collectOutgoing();
+    expect(out.map((o) => o.ttlSecs)).toEqual([year / 1000]);
+  });
+
   it('queues existing local history on first sync', async () => {
     const a = await signupDevice();
     const dev = browserDevice(a, 'firefox', 'import');
-    const queued = await dev.tracker.importExisting(async (q) => {
-      expect(q.startTime).toBe(NOW - HISTORY_WINDOW_MS);
-      dev.history.visit('https://one.example/', NOW - MIN);
-      dev.history.visit('https://two.example/', NOW - MIN);
-      return [{ url: 'https://one.example/' }, { url: 'https://two.example/' }, { url: 'about:blank' }];
-    }, NOW);
+    const queued = await dev.tracker.importExisting(
+      async (q) => {
+        expect(q.startTime).toBe(NOW - HISTORY_WINDOW_MS);
+        dev.history.visit('https://one.example/', NOW - MIN);
+        dev.history.visit('https://two.example/', NOW - MIN);
+        return [{ url: 'https://one.example/' }, { url: 'https://two.example/' }, { url: 'about:blank' }];
+      },
+      HISTORY_WINDOW_MS,
+      NOW,
+    );
     expect(queued).toBe(2);
     expect(await dev.sync()).toMatchObject({ uploaded: 2 });
   });
@@ -269,7 +307,7 @@ describe('history sync through the real server', () => {
       'https://d.example/': 2,
     };
     for (const [url, hours] of Object.entries(visits)) dev.history.visit(url, NOW - hours * 60 * MIN);
-    await dev.tracker.importExisting((q) => dev.history.search(q), NOW);
+    await dev.tracker.importExisting((q) => dev.history.search(q), HISTORY_WINDOW_MS, NOW);
     // A visit after the import goes after it.
     await dev.visit('https://c.example/', NOW - MIN);
     await new SyncEngine(a.client, a.key, memoryCursors(), { batchSize: 2 }, 'order').sync(dev.collection);

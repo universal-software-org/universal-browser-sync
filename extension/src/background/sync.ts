@@ -7,20 +7,31 @@
 import { hasPermission } from '@/lib/optional-permissions';
 import { browser } from 'wxt/browser';
 
-import { ApiError, isMoved, isMoving, isNetworkError, isRevoked } from '@/api/client';
+import {
+  ApiError,
+  type SyncClient,
+  isCollectionDenied,
+  isMoved,
+  isMoving,
+  isNetworkError,
+  isRevoked,
+} from '@/api/client';
 import { type BookmarkNode, BookmarksCollection, type BookmarksApi } from '@/collections/bookmarks';
-import { EchoGuard, HistoryCollection, type HistoryApi, HistoryTracker } from '@/collections/history';
+import { EchoGuard, HistoryCollection, type HistoryApi, HistoryTracker, historyWindowMs } from '@/collections/history';
 import { TabsCollection, type RawTab } from '@/collections/tabs';
 import { type HistoryStore, LOCAL_BOOKMARKS, clearBookmarkState, createBookmarkStore, idbHistoryStore } from '@/lib/db';
 import { type HistoryQueueKey, historyQueueKey } from '@/lib/history-queue-key';
 import {
+  type AccountLimits,
   type LastSync,
   accountItem,
+  accountLimitsItem,
   collectionSettingsItem,
   cursorsItem,
   historyImportedItem,
   lastSyncItem,
   lastTabsUploadItem,
+  saveAccountLimits,
 } from '@/lib/storage';
 import { type Collection, SyncEngine, type SyncOptions, storageCursorStore } from '@/sync/engine';
 
@@ -40,6 +51,8 @@ const HISTORY_CHANGE_DEBOUNCE_MS = 15_000;
 const BOOKMARK_CHANGE_DEBOUNCE_MS = 5_000;
 /** The server's Retry-After while an account is copied to another cell. */
 const MOVING_RETRY_MS = 5_000;
+/** How long the account's limits are trusted before a sync asks for them again. */
+const LIMITS_MAX_AGE_MS = 60 * 60_000;
 
 export interface SyncHooks {
   /** Runs after every full sync, successful or not. */
@@ -69,9 +82,7 @@ export class Syncer {
     private readonly historyStore: HistoryStore = idbHistoryStore,
     private readonly queueKey: HistoryQueueKey = historyQueueKey,
   ) {
-    this.historyTracker = new HistoryTracker(historyStore, this.historyGuard, () =>
-      historyImportedItem.setValue(false),
-    );
+    this.historyTracker = new HistoryTracker(historyStore, this.historyGuard, () => historyImportedItem.setValue(0));
   }
 
   /**
@@ -211,6 +222,13 @@ export class Syncer {
     return outcome;
   }
 
+  /** The account's limits, fetched again once they are an hour old. */
+  private async limits(client: SyncClient): Promise<AccountLimits> {
+    const cached = await accountLimitsItem.getValue();
+    if (Date.now() - cached.fetchedAt < LIMITS_MAX_AGE_MS) return cached;
+    return saveAccountLimits(await client.usage());
+  }
+
   private historyApi(): HistoryApi {
     const firefox = this.browserName === 'firefox';
     return {
@@ -254,9 +272,11 @@ export class Syncer {
       const { account, key, client } = await this.account.requireUnlocked();
       token = account.deviceToken;
       const settings = await collectionSettingsItem.getValue();
+      const limits = await this.limits(client);
       const engine = new SyncEngine(client, key, storageCursorStore(cursorsItem));
       const collections: Collection[] = [];
-      const wanted = (name: string) => !only || only.has(name);
+      // Collections the account's limits deny are left alone; what they hold stays on the server.
+      const wanted = (name: string) => (!only || only.has(name)) && !limits.deniedCollections.includes(name);
       // With tabs off, the collection still syncs until this device's snapshot is deleted.
       if ((settings.tabs || (await lastTabsUploadItem.getValue()) !== null) && wanted('tabs')) {
         collections.push(
@@ -272,9 +292,12 @@ export class Syncer {
       }
       if (settings.history && wanted('history') && (await hasPermission('history'))) {
         await this.queueKey.ensure(key);
-        if (!(await historyImportedItem.getValue())) {
-          await this.historyTracker.importExisting((q) => browser.history.search(q));
-          await historyImportedItem.setValue(true);
+        const canSetVisitTime = this.browserName === 'firefox';
+        const windowMs = historyWindowMs(limits.retentionDays, canSetVisitTime);
+        const queueAll = () => this.historyTracker.importExisting((q) => browser.history.search(q), windowMs);
+        if ((await historyImportedItem.getValue()) < windowMs) {
+          await queueAll();
+          await historyImportedItem.setValue(windowMs);
         }
         const historyKeys = key.collection('history');
         freeLater.push(historyKeys);
@@ -285,8 +308,9 @@ export class Syncer {
             opener: await this.queueKey.opener(key),
             recordId: (url) => historyKeys.recordId(url),
             guard: this.historyGuard,
-            canSetVisitTime: this.browserName === 'firefox',
-            queueAll: () => this.historyTracker.importExisting((q) => browser.history.search(q)),
+            canSetVisitTime,
+            windowMs,
+            queueAll,
           }),
         );
       }
@@ -317,6 +341,12 @@ export class Syncer {
           await engine.sync(c, { uploadFirst: options.uploadFirst || unchanged(c.name) });
         } catch (err) {
           if (isRevoked(err) || isMoved(err) || isMoving(err)) throw err;
+          if (isCollectionDenied(err)) {
+            // The limits changed since they were fetched: fetch them again next sync, which
+            // then leaves this collection alone. Not a failure of the sync.
+            await accountLimitsItem.setValue({ ...limits, fetchedAt: 0 });
+            continue;
+          }
           if (err instanceof Error && !(err instanceof ApiError)) err.message = `${c.name}: ${err.message}`;
           console.error('[ubs] collection sync failed', c.name, err);
           failure ??= err;

@@ -30,6 +30,9 @@ pub enum ApiError {
     InvalidInvite,
     #[error("storage quota exceeded")]
     QuotaExceeded,
+    /// The account's limits don't let this collection grow.
+    #[error("this account can't store more in this collection")]
+    CollectionDenied,
     #[error("too many requests; slow down")]
     RateLimited,
     /// A guessing cap (per login, per account, or on invite codes) is used up
@@ -74,6 +77,7 @@ impl ApiError {
             ApiError::RegistrationClosed => (StatusCode::FORBIDDEN, "registration_closed"),
             ApiError::InvalidInvite => (StatusCode::FORBIDDEN, "invalid_invite"),
             ApiError::QuotaExceeded => (StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"),
+            ApiError::CollectionDenied => (StatusCode::FORBIDDEN, "collection_denied"),
             ApiError::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             ApiError::TooManyAttempts => (StatusCode::TOO_MANY_REQUESTS, "too_many_attempts"),
             ApiError::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
@@ -101,6 +105,7 @@ impl From<StoreError> for ApiError {
             StoreError::InvalidCredentials => ApiError::InvalidCredentials,
             StoreError::InvalidInvite => ApiError::InvalidInvite,
             StoreError::QuotaExceeded => ApiError::QuotaExceeded,
+            StoreError::CollectionDenied => ApiError::CollectionDenied,
             StoreError::Busy => ApiError::Busy,
             StoreError::AccountMoving => ApiError::AccountMoving,
             StoreError::AccountMoved(cell) => ApiError::AccountMoved(cell),
@@ -134,6 +139,7 @@ impl From<ApiError> for StoreError {
             ApiError::InvalidCredentials => StoreError::InvalidCredentials,
             ApiError::InvalidInvite => StoreError::InvalidInvite,
             ApiError::QuotaExceeded => StoreError::QuotaExceeded,
+            ApiError::CollectionDenied => StoreError::CollectionDenied,
             ApiError::Busy => StoreError::Busy,
             ApiError::AccountMoving => StoreError::AccountMoving,
             ApiError::AccountMoved(cell) => StoreError::AccountMoved(cell),

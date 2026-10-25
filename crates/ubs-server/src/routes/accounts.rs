@@ -261,17 +261,20 @@ pub async fn me(State(state): State<AppState>, auth: DeviceAuth) -> ApiResult<Js
     state.store.account_keys(auth.account_id).await.map(Json)
 }
 
-/// Storage used by the account and its quota.
+/// Storage used by the account, and its limits.
 #[utoipa::path(get, path = "/accounts/usage", tag = "auth", security(("device_token" = [])),
     responses((status = 200, body = ubs_proto::AccountUsage)))]
 pub async fn usage(
     State(state): State<AppState>,
     auth: DeviceAuth,
 ) -> ApiResult<Json<ubs_proto::AccountUsage>> {
-    let (used_bytes, quota) = state.store.usage(auth.account_id).await?;
+    let (used_bytes, limits) = state.store.usage(auth.account_id).await?;
+    let defaults = &state.settings.limits.account_defaults;
     Ok(Json(ubs_proto::AccountUsage {
         used_bytes,
-        quota_bytes: quota.unwrap_or(state.settings.limits.default_quota_bytes),
+        quota_bytes: limits.quota_bytes(defaults),
+        denied_collections: limits.denied_collections(defaults).to_vec(),
+        retention_days: limits.retention_days(defaults),
     }))
 }
 

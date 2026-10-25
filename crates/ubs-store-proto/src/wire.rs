@@ -134,6 +134,9 @@ pub enum StoreError {
     InvalidInvite,
     #[error("storage quota exceeded")]
     QuotaExceeded,
+    /// The account's limits don't let this collection grow.
+    #[error("this account can't store more in this collection")]
+    CollectionDenied,
     /// Contention: the caller should retry shortly.
     #[error("storage is busy; retry shortly")]
     Busy,
@@ -199,8 +202,55 @@ pub struct Upload {
     pub device_id: Uuid,
     pub collection: String,
     pub if_unmodified_since: Option<i64>,
-    /// The quota of accounts without their own.
-    pub default_quota_bytes: i64,
+    /// The limits of accounts without their own.
+    pub defaults: DefaultLimits,
+}
+
+/// An account's own limits. Each `None` is the server's default for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountLimits {
+    pub quota_bytes: Option<i64>,
+    /// Collections that may only shrink: writes that would grow them are refused.
+    pub denied_collections: Option<Vec<String>>,
+    /// The longest a record may be kept, in days.
+    pub retention_days: Option<u32>,
+}
+
+/// The limits of accounts that have none of their own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefaultLimits {
+    pub quota_bytes: i64,
+    pub denied_collections: Vec<String>,
+    pub retention_days: u32,
+}
+
+/// What to do with one of an account's limits.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LimitChange<T> {
+    #[default]
+    Keep,
+    /// Go back to the server's default.
+    Default,
+    Set(T),
+}
+
+impl<T> LimitChange<T> {
+    /// Applies the change to the account's current value.
+    pub fn apply(self, current: Option<T>) -> Option<T> {
+        match self {
+            LimitChange::Keep => current,
+            LimitChange::Default => None,
+            LimitChange::Set(v) => Some(v),
+        }
+    }
+}
+
+/// A change to an account's limits.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitsChange {
+    pub quota_bytes: LimitChange<i64>,
+    pub denied_collections: LimitChange<Vec<String>>,
+    pub retention_days: LimitChange<u32>,
 }
 
 /// How many commands may wait for a device, and for how long.
@@ -256,7 +306,7 @@ pub struct AccountSummary {
     pub login: String,
     pub devices: i64,
     pub used_bytes: i64,
-    pub quota_bytes: Option<i64>,
+    pub limits: AccountLimits,
     pub created: String,
 }
 
@@ -324,8 +374,8 @@ pub mod call {
         } -> Uuid;
         DeleteAccount = "delete_account" { account_id: Uuid } -> ();
         AccountKeys = "account_keys" { account_id: Uuid } -> ubs_proto::AccountKeys;
-        /// Used bytes and the account's own quota, if it has one.
-        Usage = "usage" { account_id: Uuid } -> (i64, Option<i64>);
+        /// Used bytes and the account's own limits.
+        Usage = "usage" { account_id: Uuid } -> (i64, AccountLimits);
         AuthHash = "auth_hash" { account_id: Uuid } -> String;
         /// With `revoke_others`, revokes every device but `current`.
         ChangePassphrase = "change_passphrase" {
@@ -453,7 +503,7 @@ pub mod call {
             #[serde(with = "serde_bytes")] code_hash: Vec<u8>,
             days: u32,
         } -> ();
-        SetQuota = "set_quota" { login: String, bytes: Option<i64> } -> bool;
+        SetLimits = "set_limits" { login: String, change: LimitsChange } -> bool;
         ListAccounts = "list_accounts" {} -> Vec<AccountSummary>;
         DeleteAccountByLogin = "delete_account_by_login" { login: String } -> bool;
         /// Gives every account a new sync epoch if the database was restored

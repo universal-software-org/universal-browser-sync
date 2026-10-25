@@ -9,6 +9,10 @@
 //! 3. send the account's requests to B
 //! 4. `POST A/admin/v1/accounts/{login}/moved {"cell": "<B>"}`
 //! 5. `PUT  B/admin/v1/accounts/{login}/frozen {"frozen": false}`
+//!
+//! Changing an account's limits: `PUT /admin/v1/accounts/{login}/limits` with
+//! any of `quota_bytes`, `denied_collections` and `retention_days`. A field
+//! left out is kept; `null` resets it to the server's default.
 
 use std::sync::Arc;
 
@@ -25,7 +29,7 @@ use ubs_store_proto::AccountExport;
 use crate::AppState;
 use crate::cbor::Cbor;
 use crate::error::{ApiError, ApiResult};
-use crate::store::{MoveStore, OpsStore};
+use crate::store::{LimitChange, LimitsChange, MoveStore, OpsStore};
 
 /// The fewest characters accepted in `UBS_ADMIN_TOKEN`.
 pub const MIN_TOKEN_LEN: usize = 32;
@@ -58,6 +62,30 @@ struct Moved {
     cell: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Limits {
+    #[serde(default, deserialize_with = "change")]
+    quota_bytes: LimitChange<i64>,
+    #[serde(default, deserialize_with = "change")]
+    denied_collections: LimitChange<Vec<String>>,
+    #[serde(default, deserialize_with = "change")]
+    retention_days: LimitChange<u32>,
+}
+
+/// A field that is present: `null` resets it, a value sets it. Absent fields
+/// take the default, `Keep`.
+fn change<'de, D, T>(d: D) -> Result<LimitChange<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(match Option::<T>::deserialize(d)? {
+        None => LimitChange::Default,
+        Some(v) => LimitChange::Set(v),
+    })
+}
+
 /// Router for the admin listener.
 pub fn admin_app(state: AppState, token: &str) -> Router {
     let admin = Admin {
@@ -71,6 +99,7 @@ pub fn admin_app(state: AppState, token: &str) -> Router {
         .route("/admin/v1/accounts/{login}/export", get(export))
         .route("/admin/v1/accounts/{login}/frozen", put(freeze))
         .route("/admin/v1/accounts/{login}/moved", post(moved))
+        .route("/admin/v1/accounts/{login}/limits", put(set_limits))
         .layer(middleware::from_fn_with_state(admin.clone(), require_token))
         .layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES))
         .with_state(admin)
@@ -172,6 +201,36 @@ async fn moved(
         .mark_moved(&normalize(&login), &req.cell)
         .await?;
     if admin.state.publish(committed).await {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::NotFound)
+    }
+}
+
+async fn set_limits(
+    State(admin): State<Admin>,
+    Path(login): Path<String>,
+    Json(req): Json<Limits>,
+) -> ApiResult<StatusCode> {
+    if let LimitChange::Set(names) = &req.denied_collections {
+        names
+            .iter()
+            .try_for_each(|n| crate::routes::validate_collection(n))?;
+    }
+    if matches!(req.quota_bytes, LimitChange::Set(b) if b < 0) {
+        return Err(ApiError::bad_request("quota_bytes must not be negative"));
+    }
+    let change = LimitsChange {
+        quota_bytes: req.quota_bytes,
+        denied_collections: req.denied_collections,
+        retention_days: req.retention_days,
+    };
+    if admin
+        .state
+        .store
+        .set_limits(&normalize(&login), &change)
+        .await?
+    {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::NotFound)

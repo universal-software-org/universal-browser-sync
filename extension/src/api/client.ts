@@ -131,6 +131,11 @@ export function isMoving(err: unknown): boolean {
   return err instanceof ApiError && err.status === 503 && err.code === 'account_moving';
 }
 
+/** The account's limits don't let this collection grow (see `AccountUsage.denied_collections`). */
+export function isCollectionDenied(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 403 && err.code === 'collection_denied';
+}
+
 type ErrorJson = { error?: string; message?: string; cell?: string };
 
 function apiError(status: number, body: ErrorJson): ApiError {

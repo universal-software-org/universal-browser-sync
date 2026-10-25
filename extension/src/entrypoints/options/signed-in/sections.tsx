@@ -3,7 +3,8 @@ import { useState } from 'preact/hooks';
 import { browser } from 'wxt/browser';
 
 import { type SignedInStatus, send } from '@/lib/messages';
-import { lastSyncItem } from '@/lib/page-state';
+import { historyWindowMs } from '@/collections/history';
+import { accountLimitsItem, lastSyncItem } from '@/lib/page-state';
 import type { CollectionSettings } from '@/lib/storage';
 import { Form } from '@/ui/components';
 import { errorMessage, useAsync, useBusy, useStorageItem } from '@/ui/hooks';
@@ -54,13 +55,18 @@ export function StaySignedIn(props: {
 
 const COLLECTION_LABELS = {
   tabs: 'Open tabs',
-  history: 'History (last 90 days)',
+  history: 'History',
   bookmarks: 'Bookmarks',
 } as const;
 type Collection = keyof typeof COLLECTION_LABELS;
 
 export function CollectionToggles() {
   const { optionalCollections } = useApp();
+  const limits = useStorageItem(accountLimitsItem);
+  const denied = (name: Collection) => limits?.deniedCollections.includes(name) ?? false;
+  const historyDays = Math.round(
+    historyWindowMs(limits?.retentionDays ?? 90, import.meta.env.BROWSER === 'firefox') / (24 * 3600 * 1000),
+  );
   const loaded = useAsync(() => send('getSettings', {}));
   const [saved, setSaved] = useState<CollectionSettings>();
   const [error, setError] = useState('');
@@ -72,17 +78,21 @@ export function CollectionToggles() {
   const toggle = async (name: Collection, box: HTMLInputElement) => {
     const on = box.checked;
     const optional = name === 'history' || name === 'bookmarks';
+    const before = settings!;
     setError('');
+    // Shown at once, so a re-render while it saves (the limits arriving, say) doesn't undo the click.
+    setSaved({ ...before, [name]: on });
     try {
       // permissions.request must be the first await, inside the click's user gesture.
       if (optional && on && !(await browser.permissions.request({ permissions: [name] }))) {
         throw new Error(`Permission to read and change your ${name} was denied`);
       }
-      setSaved(await send('setSettings', { settings: { ...settings!, [name]: on } }));
+      setSaved(await send('setSettings', { settings: { ...before, [name]: on } }));
       // Give the permission back when the collection is turned off. Development builds
       // list it as required, so the browser refuses and that is fine.
       if (optional && !on) await browser.permissions.remove({ permissions: [name] }).catch(() => false);
     } catch (err) {
+      setSaved(before);
       box.checked = !on;
       setError(errorMessage(err));
     }
@@ -98,11 +108,17 @@ export function CollectionToggles() {
         shown.map((name) => (
           <div key={name}>
             <label class="check">
-              <input type="checkbox" checked={settings[name]} onChange={(e) => void toggle(name, e.currentTarget)} />
-              {COLLECTION_LABELS[name]}
+              <input
+                type="checkbox"
+                checked={settings[name] && !denied(name)}
+                disabled={denied(name)}
+                onChange={(e) => void toggle(name, e.currentTarget)}
+              />
+              {name === 'history' ? `History (last ${historyDays} days)` : COLLECTION_LABELS[name]}
             </label>
+            {denied(name) && <div class="muted">Not included in this account.</div>}
             {/* Chromium's history API cannot set a visit time, so imported visits are dated when they arrive. */}
-            {name === 'history' && import.meta.env.BROWSER !== 'firefox' && (
+            {name === 'history' && !denied(name) && import.meta.env.BROWSER !== 'firefox' && (
               <div class="muted">
                 This browser cannot set past visit dates, so history from other devices shows as visited today. It still
                 helps address-bar suggestions.

@@ -28,11 +28,11 @@ use uuid::Uuid;
 
 pub(crate) use methods::serve_methods;
 pub use remote::RemoteStore;
-pub use sqlite::{MIGRATOR, SqliteStore};
+pub use sqlite::{SqliteStore, migrator};
 pub use ubs_store_proto::rules;
 pub use ubs_store_proto::{
-    AccountSummary, CommandLimits, Committed, LoginRow, PurgeReport, RecordRead, RecoveryRow,
-    Totals,
+    AccountLimits, AccountSummary, CommandLimits, Committed, DefaultLimits, LimitChange,
+    LimitsChange, LoginRow, PurgeReport, RecordRead, RecoveryRow, Totals,
 };
 
 use crate::auth::DeviceAuth;
@@ -99,7 +99,8 @@ pub struct Upload<'a> {
     pub device_id: Uuid,
     pub collection: &'a str,
     pub if_unmodified_since: Option<i64>,
-    pub default_quota_bytes: i64,
+    /// The limits of accounts without their own.
+    pub defaults: &'a DefaultLimits,
 }
 
 pub trait AccountStore {
@@ -136,9 +137,11 @@ pub trait AccountStore {
     ) -> impl Future<Output = ApiResult<Committed<()>>> + Send;
     fn account_keys(&self, account_id: Uuid)
     -> impl Future<Output = ApiResult<AccountKeys>> + Send;
-    /// Used bytes and the account's own quota, if it has one.
-    fn usage(&self, account_id: Uuid)
-    -> impl Future<Output = ApiResult<(i64, Option<i64>)>> + Send;
+    /// Used bytes and the account's own limits.
+    fn usage(
+        &self,
+        account_id: Uuid,
+    ) -> impl Future<Output = ApiResult<(i64, AccountLimits)>> + Send;
     fn auth_hash(&self, account_id: Uuid) -> impl Future<Output = ApiResult<String>> + Send;
     /// Sets a new passphrase; with `revoke_others`, revokes every device but `current`.
     fn change_passphrase(
@@ -327,10 +330,10 @@ pub trait OpsStore {
         days: u32,
     ) -> impl Future<Output = ApiResult<()>> + Send;
     /// False if no account has this login.
-    fn set_quota(
+    fn set_limits(
         &self,
         login: &str,
-        bytes: Option<i64>,
+        change: &LimitsChange,
     ) -> impl Future<Output = ApiResult<bool>> + Send;
     fn list_accounts(&self) -> impl Future<Output = ApiResult<Vec<AccountSummary>>> + Send;
     /// False if no account has this login.

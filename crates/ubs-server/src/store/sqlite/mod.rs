@@ -27,9 +27,16 @@ use sqlx::{Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
-use crate::store::{OpsStore, rules};
+use crate::store::{AccountLimits, OpsStore, rules};
 
-pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
+/// The database's migrations. Ones it doesn't know are left alone: migrations
+/// are additive, so a server rolled back a release still runs on a database a
+/// newer one migrated.
+pub fn migrator() -> sqlx::migrate::Migrator {
+    let mut migrator = sqlx::migrate!("./migrations");
+    migrator.set_ignore_missing(true);
+    migrator
+}
 
 /// How long a statement waits on a lock another process holds (`admin`
 /// commands run beside the server) before failing as busy.
@@ -66,7 +73,10 @@ impl SqliteStore {
             .connect_with(options.clone().create_if_missing(true))
             .await
             .with_context(|| format!("opening {}", path.display()))?;
-        MIGRATOR.run(&writer).await.context("running migrations")?;
+        migrator()
+            .run(&writer)
+            .await
+            .context("running migrations")?;
         let reader = SqlitePoolOptions::new()
             .max_connections(readers.max(1))
             .acquire_timeout(Duration::from_secs(10))
@@ -158,6 +168,31 @@ fn current_uid() -> Option<u32> {
 /// devices (whoever held a stolen token could otherwise leave links behind), and
 /// its open tabs snapshot, freeing the storage it counted for. Devices read the
 /// tabs collection in full each time, so the snapshot needs no tombstone.
+/// The limit columns of `accounts`: `quota_bytes`, `denied_collections` (JSON) and `retention_days`.
+type LimitColumns = (Option<i64>, Option<String>, Option<i64>);
+
+fn limits_from_columns((quota_bytes, denied, retention): LimitColumns) -> ApiResult<AccountLimits> {
+    Ok(AccountLimits {
+        quota_bytes,
+        denied_collections: denied
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map_err(anyhow::Error::from)?,
+        retention_days: retention.map(|d| d.clamp(0, u32::MAX.into()) as u32),
+    })
+}
+
+fn limits_to_columns(limits: &AccountLimits) -> LimitColumns {
+    (
+        limits.quota_bytes,
+        limits
+            .denied_collections
+            .as_ref()
+            .map(|d| serde_json::to_string(d).expect("strings serialize")),
+        limits.retention_days.map(i64::from),
+    )
+}
+
 async fn forget_device(
     conn: &mut sqlx::SqliteConnection,
     account_id: Uuid,

@@ -8,7 +8,7 @@ use serde_bytes::ByteBuf;
 use ubs_proto::{NewPassphrase, RecordOrder, RecordUpload};
 use ubs_store_proto::client::{CallError, StoreClient};
 use ubs_store_proto::wire::{self, Method};
-use ubs_store_proto::{AccountExport, CommandLimits, Committed};
+use ubs_store_proto::{AccountExport, CommandLimits, Committed, DefaultLimits, LimitsChange};
 use uuid::Uuid;
 
 use super::{NewAccount, Upload};
@@ -138,6 +138,16 @@ impl<'a> Wire<'a> for &'a AccountExport {
     }
 }
 
+impl<'a> Wire<'a> for &'a LimitsChange {
+    type Owned = LimitsChange;
+    fn to_wire(self) -> LimitsChange {
+        self.clone()
+    }
+    fn from_wire(owned: &'a mut LimitsChange) -> Self {
+        owned
+    }
+}
+
 impl Wire<'_> for Vec<RecordUpload> {
     type Owned = Vec<RecordUpload>;
     fn to_wire(self) -> Self {
@@ -187,7 +197,7 @@ impl<'a> Wire<'a> for Upload<'a> {
             device_id: self.device_id,
             collection: self.collection.to_owned(),
             if_unmodified_since: self.if_unmodified_since,
-            default_quota_bytes: self.default_quota_bytes,
+            defaults: DefaultLimits::clone(self.defaults),
         }
     }
     fn from_wire(owned: &'a mut wire::Upload) -> Self {
@@ -196,7 +206,7 @@ impl<'a> Wire<'a> for Upload<'a> {
             device_id: owned.device_id,
             collection: &owned.collection,
             if_unmodified_since: owned.if_unmodified_since,
-            default_quota_bytes: owned.default_quota_bytes,
+            defaults: &owned.defaults,
         }
     }
 }

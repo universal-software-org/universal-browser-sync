@@ -12,6 +12,7 @@ import {
   collectionSettingsItem,
   devicesItem,
   historyImportedItem,
+  saveAccountLimits,
   seenCommandsItem,
   sendQueueItem,
 } from '@/lib/storage';
@@ -209,6 +210,8 @@ export class Controller {
       getUsage: async () => {
         const { client } = await this.account.requireUnlocked();
         const usage = await client.usage();
+        // The settings page shows denied collections from these.
+        await saveAccountLimits(usage);
         return { usedBytes: usage.used_bytes, quotaBytes: usage.quota_bytes };
       },
       deleteAccount: async ({ confirmLogin, passphrase }) => {
@@ -297,7 +300,7 @@ export class Controller {
         const previous = await collectionSettingsItem.getValue();
         await collectionSettingsItem.setValue(settings);
         // Turning history back on re-queues local history that changed meanwhile.
-        if (settings.history && !previous.history) await historyImportedItem.setValue(false);
+        if (settings.history && !previous.history) await historyImportedItem.setValue(0);
         if (!settings.history && previous.history) await this.syncer.forgetHistory();
         if (!settings.bookmarks && previous.bookmarks) await this.syncer.forgetBookmarks();
         void this.syncer.syncAll();

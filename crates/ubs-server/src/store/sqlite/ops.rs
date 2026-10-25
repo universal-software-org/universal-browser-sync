@@ -4,11 +4,11 @@ use sqlx::Connection;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use uuid::Uuid;
 
-use super::SqliteStore;
+use super::{LimitColumns, SqliteStore, limits_from_columns, limits_to_columns};
 use crate::error::ApiResult;
 use crate::maintenance::TOMBSTONE_RETENTION_DAYS;
 use crate::routes::now_ms;
-use crate::store::{AccountSummary, OpsStore, PurgeReport, Totals};
+use crate::store::{AccountSummary, LimitsChange, OpsStore, PurgeReport, Totals};
 
 const ACCOUNTS_PER_PASS: i64 = 500;
 /// How long a cell remembers where a moved account went. A device away longer
@@ -125,35 +125,61 @@ impl OpsStore for SqliteStore {
         Ok(())
     }
 
-    async fn set_quota(&self, login: &str, bytes: Option<i64>) -> ApiResult<bool> {
-        let updated = sqlx::query("UPDATE accounts SET quota_bytes = $2 WHERE login = $1")
-            .bind(login)
-            .bind(bytes)
-            .execute(&self.writer)
-            .await?;
-        Ok(updated.rows_affected() == 1)
+    async fn set_limits(&self, login: &str, change: &LimitsChange) -> ApiResult<bool> {
+        let mut tx = self.write().await?;
+        let current: Option<LimitColumns> = sqlx::query_as(
+            "SELECT quota_bytes, denied_collections, retention_days FROM accounts WHERE login = $1",
+        )
+        .bind(login)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(current) = current else {
+            return Ok(false);
+        };
+        let mut limits = limits_from_columns(current)?;
+        let change = change.clone();
+        limits.quota_bytes = change.quota_bytes.apply(limits.quota_bytes);
+        limits.denied_collections = change.denied_collections.apply(limits.denied_collections);
+        limits.retention_days = change.retention_days.apply(limits.retention_days);
+        let (quota, denied, retention) = limits_to_columns(&limits);
+        sqlx::query(
+            "UPDATE accounts SET quota_bytes = $2, denied_collections = $3, retention_days = $4
+             WHERE login = $1",
+        )
+        .bind(login)
+        .bind(quota)
+        .bind(denied)
+        .bind(retention)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     async fn list_accounts(&self) -> ApiResult<Vec<AccountSummary>> {
-        let rows: Vec<(String, i64, i64, Option<i64>, String)> = sqlx::query_as(
-            "SELECT a.login, (SELECT count(*) FROM devices d WHERE d.account_id = a.id), a.used_bytes, a.quota_bytes,
-                    strftime('%Y-%m-%d', a.created_at / 1000, 'unixepoch')
-             FROM accounts a ORDER BY a.created_at",
-        )
-        .fetch_all(&self.reader)
-        .await?;
-        Ok(rows
-            .into_iter()
+        #[allow(clippy::type_complexity)]
+        let rows: Vec<(String, i64, i64, Option<i64>, Option<String>, Option<i64>, String)> =
+            sqlx::query_as(
+                "SELECT a.login, (SELECT count(*) FROM devices d WHERE d.account_id = a.id), a.used_bytes,
+                        a.quota_bytes, a.denied_collections, a.retention_days,
+                        strftime('%Y-%m-%d', a.created_at / 1000, 'unixepoch')
+                 FROM accounts a ORDER BY a.created_at",
+            )
+            .fetch_all(&self.reader)
+            .await?;
+        rows.into_iter()
             .map(
-                |(login, devices, used_bytes, quota_bytes, created)| AccountSummary {
-                    login,
-                    devices,
-                    used_bytes,
-                    quota_bytes,
-                    created,
+                |(login, devices, used_bytes, quota, denied, retention, created)| {
+                    Ok(AccountSummary {
+                        login,
+                        devices,
+                        used_bytes,
+                        limits: limits_from_columns((quota, denied, retention))?,
+                        created,
+                    })
                 },
             )
-            .collect())
+            .collect()
     }
 
     async fn delete_account_by_login(&self, login: &str) -> ApiResult<bool> {

@@ -33,6 +33,14 @@ export function freeze(login: string, frozen = true): Promise<Response> {
   return admin('PUT', `/accounts/${encodeURIComponent(login)}/frozen`, JSON.stringify({ frozen }), 'application/json');
 }
 
+/** Changes an account's limits: fields left out stay, `null` resets one to the server's default. */
+export function setLimits(
+  login: string,
+  limits: { quota_bytes?: number | null; denied_collections?: string[] | null; retention_days?: number | null },
+): Promise<Response> {
+  return admin('PUT', `/accounts/${encodeURIComponent(login)}/limits`, JSON.stringify(limits), 'application/json');
+}
+
 /**
  * Moves an account "to" `cell` and back onto the same server: the dev server is the only one,
  * and it ignores a token's cell, so devices then carry on there with `cell` in their tokens.

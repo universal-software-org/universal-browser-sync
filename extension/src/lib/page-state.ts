@@ -37,6 +37,20 @@ export interface SignOutNotice {
 
 export const signOutNoticeItem = storage.defineItem<SignOutNotice | null>('local:signOutNotice', { fallback: null });
 
+export interface AccountLimits {
+  /** Collections the server won't let this account grow. */
+  deniedCollections: string[];
+  /** The longest the server keeps a record, in days. */
+  retentionDays: number;
+  /** When they were fetched (ms); 0 to fetch them on the next sync. */
+  fetchedAt: number;
+}
+
+/** The account's limits, as the server last gave them. */
+export const accountLimitsItem = storage.defineItem<AccountLimits>('local:accountLimits', {
+  fallback: { deniedCollections: [], retentionDays: 90, fetchedAt: 0 },
+});
+
 export interface LastSync {
   at: number;
   error?: string;

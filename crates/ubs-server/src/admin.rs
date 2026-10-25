@@ -10,7 +10,7 @@ use std::path::Path;
 
 use anyhow::Context as _;
 
-use crate::store::{MoveStore, OpsStore, Store};
+use crate::store::{LimitsChange, MoveStore, OpsStore, Store};
 
 pub use crate::store::AccountSummary;
 
@@ -100,9 +100,11 @@ pub async fn create_invites(
     Ok(codes)
 }
 
-/// Sets an account's storage quota; `None` restores the server default.
-pub async fn set_quota(store: &Store, login: &str, bytes: Option<i64>) -> anyhow::Result<()> {
-    let updated = store.set_quota(&login.trim().to_lowercase(), bytes).await?;
+/// Changes an account's limits (quota, denied collections, retention).
+pub async fn set_limits(store: &Store, login: &str, change: &LimitsChange) -> anyhow::Result<()> {
+    let updated = store
+        .set_limits(&login.trim().to_lowercase(), change)
+        .await?;
     anyhow::ensure!(updated, "no account with login {login}");
     Ok(())
 }

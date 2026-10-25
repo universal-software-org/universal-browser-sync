@@ -6,7 +6,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 use ubs_server::config::{Limits, Registration};
-use ubs_server::store::RemoteStore;
+use ubs_server::store::{DefaultLimits, LimitChange, LimitsChange, RemoteStore};
 use ubs_server::{AppState, Settings, Store, admin, admin_api, backup, maintenance, store_serve};
 
 #[derive(Parser)]
@@ -56,8 +56,20 @@ enum AdminCommand {
         #[arg(long, default_value_t = 30)]
         days: u32,
     },
-    /// Set an account's storage quota in MiB, or `default`.
-    SetQuota { login: String, mib: String },
+    /// Change an account's limits. Each takes a value, or `default` for the
+    /// server's (UBS_QUOTA_MIB, UBS_DENY_COLLECTIONS, UBS_RETENTION_DAYS).
+    SetLimits {
+        login: String,
+        /// Storage quota in MiB.
+        #[arg(long)]
+        quota_mib: Option<String>,
+        /// Collections the account may not grow, comma-separated; "" for none.
+        #[arg(long)]
+        deny: Option<String>,
+        /// The longest a record may be kept, in days.
+        #[arg(long)]
+        retention_days: Option<String>,
+    },
     /// List accounts with device counts and storage use.
     ListAccounts,
     /// Delete an account and all of its data.
@@ -177,6 +189,12 @@ struct ServeArgs {
     /// Default storage quota per account, in MiB.
     #[arg(long, env = "UBS_QUOTA_MIB", default_value_t = 100)]
     quota_mib: i64,
+    /// Collections accounts may not grow unless set per account, comma-separated.
+    #[arg(long, env = "UBS_DENY_COLLECTIONS", value_delimiter = ',')]
+    deny_collections: Vec<String>,
+    /// The longest a record is kept unless set per account, in days.
+    #[arg(long, env = "UBS_RETENTION_DAYS", default_value_t = 90)]
+    retention_days: u32,
     /// Trust X-Forwarded-For for client IPs. Only behind a reverse proxy that sets it.
     #[arg(long, env = "UBS_TRUST_PROXY")]
     trust_proxy: bool,
@@ -240,6 +258,31 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
+/// A limit given on the command line: absent keeps it, `default` resets it.
+fn limit_change<T>(
+    arg: Option<String>,
+    parse: impl Fn(&str) -> anyhow::Result<T>,
+) -> anyhow::Result<LimitChange<T>> {
+    Ok(match arg.as_deref().map(str::trim) {
+        None => LimitChange::Keep,
+        Some("default") => LimitChange::Default,
+        Some(value) => LimitChange::Set(parse(value)?),
+    })
+}
+
+/// Comma-separated collection names; empty for none.
+fn parse_collections(list: &str) -> anyhow::Result<Vec<String>> {
+    list.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            ubs_server::routes::validate_collection(name)
+                .map(|()| name.to_owned())
+                .map_err(|e| anyhow::anyhow!("{name:?}: {e}"))
+        })
+        .collect()
+}
+
 async fn run_admin(
     db: &Store,
     server_secret: Option<String>,
@@ -256,28 +299,35 @@ async fn run_admin(
                 println!("{code}");
             }
         }
-        AdminCommand::SetQuota { login, mib } => {
-            let bytes = if mib == "default" {
-                None
-            } else {
-                Some(mib.parse::<i64>()? * 1024 * 1024)
+        AdminCommand::SetLimits {
+            login,
+            quota_mib,
+            deny,
+            retention_days,
+        } => {
+            let change = LimitsChange {
+                quota_bytes: limit_change(quota_mib, |s| Ok(s.parse::<i64>()? * 1024 * 1024))?,
+                denied_collections: limit_change(deny, parse_collections)?,
+                retention_days: limit_change(retention_days, |s| Ok(s.parse()?))?,
             };
-            admin::set_quota(db, &login, bytes).await?;
+            admin::set_limits(db, &login, &change).await?;
         }
         AdminCommand::ListAccounts => {
             println!(
-                "{:<40} {:>7} {:>12} {:>12}  created",
-                "login", "devices", "used MiB", "quota MiB"
+                "{:<40} {:>7} {:>12} {:>12} {:>16} {:>9}  created",
+                "login", "devices", "used MiB", "quota MiB", "denied", "retention"
             );
             for a in admin::list_accounts(db).await? {
                 let mib = |b: i64| format!("{:.1}", b as f64 / 1048576.0);
-                let quota = a.quota_bytes.map_or_else(|| "default".into(), mib);
+                let or_default = |v: Option<String>| v.unwrap_or_else(|| "default".into());
                 println!(
-                    "{:<40} {:>7} {:>12} {:>12}  {}",
+                    "{:<40} {:>7} {:>12} {:>12} {:>16} {:>9}  {}",
                     a.login,
                     a.devices,
                     mib(a.used_bytes),
-                    quota,
+                    or_default(a.limits.quota_bytes.map(mib)),
+                    or_default(a.limits.denied_collections.map(|d| d.join(","))),
+                    or_default(a.limits.retention_days.map(|d| d.to_string())),
                     a.created
                 );
             }
@@ -390,7 +440,11 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         server_secret: args.server_secret.into_bytes(),
         registration: args.registration,
         limits: Limits {
-            default_quota_bytes: args.quota_mib * 1024 * 1024,
+            account_defaults: DefaultLimits {
+                quota_bytes: args.quota_mib * 1024 * 1024,
+                denied_collections: parse_collections(&args.deny_collections.join(","))?,
+                retention_days: args.retention_days,
+            },
             auth_requests_per_minute: args.auth_rate_per_min,
             requests_per_minute: args.rate_per_min,
             login_failures_per_minute: args.login_failures_per_min,

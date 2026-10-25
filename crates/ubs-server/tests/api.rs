@@ -20,6 +20,7 @@ use ubs_proto::{
     RecordUpload, RecoverStartRequest, SignupRequest,
 };
 use ubs_server::config::{Limits, Registration};
+use ubs_server::store::{DefaultLimits, LimitChange, LimitsChange};
 use ubs_server::{AppState, Settings, Store};
 
 const PASS: &str = "correct horse battery staple";
@@ -286,6 +287,7 @@ scenarios!(
     pairing,
     pairing_access,
     quota,
+    account_limits,
     tombstones_are_charged,
     login_throttle,
     invites,
@@ -325,7 +327,10 @@ async fn quota(dbs: &Databases) {
     // Every record costs its payload plus a fixed overhead.
     const OV: i64 = ubs_server::RECORD_OVERHEAD_BYTES;
     let limits = Limits {
-        default_quota_bytes: 3_000,
+        account_defaults: DefaultLimits {
+            quota_bytes: 3_000,
+            ..test_limits().account_defaults
+        },
         ..test_limits()
     };
     let srv = TestServer::start(dbs, Registration::Open, limits).await;
@@ -382,7 +387,11 @@ async fn quota(dbs: &Databases) {
     // Deleting a collection frees its bytes; a per-account override wins.
     a.client.delete_collection("history").await.unwrap();
     assert_eq!(used_bytes(&srv.db, "quota@example.com").await, 0);
-    ubs_server::admin::set_quota(&srv.store(), "quota@example.com", Some(10_000))
+    let change = LimitsChange {
+        quota_bytes: LimitChange::Set(10_000),
+        ..Default::default()
+    };
+    ubs_server::admin::set_limits(&srv.store(), "quota@example.com", &change)
         .await
         .unwrap();
     a.client
@@ -391,10 +400,144 @@ async fn quota(dbs: &Databases) {
         .unwrap();
 }
 
+/// The server's default limits apply until the admin API gives an account its own.
+async fn account_limits(dbs: &Databases) {
+    let limits = Limits {
+        account_defaults: DefaultLimits {
+            quota_bytes: 10_000,
+            denied_collections: vec!["history".into()],
+            retention_days: 90,
+        },
+        ..test_limits()
+    };
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
+    let login = "limits@example.com";
+    let a = srv.signup(login).await;
+    let raw = |id: &str, ttl_secs: Option<u32>| RecordUpload {
+        id: id.into(),
+        schema: 1,
+        deleted: false,
+        payload: vec![7; 100],
+        ttl_secs,
+    };
+    let usage = a.client.usage().await.unwrap();
+    assert_eq!(
+        (
+            usage.quota_bytes,
+            usage.denied_collections.clone(),
+            usage.retention_days
+        ),
+        (10_000, vec!["history".to_owned()], 90)
+    );
+    let denied = a
+        .client
+        .upload_records("history", &[raw("h", None)], None)
+        .await;
+    let err = denied.err().unwrap();
+    assert_eq!(
+        (err.status().map(|s| s.as_u16()), err.code()),
+        (Some(403), Some("collection_denied"))
+    );
+    a.client
+        .upload_records("bookmarks", &[raw("b", None)], None)
+        .await
+        .unwrap();
+
+    // The admin API needs its token, and knows only existing accounts.
+    let body = serde_json::json!({
+        "quota_bytes": 50_000,
+        "denied_collections": [],
+        "retention_days": 365,
+    });
+    let path = format!("/accounts/{login}/limits");
+    let anonymous = reqwest::Client::new()
+        .put(format!("{}/admin/v1{path}", srv.admin_url))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), 401);
+    let unknown = admin(
+        &srv,
+        reqwest::Method::PUT,
+        "/accounts/nobody@example.com/limits",
+    )
+    .json(&body)
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(unknown.status(), 404);
+    let bad = admin(&srv, reqwest::Method::PUT, &path)
+        .json(&serde_json::json!({ "denied_collections": ["Not A Name"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 400);
+    let set = admin(&srv, reqwest::Method::PUT, &path)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(set.status(), 204);
+    let usage = a.client.usage().await.unwrap();
+    assert_eq!(
+        (
+            usage.quota_bytes,
+            usage.denied_collections.len(),
+            usage.retention_days
+        ),
+        (50_000, 0, 365)
+    );
+    a.client
+        .upload_records("history", &[raw("h", Some(400 * 86_400))], None)
+        .await
+        .unwrap();
+    let kept: i64 = sqlx::query_scalar(
+        "SELECT ttl_expires - modified FROM records WHERE collection = 'history' AND id = 'h'",
+    )
+    .fetch_one(&srv.db)
+    .await
+    .unwrap();
+    assert!(
+        kept <= 365 * 86_400_000 && kept > 364 * 86_400_000,
+        "a 400-day TTL under 365-day retention is kept {kept} ms"
+    );
+
+    // `null` goes back to the default; fields left out stay as they are.
+    let reset = admin(&srv, reqwest::Method::PUT, &path)
+        .json(&serde_json::json!({ "denied_collections": null }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reset.status(), 204);
+    let usage = a.client.usage().await.unwrap();
+    assert_eq!(
+        (
+            usage.quota_bytes,
+            usage.denied_collections,
+            usage.retention_days
+        ),
+        (50_000, vec!["history".to_owned()], 365)
+    );
+    // History may no longer grow, but what it holds can still be deleted.
+    let tombstone = RecordUpload {
+        deleted: true,
+        payload: vec![],
+        ..raw("h", None)
+    };
+    a.client
+        .upload_records("history", &[tombstone], None)
+        .await
+        .unwrap();
+}
+
 /// Empty tombstones are not free, so they can't be used to fill the database.
 async fn tombstones_are_charged(dbs: &Databases) {
     let limits = Limits {
-        default_quota_bytes: 10 * ubs_server::RECORD_OVERHEAD_BYTES,
+        account_defaults: DefaultLimits {
+            quota_bytes: 10 * ubs_server::RECORD_OVERHEAD_BYTES,
+            ..test_limits().account_defaults
+        },
         ..test_limits()
     };
     let srv = TestServer::start(dbs, Registration::Open, limits).await;

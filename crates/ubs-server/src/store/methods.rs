@@ -108,7 +108,7 @@ methods! {
         ) -> Uuid;
         write delete_account = DeleteAccount(account_id: Uuid) -> ();
         read account_keys = AccountKeys(account_id: Uuid) -> AccountKeys;
-        read usage = Usage(account_id: Uuid) -> (i64, Option<i64>);
+        read usage = Usage(account_id: Uuid) -> (i64, AccountLimits);
         read auth_hash = AuthHash(account_id: Uuid) -> String;
         write change_passphrase = ChangePassphrase(
             account_id: Uuid,
@@ -202,7 +202,7 @@ methods! {
         read totals = Totals() -> Totals;
         read purge = Purge() -> PurgeReport;
         read insert_invite = InsertInvite(code_hash: &[u8], days: u32) -> ();
-        read set_quota = SetQuota(login: &str, bytes: Option<i64>) -> bool;
+        read set_limits = SetLimits(login: &str, change: &LimitsChange) -> bool;
         read list_accounts = ListAccounts() -> Vec<AccountSummary>;
         read delete_account_by_login = DeleteAccountByLogin(login: &str) -> bool;
         read start_sync_epoch = StartSyncEpoch(restored: bool) -> bool;

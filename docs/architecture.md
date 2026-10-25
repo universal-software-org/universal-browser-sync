@@ -98,7 +98,7 @@ outside `store/`, `bus/` and `error.rs`.
 
 | Table | Holds |
 |---|---|
-| `accounts` | Login, Argon2id hash of the auth key, KDF salt and parameters, the account key wrapped by the passphrase and by the recovery key, quota and usage, the account's latest timestamp |
+| `accounts` | Login, Argon2id hash of the auth key, KDF salt and parameters, the account key wrapped by the passphrase and by the recovery key, limits (quota, denied collections, retention) and usage, the account's latest timestamp |
 | `devices` | One row per signed-in browser: the name and browser sealed under the account key, token hash, last seen. Deleting the row revokes the device |
 | `collections` | Name and last-modified time per account and collection |
 | `records` | `(account, collection, id)` → ciphertext, timestamp, tombstone flag, optional expiry |
@@ -114,8 +114,11 @@ steps back) and makes the `X-If-Unmodified-Since` precondition race-free: a
 device that uploads on stale data gets `412` and must pull and merge first.
 Reads page by `(modified, id)`, so a record updated mid-paging is still seen.
 
-**Quotas.** Each record costs its payload plus a fixed overhead against a
-per-account quota, tracked in a running `used_bytes`. An hourly job deletes expired records, commands, pairings and invites, and old
+**Quotas and limits.** Each record costs its payload plus a fixed overhead against a
+per-account quota, tracked in a running `used_bytes`. Beside the quota, an
+account may have collections it may not grow and a retention that caps
+record TTLs. Each limit is the account's own or the server's default, and the
+upload's transaction checks them all, so they hold the same for a remote store. An hourly job deletes expired records, commands, pairings and invites, and old
 tombstones. Each collection remembers the newest tombstone purged, and pages
 report it, so a device that hadn't read that far knows it missed deletions.
 

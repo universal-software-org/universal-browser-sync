@@ -109,11 +109,16 @@ pub struct AccountKeys {
     pub wrapped_ak: Vec<u8>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AccountUsage {
     pub used_bytes: i64,
     pub quota_bytes: i64,
+    /// Collections this account may not grow: uploads that would are refused
+    /// with `403 collection_denied`. What they hold can still be read and deleted.
+    pub denied_collections: Vec<String>,
+    /// The longest the server keeps a record, in days: longer TTLs are cut to it.
+    pub retention_days: u32,
 }
 
 /// New passphrase material: replaces the salt, KDF parameters, auth key and

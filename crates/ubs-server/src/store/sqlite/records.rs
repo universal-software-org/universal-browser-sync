@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use ubs_proto::{CollectionInfo, PushMessage, Record, RecordOrder, RecordUpload};
 use uuid::Uuid;
 
-use super::SqliteStore;
+use super::{SqliteStore, limits_from_columns};
 use crate::RECORD_OVERHEAD_BYTES;
 use crate::error::{ApiError, ApiResult};
 use crate::push::Event;
@@ -106,14 +106,14 @@ impl RecordStore for SqliteStore {
     async fn upload_records(
         &self,
         upload: Upload<'_>,
-        batch: Vec<RecordUpload>,
+        mut batch: Vec<RecordUpload>,
     ) -> ApiResult<Committed<i64>> {
         let Upload {
             account_id,
             device_id,
             collection,
             if_unmodified_since,
-            default_quota_bytes,
+            defaults,
         } = upload;
         let now = now_ms();
         // Writes take turns, which keeps timestamps monotonic and makes the
@@ -124,16 +124,20 @@ impl RecordStore for SqliteStore {
         let mut tx = self.write().await?;
         let ids = serde_json::to_string(&batch.iter().map(|r| &r.id).collect::<Vec<_>>())
             .map_err(anyhow::Error::from)?;
-        // The account, the precondition, and the bytes this batch replaces.
-        let (account_last, used, quota, frozen, collection_last, replaced): (
+        // The account and its limits, the precondition, and the bytes this batch replaces.
+        #[allow(clippy::type_complexity)]
+        let (account_last, used, quota, denied, retention, frozen, collection_last, replaced): (
             i64,
             i64,
+            Option<i64>,
+            Option<String>,
             Option<i64>,
             bool,
             Option<i64>,
             i64,
         ) = sqlx::query_as(
-            "SELECT a.last_modified, a.used_bytes, a.quota_bytes, a.frozen,
+            "SELECT a.last_modified, a.used_bytes, a.quota_bytes, a.denied_collections,
+                    a.retention_days, a.frozen,
                     (SELECT last_modified FROM collections WHERE account_id = $1 AND name = $2),
                     (SELECT coalesce(sum(length(payload) + $4), 0) FROM records
                      WHERE account_id = $1 AND collection = $2
@@ -149,18 +153,25 @@ impl RecordStore for SqliteStore {
         if frozen {
             return Err(ApiError::AccountMoving);
         }
+        let limits = limits_from_columns((quota, denied, retention))?;
+        let added = rules::batch_cost(&batch);
+        rules::check_collection(
+            limits.denied_collections(defaults),
+            collection,
+            replaced,
+            added,
+        )?;
         // Exact, not just "nothing newer": a precondition ahead of the
         // collection means the server lost writes (restored from a backup), and
         // the 412 sends the device to pull, notice and upload them again.
         if if_unmodified_since.is_some_and(|since| since != collection_last.unwrap_or(0)) {
             return Err(ApiError::PreconditionFailed);
         }
-        let used_after = rules::usage_after(
-            used,
-            replaced,
-            rules::batch_cost(&batch),
-            quota.unwrap_or(default_quota_bytes),
-        )?;
+        let used_after = rules::usage_after(used, replaced, added, limits.quota_bytes(defaults))?;
+        let retention_days = limits.retention_days(defaults);
+        for r in &mut batch {
+            r.ttl_secs = rules::clamp_ttl(r.ttl_secs, retention_days);
+        }
 
         // The records get consecutive timestamps from `first`, in the order
         // sent, so reading newest first follows the order the client uploaded

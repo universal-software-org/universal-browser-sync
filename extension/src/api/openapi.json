@@ -168,7 +168,7 @@
         "tags": [
           "auth"
         ],
-        "summary": "Storage used by the account and its quota.",
+        "summary": "Storage used by the account, and its limits.",
         "operationId": "usage",
         "responses": {
           "200": {
@@ -497,6 +497,16 @@
               "application/cbor": {
                 "schema": {
                   "$ref": "#/components/schemas/UploadResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`collection_denied`: the account's limits don't let this collection grow",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -1257,12 +1267,27 @@
         "type": "object",
         "required": [
           "used_bytes",
-          "quota_bytes"
+          "quota_bytes",
+          "denied_collections",
+          "retention_days"
         ],
         "properties": {
+          "denied_collections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Collections this account may not grow: uploads that would are refused\nwith `403 collection_denied`. What they hold can still be read and deleted."
+          },
           "quota_bytes": {
             "type": "integer",
             "format": "int64"
+          },
+          "retention_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The longest the server keeps a record, in days: longer TTLs are cut to it.",
+            "minimum": 0
           },
           "used_bytes": {
             "type": "integer",

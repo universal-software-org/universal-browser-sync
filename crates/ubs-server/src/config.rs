@@ -24,8 +24,9 @@ pub struct Limits {
     pub max_pending_command_bytes: i64,
     pub max_devices_per_account: i64,
     pub command_ttl_secs: u32,
-    /// Storage per account unless overridden per account.
-    pub default_quota_bytes: i64,
+    /// Storage quota, denied collections and retention of accounts without
+    /// their own (see `admin set-limits`).
+    pub account_defaults: crate::store::DefaultLimits,
     pub max_push_connections_per_account: usize,
     /// How often the server pings an open push connection. Every tenth ping
     /// also re-checks that the device still exists, in case its revocation
@@ -81,7 +82,11 @@ impl Default for Limits {
             max_pending_command_bytes: 8 * 1024 * 1024,
             max_devices_per_account: 50,
             command_ttl_secs: 14 * 24 * 3600,
-            default_quota_bytes: 100 * 1024 * 1024,
+            account_defaults: crate::store::DefaultLimits {
+                quota_bytes: 100 * 1024 * 1024,
+                denied_collections: vec![],
+                retention_days: 90,
+            },
             max_push_connections_per_account: 20,
             push_ping_interval: std::time::Duration::from_secs(30),
             max_unauthenticated_push_per_address: 32,

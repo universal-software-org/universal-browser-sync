@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// The version of [`AccountExport`] written now. Importers refuse others.
-pub const EXPORT_FORMAT: u16 = 1;
+pub const EXPORT_FORMAT: u16 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountExport {
@@ -43,8 +43,8 @@ pub struct Account {
     /// The highest timestamp given out, so `modified` stays monotonic after the move.
     pub last_modified: i64,
     pub used_bytes: i64,
-    /// `None` is the server's default.
-    pub quota_bytes: Option<i64>,
+    /// The account's own limits; each `None` is the server's default.
+    pub limits: crate::AccountLimits,
     /// Kept, so devices see no restore and upload nothing again.
     pub sync_epoch: String,
     pub created_at: i64,
@@ -114,7 +114,10 @@ mod tests {
                 wrapped_ak_recovery: vec![3; 73],
                 last_modified: 5,
                 used_bytes: 300,
-                quota_bytes: None,
+                limits: crate::AccountLimits {
+                    retention_days: Some(365),
+                    ..Default::default()
+                },
                 sync_epoch: "e".into(),
                 created_at: 1,
             },

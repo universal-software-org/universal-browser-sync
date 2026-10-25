@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use ubs_proto::RecordUpload;
 
-use crate::StoreError;
+use crate::{AccountLimits, DefaultLimits, StoreError};
 
 /// Storage charged per record on top of its payload, for the row and its ID.
 /// Without it, empty tombstones would be free and could fill the database.
@@ -32,6 +32,43 @@ pub fn usage_after(used: i64, replaced: i64, added: i64, quota: i64) -> Result<i
         return Err(StoreError::QuotaExceeded);
     }
     Ok(after)
+}
+
+impl AccountLimits {
+    pub fn quota_bytes(&self, defaults: &DefaultLimits) -> i64 {
+        self.quota_bytes.unwrap_or(defaults.quota_bytes)
+    }
+
+    pub fn denied_collections<'a>(&'a self, defaults: &'a DefaultLimits) -> &'a [String] {
+        self.denied_collections
+            .as_deref()
+            .unwrap_or(&defaults.denied_collections)
+    }
+
+    pub fn retention_days(&self, defaults: &DefaultLimits) -> u32 {
+        self.retention_days.unwrap_or(defaults.retention_days)
+    }
+}
+
+/// Refuses a write that adds `added` bytes and replaces `replaced` to a
+/// collection the account may not grow. Shrinking writes (deletions, smaller
+/// records) are still allowed, so what is stored can be cleared or left to expire.
+pub fn check_collection(
+    denied: &[String],
+    collection: &str,
+    replaced: i64,
+    added: i64,
+) -> Result<(), StoreError> {
+    if added > replaced && denied.iter().any(|d| d == collection) {
+        return Err(StoreError::CollectionDenied);
+    }
+    Ok(())
+}
+
+/// A record's time to live, at most the account's retention.
+pub fn clamp_ttl(ttl_secs: Option<u32>, retention_days: u32) -> Option<u32> {
+    let max = retention_days.saturating_mul(24 * 3600);
+    ttl_secs.map(|ttl| ttl.min(max))
 }
 
 /// How long a throttle counts attempts before starting over.
@@ -140,6 +177,47 @@ mod tests {
         assert_eq!(usage_after(50, 0, 51, 100), Err(StoreError::QuotaExceeded));
         // Over quota already, but this write shrinks usage: allowed.
         assert_eq!(usage_after(200, 80, 30, 100).unwrap(), 150);
+    }
+
+    #[test]
+    fn limits_fall_back_to_defaults() {
+        let defaults = DefaultLimits {
+            quota_bytes: 100,
+            denied_collections: vec!["history".into()],
+            retention_days: 90,
+        };
+        let none = AccountLimits::default();
+        assert_eq!(none.quota_bytes(&defaults), 100);
+        assert_eq!(none.denied_collections(&defaults), ["history"]);
+        assert_eq!(none.retention_days(&defaults), 90);
+        let own = AccountLimits {
+            quota_bytes: Some(5),
+            denied_collections: Some(vec![]),
+            retention_days: Some(365),
+        };
+        assert_eq!(own.quota_bytes(&defaults), 5);
+        assert!(own.denied_collections(&defaults).is_empty());
+        assert_eq!(own.retention_days(&defaults), 365);
+    }
+
+    #[test]
+    fn denied_collections_may_only_shrink() {
+        let denied = ["history".to_owned()];
+        assert_eq!(
+            check_collection(&denied, "history", 0, 10),
+            Err(StoreError::CollectionDenied)
+        );
+        assert_eq!(check_collection(&denied, "history", 300, 128), Ok(()));
+        assert_eq!(check_collection(&denied, "tabs", 0, 10), Ok(()));
+    }
+
+    #[test]
+    fn ttl_is_clamped_to_retention() {
+        assert_eq!(clamp_ttl(Some(100 * 86_400), 90), Some(90 * 86_400));
+        assert_eq!(clamp_ttl(Some(60), 90), Some(60));
+        // Records kept forever stay so: bookmarks have no TTL.
+        assert_eq!(clamp_ttl(None, 90), None);
+        assert_eq!(clamp_ttl(Some(u32::MAX), u32::MAX), Some(u32::MAX));
     }
 
     /// Moves every window of `t` a minute into the past.

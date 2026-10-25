@@ -35,7 +35,7 @@ use crate::store::OpsStore;
 
 pub use config::Settings;
 pub use serve::serve;
-pub use store::{MIGRATOR, Store};
+pub use store::Store;
 
 pub use ubs_store_proto::rules::RECORD_OVERHEAD_BYTES;
 

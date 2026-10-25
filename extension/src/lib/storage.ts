@@ -8,16 +8,18 @@ import { storage } from 'wxt/utils/storage';
 import { clearUbsDb } from './db';
 import { historyQueueKeyItem } from './history-queue-key';
 import { clearPersistedKey, persistedKeyItem, staySignedInItem } from './keystore';
-import { accountItem, devicesItem, lastSyncItem } from './page-state';
+import { type AccountLimits, accountItem, accountLimitsItem, devicesItem, lastSyncItem } from './page-state';
 
 import type { Cursor } from '@/sync/engine';
 
 export {
+  type AccountLimits,
   type AccountState,
   type KdfParams,
   type LastSync,
   type SignOutNotice,
   accountItem,
+  accountLimitsItem,
   devicesItem,
   lastSyncItem,
   signOutNoticeItem,
@@ -56,8 +58,23 @@ export const collectionSettingsItem = storage.defineItem<CollectionSettings>('lo
   fallback: { tabs: true, history: true, bookmarks: true },
 });
 
-/** Whether existing local history has been queued for its first upload. */
-export const historyImportedItem = storage.defineItem<boolean>('local:historyImported', { fallback: false });
+/** How far back (ms) local history was last queued for upload; 0 until it has been. A longer
+ *  sync window queues it again, so the older history goes up too. */
+export const historyImportedItem = storage.defineItem<number>('local:historyImported', { fallback: 0 });
+
+/** Keeps the limits from a `GET /accounts/usage` answer. */
+export async function saveAccountLimits(usage: {
+  denied_collections: string[];
+  retention_days: number;
+}): Promise<AccountLimits> {
+  const limits = {
+    deniedCollections: usage.denied_collections,
+    retentionDays: usage.retention_days,
+    fetchedAt: Date.now(),
+  };
+  await accountLimitsItem.setValue(limits);
+  return limits;
+}
 
 /** Clears everything tied to the signed-in account. */
 export async function clearAccountData(): Promise<void> {
@@ -71,6 +88,7 @@ export async function clearAccountData(): Promise<void> {
     seenCommandsItem,
     sendQueueItem,
     historyImportedItem,
+    accountLimitsItem,
     historyQueueKeyItem,
     persistedKeyItem,
     staySignedInItem,

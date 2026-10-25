@@ -12,7 +12,7 @@ import path from 'node:path';
 
 import qrcode from 'qrcode-generator';
 
-import { repoRoot } from '../tests/dev-server';
+import { DEV_ADMIN_TOKEN, repoRoot } from '../tests/dev-server';
 
 /** The extension API inside `page.evaluate` on an extension page. */
 declare const chrome: {
@@ -371,6 +371,27 @@ test('the storage line updates after a sync, without a reload', async () => {
   await expect
     .poll(async () => Number((await usage.textContent())!.match(/\d+/)![0]), { timeout: 15_000 })
     .toBeGreaterThanOrEqual(before + 15);
+});
+
+test('a collection the account may not grow is shown switched off', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-limits-${Date.now()}@example.com`;
+  const extensionUrl = await signUpInBrowser(server, login);
+  const resp = await fetch(`${process.env.UBS_E2E_ADMIN}/admin/v1/accounts/${encodeURIComponent(login)}/limits`, {
+    method: 'PUT',
+    headers: { authorization: `Bearer ${DEV_ADMIN_TOKEN}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ denied_collections: ['history'] }),
+  });
+  expect(resp.status).toBe(204);
+
+  // Opening the settings page fetches the account's usage, and with it the limits.
+  const options = await context.newPage();
+  await options.goto(`${extensionUrl}/options.html`);
+  const history = options.getByLabel('History (last 90 days)');
+  await expect(history).toBeDisabled({ timeout: 15_000 });
+  await expect(history).not.toBeChecked();
+  await expect(options.getByText('Not included in this account.')).toBeVisible();
+  await expect(options.getByLabel('Bookmarks')).toBeEnabled();
 });
 
 test('open pages follow along when another device removes this one', async () => {

@@ -12,7 +12,10 @@ use tokio::sync::mpsc;
 use ubs_proto::{KdfParams, PushMessage, RecordOrder, RecordUpload};
 use ubs_store_proto::client::StoreClient;
 use ubs_store_proto::wire::{Method, Published, call};
-use ubs_store_proto::{CommandLimits, Committed, Event, NewAccount, StoreError, Upload};
+use ubs_store_proto::{
+    AccountLimits, CommandLimits, Committed, DefaultLimits, Event, LimitChange, LimitsChange,
+    NewAccount, StoreError, Upload,
+};
 use uuid::Uuid;
 
 /// One check and how it went.
@@ -40,6 +43,7 @@ pub async fn run(url: &str, token: &str) -> Vec<Check> {
         "timestamps only go up" => monotonic,
         "a stale precondition fails the upload" => precondition,
         "quotas stop growth, not shrinking" => quotas,
+        "denied collections only shrink; retention cuts TTLs" => account_limits,
         "deletions stay as tombstones" => tombstones,
         "commands queue, list and acknowledge" => commands,
         "exports import back exactly, frozen" => export_import,
@@ -82,6 +86,17 @@ struct Account {
 const AUTH_HASH: &str = "$argon2id$conformance";
 const MAX_DEVICES: i64 = 10;
 const NO_QUOTA: i64 = 1 << 40;
+const RETENTION_DAYS: u32 = 90;
+
+/// The server's defaults the tests upload under: no quota to speak of,
+/// nothing denied, and records kept at most [`RETENTION_DAYS`].
+fn defaults() -> DefaultLimits {
+    DefaultLimits {
+        quota_bytes: NO_QUOTA,
+        denied_collections: vec![],
+        retention_days: RETENTION_DAYS,
+    }
+}
 
 fn token_hash() -> Vec<u8> {
     [Uuid::new_v4().into_bytes(), Uuid::new_v4().into_bytes()].concat()
@@ -173,7 +188,7 @@ impl Tester {
                 device_id: a.device,
                 collection: collection.into(),
                 if_unmodified_since: since,
-                default_quota_bytes: NO_QUOTA,
+                defaults: defaults(),
             },
             batch,
         })
@@ -426,9 +441,12 @@ async fn precondition(t: &Tester) -> Outcome {
 async fn quotas(t: &Tester) -> Outcome {
     let a = t.signup().await?;
     ensure!(
-        t.ok(call::SetQuota {
+        t.ok(call::SetLimits {
             login: a.login.clone(),
-            bytes: Some(2_000)
+            change: LimitsChange {
+                quota_bytes: LimitChange::Set(2_000),
+                ..Default::default()
+            },
         })
         .await?
         .value,
@@ -444,11 +462,89 @@ async fn quotas(t: &Tester) -> Outcome {
     }
     // Replacing with something smaller is always allowed.
     t.put(&a, "history", vec![record("a", 10)], None).await?;
-    let (used, quota) = t.ok(call::Usage { account_id: a.id }).await?.value;
+    let (used, limits) = t.ok(call::Usage { account_id: a.id }).await?.value;
     ensure!(
-        quota == Some(2_000) && used > 10 && used < 1_000,
-        "usage {used} of {quota:?}"
+        limits.quota_bytes == Some(2_000) && used > 10 && used < 1_000,
+        "usage {used} of {limits:?}"
     );
+    Ok(())
+}
+
+async fn account_limits(t: &Tester) -> Outcome {
+    let a = t.signup().await?;
+    ensure!(
+        !t.ok(call::SetLimits {
+            login: "nobody@example.com".into(),
+            change: LimitsChange::default(),
+        })
+        .await?
+        .value,
+        "set limits on an account that doesn't exist"
+    );
+    t.put(&a, "history", vec![record("old", 100)], None).await?;
+    let set = |change| call::SetLimits {
+        login: a.login.clone(),
+        change,
+    };
+    t.ok(set(LimitsChange {
+        denied_collections: LimitChange::Set(vec!["history".into()]),
+        retention_days: LimitChange::Set(1),
+        ..Default::default()
+    }))
+    .await?;
+    match t
+        .upload(&a, "history", vec![record("new", 10)], None)
+        .await?
+    {
+        Err(StoreError::CollectionDenied) => {}
+        other => return Err(format!("growing a denied collection got {other:?}")),
+    }
+    // What it holds can still be deleted, and other collections still grow.
+    let mut tombstone = record("old", 0);
+    tombstone.deleted = true;
+    t.put(&a, "history", vec![tombstone], None).await?;
+    let mut tabs = record("t", 10);
+    tabs.ttl_secs = Some(30 * 86_400);
+    t.put(&a, "tabs", vec![tabs], None).await?;
+    let export = t
+        .ok(call::ExportAccount {
+            login: a.login.clone(),
+        })
+        .await?
+        .value
+        .ok_or("nothing exported")?;
+    let t_record = export
+        .records
+        .iter()
+        .find(|r| r.id == "t")
+        .ok_or("tabs record missing")?;
+    let kept = t_record.ttl_expires.ok_or("TTL dropped")? - t_record.modified;
+    ensure!(
+        (0..=86_400_000).contains(&kept),
+        "a 30-day TTL under 1-day retention expires after {kept} ms"
+    );
+    let (_, limits) = t.ok(call::Usage { account_id: a.id }).await?.value;
+    ensure!(
+        limits
+            == AccountLimits {
+                quota_bytes: None,
+                denied_collections: Some(vec!["history".into()]),
+                retention_days: Some(1),
+            },
+        "limits read back as {limits:?}"
+    );
+    // Keep leaves a limit alone; Default goes back to the server's.
+    t.ok(set(LimitsChange {
+        denied_collections: LimitChange::Default,
+        ..Default::default()
+    }))
+    .await?;
+    let (_, limits) = t.ok(call::Usage { account_id: a.id }).await?.value;
+    ensure!(
+        limits.denied_collections.is_none() && limits.retention_days == Some(1),
+        "after resetting one limit: {limits:?}"
+    );
+    t.put(&a, "history", vec![record("new", 10)], None).await?;
     Ok(())
 }
 
@@ -555,6 +651,15 @@ async fn commands(t: &Tester) -> Outcome {
 
 async fn export_import(t: &Tester) -> Outcome {
     let a = t.signup().await?;
+    t.ok(call::SetLimits {
+        login: a.login.clone(),
+        change: LimitsChange {
+            quota_bytes: LimitChange::Set(1 << 30),
+            denied_collections: LimitChange::Set(vec![]),
+            retention_days: LimitChange::Set(365),
+        },
+    })
+    .await?;
     t.put(&a, "tabs", vec![record("x", 30), record("y", 40)], None)
         .await?;
     let export = t
@@ -564,6 +669,11 @@ async fn export_import(t: &Tester) -> Outcome {
         .await?
         .value
         .ok_or("nothing exported")?;
+    ensure!(
+        export.account.limits.retention_days == Some(365),
+        "exported limits {:?}",
+        export.account.limits
+    );
     ensure!(
         export.records.len() == 2 && export.devices.len() == 1,
         "exported {} records, {} devices",
