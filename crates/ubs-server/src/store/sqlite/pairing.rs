@@ -86,6 +86,7 @@ impl PairingStore for SqliteStore {
         })
     }
 
+    // Respond and reveal are idempotent: a retry after a lost response must not end the pairing.
     async fn respond_pairing(
         &self,
         id: &str,
@@ -94,7 +95,8 @@ impl PairingStore for SqliteStore {
     ) -> ApiResult<bool> {
         let result = sqlx::query(
             "UPDATE pairing_channels SET existing_public_key = $3
-             WHERE id = $1 AND created_by = $2 AND existing_public_key IS NULL
+             WHERE id = $1 AND created_by = $2
+               AND (existing_public_key IS NULL OR existing_public_key = $3)
                AND new_public_key_hash IS NOT NULL AND expires_at > $4",
         )
         .bind(id)
@@ -114,7 +116,7 @@ impl PairingStore for SqliteStore {
     ) -> ApiResult<bool> {
         let committed: Option<Vec<u8>> = sqlx::query_scalar(
             "SELECT new_public_key_hash FROM pairing_channels
-             WHERE id = $1 AND token_hash = $2 AND new_public_key IS NULL
+             WHERE id = $1 AND token_hash = $2
                AND existing_public_key IS NOT NULL AND expires_at > $3",
         )
         .bind(id)
@@ -128,7 +130,7 @@ impl PairingStore for SqliteStore {
         }
         let result = sqlx::query(
             "UPDATE pairing_channels SET new_public_key = $3
-             WHERE id = $1 AND token_hash = $2 AND new_public_key IS NULL",
+             WHERE id = $1 AND token_hash = $2",
         )
         .bind(id)
         .bind(token_hash)

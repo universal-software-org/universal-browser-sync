@@ -77,7 +77,7 @@ export interface Collection {
    * has that isn't a tombstone. Anything else the collection remembers was
    * deleted, possibly with a tombstone the server has since forgotten.
    */
-  reconcile?(live: Set<string>): Promise<void>;
+  reconcile?(live: Set<string>, deleted: Set<string>): Promise<void>;
   /**
    * The server was restored from a backup and lost writes this device relies
    * on: forget what the server was believed to hold, so the next upload sends
@@ -191,6 +191,7 @@ export class SyncEngine {
       cursor = { ...fromStart, epoch: cursor.epoch };
     }
     const live = new Set<string>();
+    const deleted = new Set<string>();
     for (;;) {
       const page = await this.api.getRecords(collection.name, {
         since: cursor.since,
@@ -219,13 +220,13 @@ export class SyncEngine {
       }
 
       // Undecryptable records still exist, so they count as live.
-      for (const r of page.records) if (!r.deleted) live.add(r.id);
+      for (const r of page.records) (r.deleted ? deleted : live).add(r.id);
       const { incoming, undecryptable } = decryptRecords(keys, page.records);
       result.undecryptable += undecryptable;
       if (incoming.length > 0) await collection.applyIncoming(incoming);
       result.downloaded += incoming.length;
 
-      if (!page.next && cursor.full) await collection.reconcile?.(live);
+      if (!page.next && cursor.full) await collection.reconcile?.(live, deleted);
 
       const last = page.records.at(-1);
       const next: Cursor = page.next
@@ -275,8 +276,10 @@ export class SyncEngine {
       }));
       const { modified } = await this.api.uploadRecords(collection.name, uploads, cursor.lastModified);
       cursor = { since: modified, lastModified: modified, complete: true, epoch: cursor.epoch };
-      await this.cursors.set(collection.name, cursor);
+      // Before the cursor moves past these records: a crash between the two re-runs this
+      // (it is idempotent) instead of losing track of what was uploaded.
       await collection.onUploaded(batch, modified);
+      await this.cursors.set(collection.name, cursor);
       result.uploaded += batch.length;
     }
   }

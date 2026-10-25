@@ -1035,9 +1035,10 @@ impl JoinedPairing {
                 .as_slice()
                 .try_into()
                 .map_err(|_| ClientError::Protocol("bad public key"))?;
+            // Taken only after the reveal succeeds, so a failed call can be retried.
             let keypair = self
                 .keypair
-                .take()
+                .as_ref()
                 .ok_or(ClientError::Protocol("pairing already finished"))?;
             self.client
                 .pairing_reveal(
@@ -1046,6 +1047,7 @@ impl JoinedPairing {
                     keypair.public_bytes().to_vec(),
                 )
                 .await?;
+            let keypair = self.keypair.take().expect("checked above");
             self.channel = Some(keypair.finish(Role::NewDevice, &self.code, &peer)?);
         }
         let channel = self.channel.as_ref().expect("set above");

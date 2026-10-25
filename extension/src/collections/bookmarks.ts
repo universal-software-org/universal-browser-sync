@@ -251,17 +251,22 @@ export class BookmarksCollection implements Collection {
     }
   }
 
-  async reconcile(live: Set<string>): Promise<void> {
-    const gone = [...(await this.deps.store.allMirror()).keys()].filter((guid) => !live.has(guid));
-    // A full listing that lacks most of what was synced is more likely a server that lost or
-    // withheld records than deletions made elsewhere. Deleting a person's bookmarks on that word
-    // is worse than bringing a few deleted ones back, so keep them and upload them again.
-    const synced = (await this.deps.store.allMirror()).size;
-    if (gone.length > 0 && (gone.length === synced || (gone.length >= MASS_DELETION_MIN && gone.length * 2 > synced))) {
-      for (const guid of gone) await this.deps.store.deleteMirror(guid);
+  async reconcile(live: Set<string>, deleted: Set<string>): Promise<void> {
+    const mirror = await this.deps.store.allMirror();
+    // Records the listing marks as deleted are ordinary deletions, staged as they arrived. What
+    // is missing from it altogether may be a server that lost or withheld records.
+    const missing = [...mirror.keys()].filter((guid) => !live.has(guid) && !deleted.has(guid));
+    // A listing that lacks most of what was synced is more likely that than deletions made
+    // elsewhere. Deleting a person's bookmarks on that word is worse than bringing a few deleted
+    // ones back, so keep them and upload them again.
+    if (
+      missing.length > 0 &&
+      (missing.length === mirror.size || (missing.length >= MASS_DELETION_MIN && missing.length * 2 > mirror.size))
+    ) {
+      for (const guid of missing) await this.deps.store.deleteMirror(guid);
       return;
     }
-    for (const guid of gone) await this.deps.store.stage(guid, null);
+    for (const guid of missing) await this.deps.store.stage(guid, null);
   }
 
   async forgetRemote(): Promise<void> {

@@ -45,13 +45,32 @@ pub async fn run(store: &Store, dir: &Path, keep: usize) -> anyhow::Result<PathB
     // exists is never half-written.
     let tmp = dir.join(format!("{name}.tmp"));
     let _ = std::fs::remove_file(&tmp);
-    store
+    create_private(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    let written = store
         .backup_to(&tmp)
         .await
-        .with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, &path)?;
+        .with_context(|| format!("writing {}", tmp.display()));
+    // A failed run must not leave a full-size copy behind.
+    let renamed = written.and_then(|()| std::fs::rename(&tmp, &path).map_err(Into::into));
+    if renamed.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    renamed?;
     prune(dir, keep)?;
     Ok(path)
+}
+
+/// Creates the empty file the copy is written into, readable only by its owner from the start:
+/// it holds logins and wrapped keys. (`VACUUM INTO` accepts an empty existing file.)
+fn create_private(path: &Path) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options.open(path).map(drop)
 }
 
 /// The backups in `dir`, oldest first (the names sort by time).

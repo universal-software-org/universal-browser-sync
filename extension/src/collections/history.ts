@@ -19,6 +19,8 @@ import { isSyncableUrl } from './tabs';
 export const HISTORY_SCHEMA = 1;
 export const HISTORY_WINDOW_MS = 90 * 24 * 3600 * 1000;
 const MAX_VISITS = 20;
+/** Visits this soon after a deletion are taken to be part of it, for devices whose clocks differ. */
+const DELETION_SKEW_MS = 5 * 60 * 1000;
 /** Bounds one sync's work; the rest goes in the next sync. */
 const MAX_OUTGOING = 2000;
 const MAX_TITLE = 300;
@@ -106,12 +108,27 @@ export class HistoryCollection implements Collection {
       try {
         if (rec.deleted) {
           await this.deps.store.deleteMirror(r.id);
-          // The browser can only delete a URL's whole history, so a visit made since the
-          // deletion (here, or on a device that hadn't heard of it) keeps the page.
-          const newer = (await localVisits(this.deps.history, rec.url)).some((t) => t > (rec.deletedAt ?? 0));
-          if (newer) continue;
+          // The browser can only delete a URL's whole history, so visits made since the deletion
+          // (here, or on a device that hadn't heard of it) are put back afterwards. The old ones
+          // must not come back with them. Visits just after the deletion count as part of it,
+          // since the two devices' clocks may differ. Chrome's stand-in visits are not real ones.
+          const synthetic = new Set(await this.deps.store.getSynthetic(r.id));
+          const newer = (await localVisits(this.deps.history, rec.url)).filter(
+            (t) => !synthetic.has(t) && t > (rec.deletedAt ?? 0) + DELETION_SKEW_MS,
+          );
           this.deps.guard.expect(rec.url);
           await this.deps.history.deleteUrl({ url: rec.url });
+          if (newer.length > 0 && this.deps.canSetVisitTime) {
+            for (const visitTime of newer) {
+              this.deps.guard.expect(rec.url);
+              await this.deps.history.addUrl({ url: rec.url, visitTime });
+            }
+          } else if (newer.length > 0) {
+            // Chrome can't backdate: keep the page known with one visit stamped now, never uploaded.
+            this.deps.guard.expect(rec.url);
+            await this.deps.history.addUrl({ url: rec.url });
+            await this.deps.store.addSynthetic(r.id, await localVisits(this.deps.history, rec.url));
+          }
           continue;
         }
         await this.deps.store.putMirror(r.id, rec.visits);

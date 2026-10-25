@@ -1241,6 +1241,27 @@ async fn pairing(dbs: &Databases) {
         offer.new_device.as_ref().map(|d| d.name.as_str()),
         Some("Paired laptop")
     );
+    // A retry after a lost response must not end the pairing; a different key is still refused.
+    let (offered_key, revealed_key): (Vec<u8>, Vec<u8>) =
+        sqlx::query_as("SELECT existing_public_key, new_public_key FROM pairing_channels")
+            .fetch_one(&srv.db)
+            .await
+            .unwrap();
+    let channel_id = offer.code.channel_id().to_owned();
+    existing
+        .client
+        .pairing_respond(&channel_id, offered_key)
+        .await
+        .unwrap();
+    let other_key = existing
+        .client
+        .pairing_respond(&channel_id, vec![9; 32])
+        .await;
+    assert_eq!(rejection(other_key).1, "not_found");
+    srv.client()
+        .pairing_reveal(&channel_id, joined.token(), revealed_key)
+        .await
+        .unwrap();
     let sas = joined.sas().unwrap().to_owned();
     assert!(offer.check_sas(&format!("{} {}", &sas[..3], &sas[3..])));
     let wrong = format!("{:06}", (sas.parse::<u32>().unwrap() + 1) % 1_000_000);

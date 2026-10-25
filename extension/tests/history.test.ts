@@ -192,18 +192,24 @@ describe('history sync through the real server', () => {
     expect(b.history.visits.has('https://keep.example/')).toBe(true);
   });
 
-  it('keeps a page visited after another device deleted it', async () => {
+  it('keeps only the visits made after another device deleted the page', async () => {
     const { a, b } = await twoDevices('firefox', 'firefox');
-    await a.visit('https://again.example/', NOW - MIN);
+    await a.visit('https://again.example/', NOW - 60 * MIN);
     await a.sync();
     await b.sync();
 
+    // B visits again before it hears of the deletion; A's old visit must not come back.
+    const later = Date.now() + 10 * MIN;
     a.history.visits.delete('https://again.example/');
     await a.tracker.removed({ allHistory: false, urls: ['https://again.example/'] });
     await a.sync();
-    b.history.visits.set('https://again.example/', [Date.now() + 60_000]);
+    b.history.visits.set('https://again.example/', [NOW - 60 * MIN, later]);
     await b.sync();
-    expect(b.history.visits.has('https://again.example/')).toBe(true);
+    expect(b.history.visits.get('https://again.example/')).toEqual([later]);
+    await b.tracker.visited({ url: 'https://again.example/', title: 'again' });
+    await b.sync();
+    await a.sync();
+    expect(a.history.visits.get('https://again.example/')).toEqual([later]);
   });
 
   it('keeps visits older than 90 days out of uploads and inserts', async () => {

@@ -9,13 +9,26 @@ import { type TestDevice, addDevice, memoryCursors, serverUrl, signupDevice } fr
 
 function profile(device: TestDevice, name: string, api: RecordApi = device.client) {
   const bookmarks = new FakeBookmarks('chrome');
-  const engine = new SyncEngine(api, device.key, memoryCursors(), {}, name);
+  let cursors = memoryCursors();
+  const engine = new SyncEngine(
+    api,
+    device.key,
+    { get: (n) => cursors.get(n), set: (n, c) => cursors.set(n, c) },
+    {},
+    name,
+  );
   const collection = new BookmarksCollection({
     api: bookmarks,
     store: createBookmarkStore(device.key.collection(LOCAL_BOOKMARKS), `safety-${name}-${crypto.randomUUID()}`),
     flavor: 'chrome',
   });
-  return { bookmarks, sync: () => engine.sync(collection) };
+  return {
+    bookmarks,
+    sync: () => engine.sync(collection),
+    forgetCursor: () => {
+      cursors = memoryCursors();
+    },
+  };
 }
 
 const toolbar = (p: ReturnType<typeof profile>) => p.bookmarks.shape(p.bookmarks.root('toolbar'));
@@ -39,6 +52,26 @@ describe('what the server can do to local bookmarks', () => {
     lie = true;
     await A.sync();
     expect(toolbar(A)).toHaveLength(2);
+  });
+
+  it('applies many genuine deletions when a device reads everything again', async () => {
+    const a = await signupDevice();
+    const A = profile(a, 'a');
+    const B = profile(await addDevice(a), 'b');
+    for (let i = 0; i < 20; i++) {
+      await A.bookmarks.create({ parentId: A.bookmarks.root('toolbar'), title: `b${i}`, url: `https://${i}.example/` });
+    }
+    for (const p of [A, B]) await p.sync();
+    for (const n of B.bookmarks.shape(B.bookmarks.root('toolbar')).slice(0, 15)) {
+      await B.bookmarks.remove(B.bookmarks.find((x) => n === `${x.title} <${x.url}>`)!.id);
+    }
+    await B.sync();
+    // A's cursor is lost, so it lists the whole collection, tombstones included.
+    A.forgetCursor();
+    await A.sync();
+    for (const p of [B, A, B]) await p.sync();
+    expect(toolbar(A)).toHaveLength(5);
+    expect(toolbar(B)).toHaveLength(5);
   });
 
   it('a collection emptied without a new epoch is uploaded again', async () => {

@@ -169,6 +169,13 @@ turns hostile can withhold records, serve an older version of a record, or
 hide a deletion; it cannot forge or alter content. Devices do not detect
 this.
 
+It can also make a device re-read a collection from the start. Bookmarks guard
+against the worst outcome: a full listing that lacks all, or most (10 or
+more, over half), of the bookmarks a device has synced does not delete them
+locally; they are kept and uploaded again. The same rule means a genuine
+deletion of most bookmarks at once is brought back by any device that re-reads
+everything. Records the server lists as deleted are always applied.
+
 ## Device names
 
 Each device's name and browser are one small JSON object, sealed with the

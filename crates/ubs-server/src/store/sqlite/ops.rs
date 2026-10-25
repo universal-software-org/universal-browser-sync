@@ -5,7 +5,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use uuid::Uuid;
 
 use super::SqliteStore;
-use crate::error::{ApiError, ApiResult};
+use crate::error::ApiResult;
 use crate::maintenance::TOMBSTONE_RETENTION_DAYS;
 use crate::routes::now_ms;
 use crate::store::{AccountSummary, OpsStore, PurgeReport, Totals};
@@ -208,8 +208,7 @@ impl OpsStore for SqliteStore {
 }
 
 impl SqliteStore {
-    /// Writes a consistent copy of the database to `path`, which must not
-    /// exist, marked as a backup so a server started on it gives every account
+    /// Writes a consistent copy of the database to `path`, which must be absent or empty, marked as a backup so a server started on it gives every account
     /// a new sync epoch.
     pub async fn backup_to(&self, path: &Path) -> ApiResult<()> {
         // A consistent copy, made from a reader so writes carry on meanwhile.
@@ -225,13 +224,6 @@ impl SqliteStore {
             .execute(&mut copy)
             .await?;
         copy.close().await?;
-        // Holds logins and wrapped keys: for the server's user only.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-                .map_err(|e| ApiError::Internal(e.into()))?;
-        }
         Ok(())
     }
 }
