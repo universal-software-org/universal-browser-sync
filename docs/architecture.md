@@ -72,7 +72,9 @@ it doesn't run as replicas.
 2. Body-size limit.
 3. Authentication: an `Authorization: Bearer` device token, looked up by its
    SHA-256 hash. Failed passphrase checks are additionally throttled per
-   login, whatever address they come from.
+   login, whatever address they come from, and wrong invite codes overall.
+   These counters live in the store (`throttle_take`, `throttle_give_back`),
+   so servers sharing a store share them.
 4. Handlers in `routes/`: `accounts`, `devices`, `records`, `commands`,
    `pairing`. Each carries `utoipa` annotations that produce the OpenAPI
    document.
@@ -250,7 +252,9 @@ instead of moving accounts out. Each storage method is one CBOR request
 (`POST /store/v1/{name}`) and one transaction in the service. Its reply carries
 the write's push events, which the server delivers to its own connections; the
 service also sends them on its event stream (`GET /store/v1/events`), tagged
-with the server that wrote them, so every other server delivers them too.
+with the server that wrote them, so every other server delivers them too. The
+service also keeps the throttles on guessing, so a guess counts the same
+whichever server it reaches; `store-serve` keeps them in memory.
 
 `ubs-server store-serve` serves a SQLite database this way. It is the
 reference the conformance checks (`ubs-store-conformance`) run against, and it

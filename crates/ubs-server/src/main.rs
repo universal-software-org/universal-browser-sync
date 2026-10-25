@@ -184,10 +184,10 @@ struct ServeArgs {
     auth_rate_per_min: u32,
     #[arg(long, env = "UBS_RATE_PER_MIN", default_value_t = 1200)]
     rate_per_min: u32,
-    /// Failed password checks per login per minute before it is locked for the rest of the minute.
+    /// Failed password checks per login per minute, across servers sharing a store, before it is locked for the rest of the minute.
     #[arg(long, env = "UBS_LOGIN_FAILURES_PER_MIN", default_value_t = 10)]
     login_failures_per_min: u32,
-    /// Wrong invite codes per minute across the whole server, from any address.
+    /// Wrong invite codes per minute across servers sharing a store, from any address.
     #[arg(long, env = "UBS_INVITE_FAILURES_PER_MIN", default_value_t = 60)]
     invite_failures_per_min: u32,
     /// Serve Prometheus metrics on this address (keep it private), e.g. 127.0.0.1:9100.

@@ -1,5 +1,9 @@
 //! Storage rules every backend applies the same way.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
 use ubs_proto::RecordUpload;
 
 use crate::StoreError;
@@ -28,6 +32,65 @@ pub fn usage_after(used: i64, replaced: i64, added: i64, quota: i64) -> Result<i
         return Err(StoreError::QuotaExceeded);
     }
     Ok(after)
+}
+
+/// How long a throttle counts attempts before starting over.
+pub const THROTTLE_WINDOW: Duration = Duration::from_secs(60);
+/// Bound on tracked keys, so a flood of made-up logins can't grow the map without limit.
+pub const THROTTLE_MAX_KEYS: usize = 100_000;
+
+/// Counts attempts per key (a login, an account, invite codes as a whole) in
+/// fixed one-minute windows. It lives with the store, so every server sharing
+/// the store counts together: guesses spread over servers and addresses still
+/// meet one limit.
+///
+/// A key is tracked whether or not the login behind it exists, so the throttle
+/// reveals nothing about which accounts do. The cost is that someone can keep a
+/// victim's login throttled by failing on purpose.
+#[derive(Default)]
+pub struct Throttle {
+    attempts: Mutex<HashMap<String, (u32, Instant)>>,
+}
+
+impl Throttle {
+    /// Reserves an attempt for `key`, or answers false once the window's `max`
+    /// are used up. Counting here, before the slow check, is what stops parallel
+    /// guesses from all passing a check that only looks at earlier failures.
+    /// An attempt that succeeds is returned through [`give_back`](Self::give_back).
+    pub fn take(&self, key: &str, max: u32) -> bool {
+        let mut map = self.attempts.lock().expect("throttle lock");
+        if map.len() >= THROTTLE_MAX_KEYS && !map.contains_key(key) {
+            map.retain(|_, (_, since)| since.elapsed() < THROTTLE_WINDOW);
+            if map.len() >= THROTTLE_MAX_KEYS {
+                return false;
+            }
+        }
+        let entry = map.entry(key.to_owned()).or_insert((0, Instant::now()));
+        if entry.1.elapsed() >= THROTTLE_WINDOW {
+            *entry = (0, Instant::now());
+        }
+        if entry.0 >= max.max(1) {
+            return false;
+        }
+        entry.0 += 1;
+        true
+    }
+
+    /// Returns one attempt that succeeded, so only failures count.
+    pub fn give_back(&self, key: &str) {
+        let mut map = self.attempts.lock().expect("throttle lock");
+        if let Some(entry) = map.get_mut(key) {
+            entry.0 = entry.0.saturating_sub(1);
+        }
+    }
+
+    /// Forgets keys whose window has passed; called periodically.
+    pub fn prune(&self) {
+        self.attempts
+            .lock()
+            .expect("throttle lock")
+            .retain(|_, (_, since)| since.elapsed() < THROTTLE_WINDOW);
+    }
 }
 
 #[cfg(test)]
@@ -67,5 +130,47 @@ mod tests {
         assert_eq!(usage_after(50, 0, 51, 100), Err(StoreError::QuotaExceeded));
         // Over quota already, but this write shrinks usage: allowed.
         assert_eq!(usage_after(200, 80, 30, 100).unwrap(), 150);
+    }
+
+    /// Moves every window of `t` a minute into the past.
+    fn age(t: &Throttle) {
+        for (_, since) in t.attempts.lock().unwrap().values_mut() {
+            *since = since
+                .checked_sub(THROTTLE_WINDOW)
+                .expect("uptime over a minute");
+        }
+    }
+
+    #[test]
+    fn throttle_counts_attempts_per_key() {
+        let t = Throttle::default();
+        for _ in 0..3 {
+            assert!(t.take("a", 3));
+        }
+        assert!(!t.take("a", 3));
+        assert!(t.take("b", 3), "other keys are unaffected");
+        // A success returns its own attempt, not the failures before it.
+        t.give_back("a");
+        assert!(t.take("a", 3));
+        assert!(!t.take("a", 3));
+        // A new window starts after a minute.
+        age(&t);
+        assert!(t.take("a", 3));
+    }
+
+    #[test]
+    fn throttle_bounds_tracked_keys() {
+        let t = Throttle::default();
+        for i in 0..THROTTLE_MAX_KEYS {
+            assert!(t.take(&i.to_string(), 3));
+        }
+        // A flood of made-up logins can't grow the map; known keys still work.
+        assert!(!t.take("new", 3));
+        assert!(t.take("0", 3));
+        // Once the window has passed, pruning frees the space again.
+        age(&t);
+        t.prune();
+        assert!(t.attempts.lock().unwrap().is_empty());
+        assert!(t.take("new", 3));
     }
 }

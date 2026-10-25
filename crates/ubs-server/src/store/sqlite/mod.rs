@@ -13,8 +13,10 @@ mod moves;
 mod ops;
 mod pairing;
 mod records;
+mod throttle;
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -25,7 +27,7 @@ use sqlx::{Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
-use crate::store::OpsStore;
+use crate::store::{OpsStore, rules};
 
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
@@ -37,6 +39,9 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct SqliteStore {
     writer: SqlitePool,
     reader: SqlitePool,
+    /// Kept in memory: `store-serve` is the one process in front of the
+    /// database, so every server sharing it counts here. A restart forgets them.
+    throttle: Arc<rules::Throttle>,
 }
 
 impl SqliteStore {
@@ -68,7 +73,11 @@ impl SqliteStore {
             .connect_with(options.read_only(true))
             .await
             .with_context(|| format!("opening {} to read", path.display()))?;
-        let store = SqliteStore { writer, reader };
+        let store = SqliteStore {
+            writer,
+            reader,
+            throttle: Arc::default(),
+        };
         if store.start_sync_epoch(false).await? {
             tracing::info!(
                 "started new sync epochs: a new database, or one restored from a backup"

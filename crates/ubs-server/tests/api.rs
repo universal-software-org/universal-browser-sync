@@ -239,6 +239,7 @@ scenarios!(
     tokens_name_the_cell,
     accounts_move,
     servers_share_a_remote_store,
+    servers_share_throttles,
     prelogin_hides_account_existence,
     signup_validation,
     closed_registration,
@@ -2478,6 +2479,81 @@ async fn servers_share_a_remote_store(dbs: &Databases) {
         .await
         .unwrap();
     assert_eq!(next_push(&mut wb).await, Some(PushMessage::DeviceRevoked));
+}
+
+async fn servers_share_throttles(dbs: &Databases) {
+    // Two servers on one store, with `registration`, allowing three failures a minute.
+    let pair = |registration: Registration| async move {
+        let db = dbs.fresh_db().await;
+        let url = store_serve(&db).await;
+        let settings = || Settings {
+            registration,
+            ..test_settings(Limits {
+                login_failures_per_minute: 3,
+                invite_failures_per_minute: 3,
+                ..test_limits()
+            })
+        };
+        (
+            TestServer::serve_on(remote(&url), db.clone(), settings()).await,
+            TestServer::serve_on(remote(&url), db, settings()).await,
+        )
+    };
+
+    // Failed logins through either server count against the login together.
+    let (one, two) = pair(Registration::Open).await;
+    let login = "guessed@example.com";
+    one.signup(login).await;
+    for srv in [&one, &one, &two] {
+        let bad = Session::login(srv.client(), login, "wrong passphrase", device("x")).await;
+        assert_eq!(bad.err().unwrap().code(), Some("invalid_credentials"));
+    }
+    for srv in [&one, &two] {
+        let locked = Session::login(srv.client(), login, PASS, device("x")).await;
+        assert_eq!(locked.err().unwrap().code(), Some("rate_limited"));
+    }
+
+    // So do wrong invite codes.
+    let (one, two) = pair(Registration::Invite).await;
+    let signup = |srv: &TestServer, invite: &str| {
+        let client = srv.client();
+        let req = SignupRequest {
+            login: format!("inv-{}@example.com", uuid::Uuid::new_v4().simple()),
+            salt: vec![0; 16],
+            kdf: KdfParams {
+                m_cost: 64 * 1024,
+                t_cost: 3,
+                p_cost: 1,
+            },
+            auth_key: vec![1; 32],
+            wrapped_ak: vec![2; 73],
+            wrapped_ak_recovery: vec![3; 73],
+            recovery_auth_key: vec![4; 32],
+            invite: Some(invite.to_owned()),
+        };
+        async move {
+            client
+                .signup(&req)
+                .await
+                .map(drop)
+                .map_err(|e| e.code().map(str::to_owned))
+        }
+    };
+    for srv in [&one, &two, &two] {
+        assert_eq!(
+            signup(srv, "made-up").await,
+            Err(Some("invalid_invite".into()))
+        );
+    }
+    let code = ubs_server::admin::create_invites(&one.store(), SECRET, 1, 7)
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        signup(&one, &code).await,
+        Err(Some("rate_limited".into())),
+        "even a valid code waits out the minute"
+    );
 }
 
 async fn push_close(ws: &mut Ws) -> (u16, String) {

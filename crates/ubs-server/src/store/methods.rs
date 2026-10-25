@@ -208,6 +208,11 @@ methods! {
         read start_account_epoch = StartAccountEpoch(login: &str) -> bool;
     }
 
+    ThrottleStore {
+        read throttle_take = ThrottleTake(key: &str, max: u32) -> bool;
+        read throttle_give_back = ThrottleGiveBack(key: &str) -> ();
+    }
+
     MoveStore {
         read set_frozen = SetFrozen(login: &str, frozen: bool) -> bool;
         read export_account = ExportAccount(login: &str) -> Option<AccountExport>;

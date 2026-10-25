@@ -45,6 +45,7 @@ pub async fn run(url: &str, token: &str) -> Vec<Check> {
         "exports import back exactly, frozen" => export_import,
         "a frozen account refuses writes, not reads" => frozen,
         "moved accounts send their tokens on" => moved,
+        "attempts count per key until given back" => throttles,
         "events reach every follower, tagged with the writer" => events,
     }
     checks
@@ -712,6 +713,34 @@ async fn moved(t: &Tester) -> Outcome {
             .value
             .is_none(),
         "the account is still here"
+    );
+    Ok(())
+}
+
+async fn throttles(t: &Tester) -> Outcome {
+    // Fresh keys, so a rerun against a long-lived store starts from zero.
+    let key = format!("conformance:{}", Uuid::new_v4());
+    let other = format!("conformance:{}", Uuid::new_v4());
+    let take = |key: &str| {
+        t.ok(call::ThrottleTake {
+            key: key.to_owned(),
+            max: 3,
+        })
+    };
+    for n in 1..=3 {
+        ensure!(take(&key).await?.value, "attempt {n} of 3 was refused");
+    }
+    ensure!(!take(&key).await?.value, "a fourth attempt was let through");
+    ensure!(take(&other).await?.value, "another key was refused");
+    // Giving one back frees exactly one attempt.
+    t.ok(call::ThrottleGiveBack { key: key.clone() }).await?;
+    ensure!(
+        take(&key).await?.value,
+        "a given-back attempt was not freed"
+    );
+    ensure!(
+        !take(&key).await?.value,
+        "giving back freed more than one attempt"
     );
     Ok(())
 }

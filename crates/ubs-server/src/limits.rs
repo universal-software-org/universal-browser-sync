@@ -3,12 +3,16 @@
 //! Unauthenticated endpoints that cost the server an Argon2 hash or create
 //! state (sign-up, login, recovery, joining a pairing) get a strict limit;
 //! everything else a generous one, which mostly stops runaway clients.
+//!
+//! These limits protect this server, so each server keeps its own. The caps on
+//! guessing (failed logins per login, wrong invite codes overall) must hold
+//! however many servers share the store, so they live in the store: see
+//! [`take_attempt`].
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderValue, Method, header};
@@ -19,12 +23,11 @@ use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 
 use crate::AppState;
 use crate::error::ApiError;
+use crate::store::{Store, ThrottleStore};
 
 pub struct RateLimits {
     auth: DefaultKeyedRateLimiter<IpAddr>,
     general: DefaultKeyedRateLimiter<IpAddr>,
-    pub logins: LoginThrottle,
-    pub invites: InviteThrottle,
     max_pending_push: usize,
     /// Push connections per address that haven't authenticated yet.
     pending_push: Mutex<HashMap<IpAddr, usize>>,
@@ -34,16 +37,12 @@ impl RateLimits {
     pub fn new(
         auth_per_minute: u32,
         general_per_minute: u32,
-        login_failures_per_minute: u32,
-        invite_failures_per_minute: u32,
         max_unauthenticated_push_per_address: usize,
     ) -> Arc<Self> {
         let quota = |n: u32| Quota::per_minute(NonZeroU32::new(n.max(1)).expect("nonzero"));
         Arc::new(RateLimits {
             auth: RateLimiter::keyed(quota(auth_per_minute)),
             general: RateLimiter::keyed(quota(general_per_minute)),
-            logins: LoginThrottle::new(login_failures_per_minute),
-            invites: InviteThrottle::new(invite_failures_per_minute),
             max_pending_push: max_unauthenticated_push_per_address.max(1),
             pending_push: Mutex::default(),
         })
@@ -68,66 +67,16 @@ impl RateLimits {
     pub fn prune(&self) {
         self.auth.retain_recent();
         self.general.retain_recent();
-        self.logins.prune();
     }
 }
 
-const THROTTLE_WINDOW: Duration = Duration::from_secs(60);
-/// Bound on tracked keys, so a flood of made-up logins can't grow the map without limit.
-const THROTTLE_MAX_KEYS: usize = 100_000;
-
-/// Limits password attempts per login, whatever addresses they come from.
-/// The per-IP limits above can't stop guessing spread over many addresses.
-///
-/// Attempts that succeed are not held against the login, and a key is tracked whether or not the login exists,
-/// so the throttle reveals nothing about which accounts do. The cost is that
-/// someone can keep a victim's login throttled by failing on purpose; a minute
-/// per ten attempts is the price of capping guessing.
-pub struct LoginThrottle {
-    max_failures: u32,
-    failures: Mutex<HashMap<String, (u32, Instant)>>,
-}
-
-impl LoginThrottle {
-    pub fn new(max_failures_per_minute: u32) -> Self {
-        LoginThrottle {
-            max_failures: max_failures_per_minute.max(1),
-            failures: Mutex::default(),
-        }
-    }
-
-    /// Reserves an attempt for `key`, refusing once the window's attempts are used
-    /// up. Counting here, before the slow hash check, is what stops parallel
-    /// guesses from all passing a check that only looks at earlier failures.
-    /// A success gives the reservation back through `succeeded`.
-    pub fn check(&self, key: &str) -> Result<(), ApiError> {
-        let mut map = self.failures.lock().expect("throttle lock");
-        if map.len() >= THROTTLE_MAX_KEYS && !map.contains_key(key) {
-            map.retain(|_, (_, since)| since.elapsed() < THROTTLE_WINDOW);
-            if map.len() >= THROTTLE_MAX_KEYS {
-                return Err(ApiError::RateLimited);
-            }
-        }
-        let entry = map.entry(key.to_owned()).or_insert((0, Instant::now()));
-        if entry.1.elapsed() >= THROTTLE_WINDOW {
-            *entry = (0, Instant::now());
-        }
-        if entry.0 >= self.max_failures {
-            return Err(ApiError::RateLimited);
-        }
-        entry.0 += 1;
+/// Reserves an attempt under `key` in the store's throttle, shared by every
+/// server on the store, refusing once `max` are used this minute.
+pub async fn take_attempt(store: &Store, key: &str, max: u32) -> Result<(), ApiError> {
+    if store.throttle_take(key, max).await? {
         Ok(())
-    }
-
-    pub fn succeeded(&self, key: &str) {
-        self.failures.lock().expect("throttle lock").remove(key);
-    }
-
-    fn prune(&self) {
-        self.failures
-            .lock()
-            .expect("throttle lock")
-            .retain(|_, (_, since)| since.elapsed() < THROTTLE_WINDOW);
+    } else {
+        Err(ApiError::RateLimited)
     }
 }
 
@@ -150,44 +99,6 @@ impl Drop for PendingPush {
                 pending.remove(&self.ip);
             }
         }
-    }
-}
-
-/// Caps wrong invite codes across the whole server, whatever addresses they
-/// come from: the per-address limits can't stop guessing spread over a botnet,
-/// and invite codes are short. Someone failing on purpose can hold up sign-ups
-/// for the rest of the minute; existing accounts are unaffected.
-pub struct InviteThrottle {
-    max_failures: u32,
-    window: Mutex<(Instant, u32)>,
-}
-
-impl InviteThrottle {
-    pub fn new(max_failures_per_minute: u32) -> Self {
-        InviteThrottle {
-            max_failures: max_failures_per_minute.max(1),
-            window: Mutex::new((Instant::now(), 0)),
-        }
-    }
-
-    /// Reserves an attempt, refusing once this minute's are used up. Counting
-    /// before the code is checked stops parallel guesses from all getting in.
-    pub fn check(&self) -> Result<(), ApiError> {
-        let mut w = self.window.lock().expect("invite throttle lock");
-        if w.0.elapsed() >= THROTTLE_WINDOW {
-            *w = (Instant::now(), 0);
-        }
-        if w.1 >= self.max_failures {
-            return Err(ApiError::RateLimited);
-        }
-        w.1 += 1;
-        Ok(())
-    }
-
-    /// Gives back the attempt of a code that was valid.
-    pub fn succeeded(&self) {
-        let mut w = self.window.lock().expect("invite throttle lock");
-        w.1 = w.1.saturating_sub(1);
     }
 }
 
@@ -315,56 +226,5 @@ mod tests {
             ip("203.0.113.7"),
             "mapped IPv4 is limited as IPv4"
         );
-    }
-
-    #[test]
-    fn login_throttle_counts_failures_per_key() {
-        let t = LoginThrottle::new(3);
-        for _ in 0..3 {
-            assert!(t.check("a").is_ok());
-        }
-        assert!(t.check("a").is_err());
-        assert!(t.check("b").is_ok(), "other logins are unaffected");
-        t.succeeded("a");
-        assert!(t.check("a").is_ok());
-    }
-
-    #[test]
-    fn invite_throttle_counts_only_wrong_codes() {
-        let t = InviteThrottle::new(2);
-        for _ in 0..5 {
-            t.check().unwrap();
-            t.succeeded(); // a valid code costs nothing
-        }
-        t.check().unwrap();
-        t.check().unwrap();
-        assert!(matches!(t.check(), Err(ApiError::RateLimited)));
-        // A new window starts after a minute.
-        let mut w = t.window.lock().unwrap();
-        w.0 =
-            w.0.checked_sub(THROTTLE_WINDOW)
-                .expect("uptime over a minute");
-        drop(w);
-        assert!(t.check().is_ok());
-    }
-
-    #[test]
-    fn login_throttle_bounds_tracked_keys() {
-        let t = LoginThrottle::new(3);
-        for i in 0..THROTTLE_MAX_KEYS {
-            t.check(&i.to_string()).unwrap();
-        }
-        // A flood of made-up logins can't grow the map; known keys still work.
-        assert!(matches!(t.check("new"), Err(ApiError::RateLimited)));
-        assert!(t.check("0").is_ok());
-        // Once the window has passed, pruning frees the space again.
-        for (_, since) in t.failures.lock().unwrap().values_mut() {
-            *since = since
-                .checked_sub(THROTTLE_WINDOW)
-                .expect("uptime over a minute");
-        }
-        t.prune();
-        assert!(t.failures.lock().unwrap().is_empty());
-        assert!(t.check("new").is_ok());
     }
 }

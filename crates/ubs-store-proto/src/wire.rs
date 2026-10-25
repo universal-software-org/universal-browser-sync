@@ -435,7 +435,8 @@ pub mod call {
         /// Whether the database answers.
         Ping = "ping" {} -> bool;
         Totals = "totals" {} -> super::Totals;
-        /// Deletes expired records, commands, pairing channels and invites, and old tombstones.
+        /// Deletes expired records, commands, pairing channels and invites, and
+        /// old tombstones, and forgets throttle windows that have passed.
         Purge = "purge" {} -> PurgeReport;
         InsertInvite = "insert_invite" {
             #[serde(with = "serde_bytes")] code_hash: Vec<u8>,
@@ -448,6 +449,12 @@ pub mod call {
         /// (or is new); with `restored`, regardless.
         StartSyncEpoch = "start_sync_epoch" { restored: bool } -> bool;
         StartAccountEpoch = "start_account_epoch" { login: String } -> bool;
+
+        // ---- throttles (see `rules::Throttle`) ----
+        /// Reserves an attempt under `key`; false once `max` are used this minute.
+        ThrottleTake = "throttle_take" { key: String, max: u32 } -> bool;
+        /// Returns an attempt that succeeded, so only failures count against `key`.
+        ThrottleGiveBack = "throttle_give_back" { key: String } -> ();
 
         // ---- moving accounts ----
         SetFrozen = "set_frozen" { login: String, frozen: bool } -> bool;

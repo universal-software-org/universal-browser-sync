@@ -355,6 +355,15 @@ pub trait MoveStore {
     ) -> impl Future<Output = ApiResult<Committed<bool>>> + Send;
 }
 
+/// Attempt counters shared by every server on the store (see
+/// [`rules::Throttle`]): failed logins per login, wrong invite codes overall.
+pub trait ThrottleStore {
+    /// Reserves an attempt under `key`; false once `max` are used this minute.
+    fn throttle_take(&self, key: &str, max: u32) -> impl Future<Output = ApiResult<bool>> + Send;
+    /// Returns an attempt that succeeded, so only failures count against `key`.
+    fn throttle_give_back(&self, key: &str) -> impl Future<Output = ApiResult<()>> + Send;
+}
+
 /// Everything a storage backend provides.
 pub trait Backend:
     AccountStore
@@ -364,6 +373,7 @@ pub trait Backend:
     + PairingStore
     + OpsStore
     + MoveStore
+    + ThrottleStore
     + Clone
     + Send
     + Sync
@@ -379,6 +389,7 @@ impl<T> Backend for T where
         + PairingStore
         + OpsStore
         + MoveStore
+        + ThrottleStore
         + Clone
         + Send
         + Sync

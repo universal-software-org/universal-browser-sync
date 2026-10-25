@@ -35,6 +35,7 @@ impl OpsStore for SqliteStore {
     }
 
     async fn purge(&self) -> ApiResult<PurgeReport> {
+        self.throttle.prune();
         let now = now_ms();
         let tombstones_before = now - i64::from(TOMBSTONE_RETENTION_DAYS) * 24 * 3600 * 1000;
         let mut report = PurgeReport::default();

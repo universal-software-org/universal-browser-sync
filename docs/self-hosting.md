@@ -90,12 +90,12 @@ backups are in the `backups` folder beside it.
 | `UBS_CELL_ID` | `c1` | Which cell this server is, `c1` to `c1023`. Leave it alone unless several servers sit behind a router; every device token starts with it. |
 | `UBS_REGISTRATION` | `open` (`invite` with compose) | `open`, `invite` (needs a code) or `closed` (existing accounts only). With `open`, a taken login is reported at sign-up, so account existence can't be hidden. The extension asks for an invite code only when the server is invite-only. |
 | `UBS_INVITE_CODES` | none | Reusable invite codes, comma-separated, accepted besides single-use ones when `UBS_REGISTRATION=invite`. At least 12 characters each; see [Invite codes](#invite-codes). |
-| `UBS_INVITE_FAILURES_PER_MIN` | `60` | Wrong invite codes per minute across the whole server, from any address. Past it, sign-ups wait for the rest of the minute. |
+| `UBS_INVITE_FAILURES_PER_MIN` | `60` | Wrong invite codes per minute across the whole server (every server sharing a remote store), from any address. Past it, sign-ups wait for the rest of the minute. |
 | `UBS_QUOTA_MIB` | `100` | Default storage per account. |
 | `UBS_TRUST_PROXY` | off | Take client IPs from `X-Forwarded-For`. Turn on only behind a proxy that sets it (compose does), and never with the app port reachable directly: clients could then pick their own rate-limit key. |
 | `UBS_AUTH_RATE_PER_MIN` | `30` | Per-IP limit on sign-up, login, recovery and joining a pairing. |
 | `UBS_RATE_PER_MIN` | `1200` | Per-IP limit on everything else. IPv6 clients are limited per /64. |
-| `UBS_LOGIN_FAILURES_PER_MIN` | `10` | Failed passphrase or recovery checks per login per minute; further attempts are refused until the minute is up, from any address. |
+| `UBS_LOGIN_FAILURES_PER_MIN` | `10` | Failed passphrase or recovery checks per login per minute, counted across every server sharing a remote store; further attempts are refused until the minute is up, from any address. |
 | `UBS_METRICS_BIND` | off | Address for Prometheus `/metrics`. Keep it private. |
 | `UBS_ADMIN_BIND` | off | Address for the admin API, which moves accounts between servers (see [Moving an account](#moving-an-account)). Keep it private. |
 | `UBS_ADMIN_TOKEN` | none | At least 32 characters; the admin API's bearer token. Required with `UBS_ADMIN_BIND`. |
@@ -274,7 +274,8 @@ How many users one server holds, what runs out first and what to tune is in
   connections, so with `UBS_STORE=sqlite` the server doesn't run as several
   replicas. Scale it up (faster disk and CPUs), or out: in cells behind a
   router, or as stateless servers in front of a storage service
-  (`UBS_STORE=remote`), where each keeps its own rate limits.
+  (`UBS_STORE=remote`), where each keeps its own per-address rate limits and
+  the store counts failed logins and wrong invite codes for all of them.
 - **Quotas** count each record's payload plus 128 bytes, so empty tombstones
   are not free and an account cannot fill the database with them.
 - **Rate limits** are per client address and kept in memory. Behind a load

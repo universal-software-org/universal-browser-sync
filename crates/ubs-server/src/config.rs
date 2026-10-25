@@ -50,9 +50,10 @@ pub struct Limits {
     /// Requests per minute per client IP to everything else.
     pub requests_per_minute: u32,
     /// Failed logins, recoveries and password checks per login (or account) per
-    /// minute before further attempts are refused until the minute is up.
+    /// minute, across every server sharing the store, before further attempts
+    /// are refused until the minute is up.
     pub login_failures_per_minute: u32,
-    /// Wrong invite codes per minute across the whole server.
+    /// Wrong invite codes per minute across every server sharing the store.
     pub invite_failures_per_minute: u32,
 }
 
