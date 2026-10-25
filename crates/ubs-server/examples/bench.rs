@@ -46,6 +46,7 @@ async fn main() -> anyhow::Result<()> {
         let meta = DeviceMeta {
             name: format!("bench {i}"),
             browser: Browser::Firefox,
+            files: false,
         };
         sessions.push(
             Session::signup(Client::new(&url), &login, "bench passphrase", meta)

@@ -86,6 +86,15 @@ interface Protocol {
   joinPoll: { req: object; res: { state: 'waiting' | 'done' | 'gone' | 'none'; sas?: string } };
   joinCancel: { req: object; res: object };
   setSettings: { req: { settings: CollectionSettings }; res: CollectionSettings };
+  /** Lets the account's other devices send files here, or stops them. Ask for `downloads` first. */
+  setReceiveFiles: { req: { enabled: boolean }; res: object };
+  /**
+   * Sends files a page put in the outbox (`lib/file-store.ts`) to a device that accepts them.
+   * Answers at once; `fileTransfersItem` follows the uploads. Sending an ID again retries it.
+   */
+  sendFiles: { req: { deviceId: string; fileIds: string[] }; res: object };
+  /** Forgets finished and failed transfers, and the files of failed ones. */
+  clearFileTransfers: { req: object; res: object };
   /** Other devices' open tabs, fetched fresh each time. Any of these views may come back stale, with `error`. */
   browseTabs: { req: object; res: TabsView };
   /** The account's bookmarks, kept in the background's memory; each call fetches only what changed. */

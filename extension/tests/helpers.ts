@@ -36,7 +36,12 @@ export function freeze(login: string, frozen = true): Promise<Response> {
 /** Changes an account's limits: fields left out stay, `null` resets one to the server's default. */
 export function setLimits(
   login: string,
-  limits: { quota_bytes?: number | null; denied_collections?: string[] | null; retention_days?: number | null },
+  limits: {
+    quota_bytes?: number | null;
+    denied_collections?: string[] | null;
+    retention_days?: number | null;
+    max_file_bytes?: number | null;
+  },
 ): Promise<Response> {
   return admin('PUT', `/accounts/${encodeURIComponent(login)}/limits`, JSON.stringify(limits), 'application/json');
 }

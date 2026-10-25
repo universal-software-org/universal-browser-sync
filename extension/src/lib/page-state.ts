@@ -42,13 +42,15 @@ export interface AccountLimits {
   deniedCollections: string[];
   /** The longest the server keeps a record, in days. */
   retentionDays: number;
+  /** The largest file a device may send; 0 when this account can't send files. */
+  maxFileBytes: number;
   /** When they were fetched (ms); 0 to fetch them on the next sync. */
   fetchedAt: number;
 }
 
 /** The account's limits, as the server last gave them. */
 export const accountLimitsItem = storage.defineItem<AccountLimits>('local:accountLimits', {
-  fallback: { deniedCollections: [], retentionDays: 90, fetchedAt: 0 },
+  fallback: { deniedCollections: [], retentionDays: 90, maxFileBytes: 0, fetchedAt: 0 },
 });
 
 export interface LastSync {
@@ -64,3 +66,25 @@ export const lastSyncItem = storage.defineItem<LastSync | null>('local:lastSync'
 
 /** The account's devices as last fetched from the server. */
 export const devicesItem = storage.defineItem<DeviceInfo[]>('local:devices', { fallback: [] });
+
+/** This device lets the account's other devices send it files, saved straight to Downloads. */
+export const receiveFilesItem = storage.defineItem<boolean>('local:receiveFiles', { fallback: false });
+
+/** A file this device is sending, or sent this browser session. */
+export interface FileTransfer {
+  /** The file's entry in the outbox (see `lib/file-store.ts`), kept until it is sent. */
+  id: string;
+  name: string;
+  size: number;
+  deviceId: string;
+  deviceName: string;
+  /** Plaintext bytes uploaded so far. */
+  sentBytes: number;
+  state: 'waiting' | 'sending' | 'sent' | 'failed';
+  error?: string;
+  /** When it was chosen (ms). */
+  at: number;
+}
+
+/** Newest first. In session storage: the list only says how this session's sends went. */
+export const fileTransfersItem = storage.defineItem<FileTransfer[]>('session:fileTransfers', { fallback: [] });

@@ -1,7 +1,9 @@
-// View-only Open tabs | History | Bookmarks tabs, shared by the popup and the settings page.
+// View-only Open tabs | History | Bookmarks tabs, shared by the popup and the settings page, and
+// a Files tab to send files when another device accepts them.
 //
-// All three are the account's copy, fetched on demand by the background (see background/browse.ts),
-// so they show other devices' data even where this browser doesn't sync that collection.
+// The view-only three are the account's copy, fetched on demand by the background (see
+// background/browse.ts), so they show other devices' data even where this browser doesn't sync
+// that collection.
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { browser } from 'wxt/browser';
@@ -9,13 +11,14 @@ import { browser } from 'wxt/browser';
 import type { BookmarkView, HistoryView } from '@/background/browse';
 import { isSyncableUrl } from '@/collections/tabs';
 import { send } from '@/lib/messages';
-import { devicesItem } from '@/lib/page-state';
+import { accountLimitsItem, devicesItem } from '@/lib/page-state';
 import { Tabs } from '@/ui/components';
 import { errorMessage, useAsync, useStorageItem } from '@/ui/hooks';
+import { SendFiles } from '@/ui/send-files';
 import { timeAgo, useNow } from '@/ui/time';
 
 export type DataView = 'tabs' | 'history' | 'bookmarks';
-type View = DataView | 'options' | 'about';
+type View = DataView | 'files' | 'options' | 'about';
 const DATA_LABELS: Record<DataView, string> = { tabs: 'Open tabs', history: 'History', bookmarks: 'Bookmarks' };
 /** Nothing here changes the data it shows; each tab says so. */
 const VIEW_ONLY = 'View only';
@@ -34,21 +37,27 @@ export interface DataViewsProps {
 
 /** The tab bar and its panels. Each panel loads the first time it opens and stays loaded. */
 export function DataViews(props: DataViewsProps) {
+  // Files shows while some other device accepts them, and the account may send them.
+  const maxFileBytes = useStorageItem(accountLimitsItem)?.maxFileBytes ?? 0;
+  const devices = useStorageItem(devicesItem) ?? [];
+  const canSendFiles = props.unlocked && maxFileBytes > 0 && devices.some((d) => !d.current && d.receivesFiles);
   const labels: Partial<Record<View, string>> = {
     ...(props.options && { options: 'Options' }),
     ...DATA_LABELS,
+    ...(canSendFiles && { files: 'Files' }),
     ...(props.about && { about: 'About' }),
   };
   const views = Object.keys(labels) as View[];
-  const [view, setView] = useState<View>(() =>
-    props.initial && Object.hasOwn(labels, props.initial) ? (props.initial as View) : views[0]!,
-  );
+  // Kept while hidden (Files, until the device list loads), and shown again if it comes back.
+  const [chosen, setView] = useState<View>(() => (props.initial as View | null) ?? views[0]!);
+  const view = Object.hasOwn(labels, chosen) ? chosen : views[0]!;
   const visited = useRef(new Set<View>()).current;
   visited.add(view);
 
   const panel = (v: View): ComponentChildren => {
     if (v === 'options') return props.options;
     if (v === 'about') return props.about;
+    if (v === 'files') return <SendFiles />;
     if (!props.unlocked) return <p class="muted">Unlock to see your {v === 'tabs' ? 'open tabs' : v}.</p>;
     if (v === 'tabs') return <OpenTabs />;
     if (v === 'bookmarks') return <Bookmarks />;

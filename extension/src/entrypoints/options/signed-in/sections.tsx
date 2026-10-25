@@ -4,10 +4,11 @@ import { browser } from 'wxt/browser';
 
 import { type SignedInStatus, send } from '@/lib/messages';
 import { historyWindowMs } from '@/collections/history';
-import { accountLimitsItem, lastSyncItem } from '@/lib/page-state';
+import { accountLimitsItem, lastSyncItem, receiveFilesItem } from '@/lib/page-state';
 import type { CollectionSettings } from '@/lib/storage';
 import { Form } from '@/ui/components';
 import { errorMessage, useAsync, useBusy, useStorageItem } from '@/ui/hooks';
+import { formatSize } from '@/ui/size';
 
 import { useApp } from '../context';
 import { PassphraseStrength, checkNewPassphrase } from '../passphrase';
@@ -136,6 +137,70 @@ export function CollectionToggles() {
   );
 }
 
+/** Lets the account's other devices send files here; they go straight to Downloads. */
+export function ReceiveFiles() {
+  const limits = useStorageItem(accountLimitsItem);
+  const stored = useStorageItem(receiveFilesItem);
+  // The click, shown at once while it saves; the stored value after.
+  const [clicked, setClicked] = useState<boolean>();
+  const enabled = clicked ?? stored;
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const maxFileBytes = limits?.maxFileBytes ?? 0;
+  // Unknown until the limits are first fetched (the Usage section asks).
+  const known = (limits?.fetchedAt ?? 0) > 0;
+  const off = known && maxFileBytes <= 0;
+
+  const toggle = async (box: HTMLInputElement) => {
+    const on = box.checked;
+    setError('');
+    setBusy(true);
+    setClicked(on);
+    try {
+      // permissions.request must be the first await, inside the click's user gesture.
+      if (on && !(await browser.permissions.request({ permissions: ['downloads'] }))) {
+        throw new Error('Permission to save downloads was denied');
+      }
+      await send('setReceiveFiles', { enabled: on });
+      // Given back when turned off; development builds list it as required, so that is refused.
+      if (!on) await browser.permissions.remove({ permissions: ['downloads'] }).catch(() => false);
+    } catch (err) {
+      box.checked = !on;
+      setError(errorMessage(err));
+    } finally {
+      setClicked(undefined);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <fieldset class="stack">
+      <legend>Files</legend>
+      <label class="check">
+        <input
+          type="checkbox"
+          checked={enabled === true && !off}
+          disabled={busy || off || !known || enabled === undefined}
+          onChange={(e) => void toggle(e.currentTarget)}
+        />
+        Receive files on this device
+      </label>
+      {off ? (
+        <div class="muted">This server doesn't allow sending files.</div>
+      ) : (
+        <div class="muted">
+          {`Your other devices can send files${maxFileBytes > 0 ? ` up to ${formatSize(maxFileBytes)}` : ''} here. `}
+          They're saved to your Downloads folder as soon as they arrive, so only turn this on if you trust all your
+          signed-in devices.
+        </div>
+      )}
+      <div class="error" role="alert">
+        {error}
+      </div>
+    </fieldset>
+  );
+}
+
 export function ChangePassphrase({ login, serverUrl }: { login: string; serverUrl: string }) {
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
@@ -207,10 +272,6 @@ export function ChangePassphrase({ login, serverUrl }: { login: string; serverUr
     </details>
   );
 }
-
-/** KiB below a MiB, so a first few bookmarks or tabs don't read as nothing. */
-const formatSize = (bytes: number) =>
-  bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KiB` : `${Number((bytes / 1024 / 1024).toFixed(1))} MiB`;
 
 export function Usage() {
   // Reloads after each sync, which is when the usage changes (a collection turned on uploads).

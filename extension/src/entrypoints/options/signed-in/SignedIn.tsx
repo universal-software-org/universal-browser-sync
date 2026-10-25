@@ -9,7 +9,7 @@ import { ServerField } from '../fields';
 import { About } from './About';
 import { AddDevice } from './AddDevice';
 import { Devices } from './Devices';
-import { ChangePassphrase, CollectionToggles, DeleteAccount, StaySignedIn, Usage } from './sections';
+import { ChangePassphrase, CollectionToggles, DeleteAccount, ReceiveFiles, StaySignedIn, Usage } from './sections';
 
 /** Draws at once; each section then loads its own data, all at the same time. */
 export function SignedIn(props: { status: SignedInStatus; onStatus: (status: SignedInStatus) => void }) {
@@ -24,6 +24,7 @@ export function SignedIn(props: { status: SignedInStatus; onStatus: (status: Sig
       {!unlocked && <div class="muted">Locked — unlock from the toolbar button.</div>}
       <StaySignedIn status={status} onStatus={onStatus} unlocked={unlocked} />
       <CollectionToggles />
+      <ReceiveFiles />
       {unlocked && <AddDevice onAdded={() => setAddedAt(Date.now())} />}
       {unlocked && <Devices status={status} onStatus={onStatus} addedAt={addedAt} />}
       {unlocked && <ChangePassphrase login={status.login} serverUrl={status.serverUrl} />}

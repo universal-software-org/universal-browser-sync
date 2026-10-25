@@ -57,7 +57,7 @@ enum AdminCommand {
         days: u32,
     },
     /// Change an account's limits. Each takes a value, or `default` for the
-    /// server's (UBS_QUOTA_MIB, UBS_DENY_COLLECTIONS, UBS_RETENTION_DAYS).
+    /// server's (UBS_QUOTA_MIB, UBS_DENY_COLLECTIONS, UBS_RETENTION_DAYS, UBS_MAX_FILE_MIB).
     SetLimits {
         login: String,
         /// Storage quota in MiB.
@@ -69,6 +69,9 @@ enum AdminCommand {
         /// The longest a record may be kept, in days.
         #[arg(long)]
         retention_days: Option<String>,
+        /// The largest file a device may send, in MiB (at most 2048); 0 turns files off.
+        #[arg(long)]
+        max_file_mib: Option<String>,
     },
     /// List accounts with device counts and storage use.
     ListAccounts,
@@ -195,6 +198,10 @@ struct ServeArgs {
     /// The longest a record is kept unless set per account, in days.
     #[arg(long, env = "UBS_RETENTION_DAYS", default_value_t = 90)]
     retention_days: u32,
+    /// The largest file a device may send unless set per account, in MiB (at most 2048).
+    /// 0 turns sending files off. Files waiting for their device count against the quota.
+    #[arg(long, env = "UBS_MAX_FILE_MIB", default_value = "25", value_parser = parse_file_mib)]
+    max_file_mib: i64,
     /// Trust X-Forwarded-For for client IPs. Only behind a reverse proxy that sets it.
     #[arg(long, env = "UBS_TRUST_PROXY")]
     trust_proxy: bool,
@@ -270,6 +277,16 @@ fn limit_change<T>(
     })
 }
 
+/// A file size limit in MiB: 0 (no files) up to the ceiling.
+fn parse_file_mib(s: &str) -> Result<i64, String> {
+    let mib: i64 = s.trim().parse().map_err(|e| format!("{e}"))?;
+    let ceiling = ubs_server::store::rules::MAX_FILE_BYTES_CEILING / (1024 * 1024);
+    if !(0..=ceiling).contains(&mib) {
+        return Err(format!("must be 0 to {ceiling} MiB"));
+    }
+    Ok(mib)
+}
+
 /// Comma-separated collection names; empty for none.
 fn parse_collections(list: &str) -> anyhow::Result<Vec<String>> {
     list.split(',')
@@ -304,30 +321,35 @@ async fn run_admin(
             quota_mib,
             deny,
             retention_days,
+            max_file_mib,
         } => {
             let change = LimitsChange {
                 quota_bytes: limit_change(quota_mib, |s| Ok(s.parse::<i64>()? * 1024 * 1024))?,
                 denied_collections: limit_change(deny, parse_collections)?,
                 retention_days: limit_change(retention_days, |s| Ok(s.parse()?))?,
+                max_file_bytes: limit_change(max_file_mib, |s| {
+                    Ok(parse_file_mib(s).map_err(anyhow::Error::msg)? * 1024 * 1024)
+                })?,
             };
             admin::set_limits(db, &login, &change).await?;
         }
         AdminCommand::ListAccounts => {
             println!(
-                "{:<40} {:>7} {:>12} {:>12} {:>16} {:>9}  created",
-                "login", "devices", "used MiB", "quota MiB", "denied", "retention"
+                "{:<40} {:>7} {:>12} {:>12} {:>16} {:>9} {:>12}  created",
+                "login", "devices", "used MiB", "quota MiB", "denied", "retention", "max file MiB"
             );
             for a in admin::list_accounts(db).await? {
                 let mib = |b: i64| format!("{:.1}", b as f64 / 1048576.0);
                 let or_default = |v: Option<String>| v.unwrap_or_else(|| "default".into());
                 println!(
-                    "{:<40} {:>7} {:>12} {:>12} {:>16} {:>9}  {}",
+                    "{:<40} {:>7} {:>12} {:>12} {:>16} {:>9} {:>12}  {}",
                     a.login,
                     a.devices,
                     mib(a.used_bytes),
                     or_default(a.limits.quota_bytes.map(mib)),
                     or_default(a.limits.denied_collections.map(|d| d.join(","))),
                     or_default(a.limits.retention_days.map(|d| d.to_string())),
+                    or_default(a.limits.max_file_bytes.map(mib)),
                     a.created
                 );
             }
@@ -444,6 +466,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
                 quota_bytes: args.quota_mib * 1024 * 1024,
                 denied_collections: parse_collections(&args.deny_collections.join(","))?,
                 retention_days: args.retention_days,
+                max_file_bytes: args.max_file_mib * 1024 * 1024,
             },
             auth_requests_per_minute: args.auth_rate_per_min,
             requests_per_minute: args.rate_per_min,

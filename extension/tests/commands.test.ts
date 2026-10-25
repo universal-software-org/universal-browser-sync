@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { CommandProcessor, type OpenTabCommand, encryptCommand, parseOpenTab, sendTab } from '@/sync/commands';
+import {
+  CommandProcessor,
+  MAX_FILE_BYTES,
+  type OpenTabCommand,
+  encryptCommand,
+  parseFile,
+  parseOpenTab,
+  sendTab,
+} from '@/sync/commands';
 
 import { ApiError } from '@/api/client';
 import type { QueuedCommand } from '@/lib/storage';
@@ -16,6 +24,7 @@ function receiver(device: TestDevice) {
     deviceId: device.deviceId,
     seen: memoryItem<string[]>([]),
     openTab: async (c) => void opened.push(c),
+    receiveFile: async () => {},
   });
   return { opened, processor };
 }
@@ -29,7 +38,7 @@ describe('send tab through the real server', () => {
     await sendTab(a.client, a.key, sender(a), b.deviceId, { url: 'https://example.com/article', title: 'Article' });
 
     const { opened, processor } = receiver(b);
-    expect(await processor.process()).toEqual({ opened: 1, rejected: 0 });
+    expect(await processor.process()).toEqual({ opened: 1, files: 0, rejected: 0 });
     expect(opened).toEqual([
       expect.objectContaining({
         url: 'https://example.com/article',
@@ -39,7 +48,7 @@ describe('send tab through the real server', () => {
       }),
     ]);
     expect(await b.client.commands()).toEqual([]);
-    expect(await processor.process()).toEqual({ opened: 0, rejected: 0 });
+    expect(await processor.process()).toEqual({ opened: 0, files: 0, rejected: 0 });
   });
 
   it('ignores a replayed command', async () => {
@@ -60,7 +69,7 @@ describe('send tab through the real server', () => {
     await a.client.sendCommand(b.deviceId, ciphertext);
 
     const { opened, processor } = receiver(b);
-    expect(await processor.process()).toEqual({ opened: 1, rejected: 1 });
+    expect(await processor.process()).toEqual({ opened: 1, files: 0, rejected: 1 });
     expect(opened).toHaveLength(1);
     expect(await b.client.commands()).toEqual([]);
   });
@@ -81,7 +90,7 @@ describe('send tab through the real server', () => {
     });
     await a.client.sendCommand(b.deviceId, forC);
     const { opened, processor } = receiver(b);
-    expect(await processor.process()).toEqual({ opened: 0, rejected: 1 });
+    expect(await processor.process()).toEqual({ opened: 0, files: 0, rejected: 1 });
     expect(opened).toEqual([]);
     expect(await b.client.commands()).toEqual([]); // acknowledged, so it doesn't loop
   });
@@ -121,6 +130,47 @@ describe('parseOpenTab', () => {
     ['not an object', 'openTab'],
   ])('rejects %s', (_, data) => {
     expect(parseOpenTab(data, now)).toBeNull();
+  });
+});
+
+describe('parseFile', () => {
+  const now = 1_700_000_000_000;
+  const valid = {
+    kind: 'file',
+    id: 'c1',
+    blobId: 'b1',
+    name: 'report.pdf',
+    size: 1234,
+    mime: 'application/pdf',
+    key: btoa('k'.repeat(32)),
+    senderDeviceId: 'd1',
+    senderName: 'Laptop',
+    sent: now,
+  };
+
+  it('accepts a well-formed file command', () => {
+    expect(parseFile(valid, now)).toEqual(valid);
+    expect(parseFile({ ...valid, size: 0 }, now)).toMatchObject({ size: 0 });
+    expect(parseFile({ ...valid, size: MAX_FILE_BYTES }, now)).not.toBeNull();
+  });
+
+  it.each([
+    ['another kind', { kind: 'openTab' }],
+    ['no blob', { blobId: '' }],
+    ['no name', { name: '' }],
+    ['a long name', { name: 'x'.repeat(256) }],
+    ['a negative size', { size: -1 }],
+    ['a fractional size', { size: 1.5 }],
+    ['a size over any server’s limit', { size: MAX_FILE_BYTES + 1 }],
+    ['a short key', { key: btoa('k'.repeat(16)) }],
+    ['an old command', { sent: now - 16 * 24 * 3600 * 1000 }],
+  ])('rejects %s', (_, change) => {
+    expect(parseFile({ ...valid, ...change }, now)).toBeNull();
+  });
+
+  it('is not taken for a tab, nor a tab for a file', () => {
+    expect(parseOpenTab(valid, now)).toBeNull();
+    expect(parseFile({ kind: 'openTab', id: 'x', url: 'https://example.com/', title: 'x', sent: now }, now)).toBeNull();
   });
 });
 

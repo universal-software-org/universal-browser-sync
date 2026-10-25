@@ -167,6 +167,24 @@ methods! {
         read ack_command = AckCommand(account_id: Uuid, device_id: Uuid, id: Uuid) -> bool;
     }
 
+    BlobStore {
+        read create_blob = CreateBlob(
+            blob: &NewBlob,
+            defaults: &DefaultLimits,
+            limits: BlobLimits
+        ) -> Uuid;
+        read put_blob_chunk = PutBlobChunk(
+            account_id: Uuid,
+            sender: Uuid,
+            blob_id: Uuid,
+            index: u32,
+            data: &[u8],
+            limits: BlobLimits
+        ) -> bool;
+        read get_blob_chunk = GetBlobChunk(device_id: Uuid, blob_id: Uuid, index: u32) -> Option<serde_bytes::ByteBuf>;
+        read delete_blob = DeleteBlob(account_id: Uuid, device_id: Uuid, blob_id: Uuid) -> bool;
+    }
+
     PairingStore {
         read offer_pairing = OfferPairing(
             id: &str,

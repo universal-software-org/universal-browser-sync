@@ -3,27 +3,32 @@
 // "Send to device" menu.
 import { browser } from 'wxt/browser';
 
-import { ApiError, pushUrl } from '@/api/client';
+import { ApiError, isNetworkError, pushUrl } from '@/api/client';
 import { isSyncableUrl } from '@/collections/tabs';
 import { type DeviceInfo, UNNAMED_DEVICE, openDevices } from '@/lib/device-meta';
 import { coalesce } from '@/lib/coalesce';
+import { outboxEntry, removeFromOutbox } from '@/lib/file-store';
 import type { Handlers } from '@/lib/messages';
+import { type FileTransfer, fileTransfersItem, receiveFilesItem } from '@/lib/page-state';
 import {
   accountItem,
   collectionSettingsItem,
   devicesItem,
   historyImportedItem,
+  pendingFilesItem,
   saveAccountLimits,
   seenCommandsItem,
   sendQueueItem,
 } from '@/lib/storage';
-import { CommandProcessor, type OpenTabCommand } from '@/sync/commands';
+import { CommandProcessor, type FileCommand, type OpenTabCommand } from '@/sync/commands';
+import { FileReceiver, sendFile } from '@/sync/files';
 import { SendQueue, sendOrQueue } from '@/sync/send-queue';
 
 import { AccountManager, type BrowserName, NotUnlockedError } from './account';
 import { BrowseCache } from './browse';
 import { JoinFlow, OfferFlow } from './pairing';
 import { PushChannel } from './push';
+import { canDownload, saveReceivedFile } from './downloads';
 import { checkServer } from './server';
 import { Syncer } from './sync';
 import { wipeLocalData } from './wipe';
@@ -32,6 +37,9 @@ type MenuContexts = NonNullable<Parameters<typeof browser.contextMenus.create>[0
 
 const MENU_ROOT = 'ubs-send';
 const NOTIFICATION_PREFIX = 'ubs-tab:';
+const FILE_NOTIFICATION_PREFIX = 'ubs-file:';
+/** Transfers listed at most; older finished ones are forgotten. */
+const MAX_TRANSFERS = 20;
 const CHANGE_DEBOUNCE_MS = 1_000;
 /**
  * After a lost connection, the catch-up sync waits up to this long, so a server
@@ -50,6 +58,10 @@ export class Controller {
   private changeTimer: ReturnType<typeof setTimeout> | undefined;
   /** Collections the push channel said changed, waiting for the debounce; empty means all. */
   private changed: Set<string> | undefined;
+  /** Files being sent, one after another. */
+  private uploads: Promise<void> = Promise.resolve();
+  /** Changes to `fileTransfersItem`, one at a time, so none is lost. */
+  private transferEdits: Promise<void> = Promise.resolve();
   private offer: OfferFlow | undefined;
   private joining:
     { flow: JoinFlow; serverUrl: string; deviceName: string; replaceLocal: boolean; accepted: boolean } | undefined;
@@ -81,8 +93,12 @@ export class Controller {
     void devicesItem.getValue().then((d) => this.rebuildMenus(d));
   }
 
-  /** Revoking history or bookmarks in the browser's own settings turns that collection off. */
+  /**
+   * Revoking history or bookmarks in the browser's own settings turns that collection off;
+   * revoking downloads turns receiving files off.
+   */
   private async onPermissionsRemoved(names: string[]): Promise<void> {
+    if (names.includes('downloads') && (await receiveFilesItem.getValue())) await this.setReceiveFiles(false);
     const current = await collectionSettingsItem.getValue();
     const next = {
       ...current,
@@ -330,7 +346,119 @@ export class Controller {
         const outcome = await sendOrQueue(client, this.sendQueue, key, account, deviceId, { url, title });
         return outcome === 'queued' ? { queued: true } : {};
       },
+      setReceiveFiles: async ({ enabled }) => {
+        if (enabled && !canDownload()) throw new Error('This browser doesn’t let extensions save files');
+        await this.setReceiveFiles(enabled);
+        return {};
+      },
+      sendFiles: async ({ deviceId, fileIds }) => {
+        await this.account.requireUnlocked();
+        const device = (await devicesItem.getValue()).find((d) => d.id === deviceId && !d.current);
+        if (!device?.receivesFiles) throw new Error(`${device?.name ?? 'That device'} doesn’t accept files`);
+        const entries = await Promise.all(fileIds.map((id) => outboxEntry(id)));
+        const now = Date.now();
+        const queued: FileTransfer[] = entries.flatMap((e) =>
+          e
+            ? [
+                {
+                  id: e.id,
+                  name: e.name,
+                  size: e.file.size,
+                  deviceId,
+                  deviceName: device.name,
+                  sentBytes: 0,
+                  state: 'waiting',
+                  at: now,
+                },
+              ]
+            : [],
+        );
+        await this.editTransfers((list) => [...queued, ...list.filter((t) => !fileIds.includes(t.id))]);
+        // Kept running after the page that asked closes; the list says how it goes.
+        this.uploads = this.uploads.then(() => this.uploadFiles(queued.map((t) => t.id)));
+        return {};
+      },
+      clearFileTransfers: async () => {
+        const list = await fileTransfersItem.getValue();
+        await removeFromOutbox(list.filter((t) => t.state === 'failed').map((t) => t.id));
+        await this.editTransfers((l) => l.filter((t) => t.state === 'waiting' || t.state === 'sending'));
+        return {};
+      },
     };
+  }
+
+  /** Saves the setting and tells the other devices, so they offer this one (or stop). */
+  private async setReceiveFiles(enabled: boolean): Promise<void> {
+    await receiveFilesItem.setValue(enabled);
+    try {
+      await this.account.uploadOwnDeviceMeta();
+      await this.refreshDevices();
+    } catch (err) {
+      // Locked or offline: the next device refresh repairs what was published.
+      if (!(err instanceof NotUnlockedError)) console.warn('[ubs] could not publish the files setting', err);
+    }
+    // Files that arrived meanwhile are saved, or refused if it was turned off.
+    void this.receiveFiles();
+  }
+
+  private editTransfers(edit: (list: FileTransfer[]) => FileTransfer[]): Promise<void> {
+    this.transferEdits = this.transferEdits.then(async () => {
+      const list = edit(await fileTransfersItem.getValue());
+      // Newest first; finished ones beyond the cap are forgotten.
+      const keep = list.filter((t, i) => i < MAX_TRANSFERS || t.state === 'waiting' || t.state === 'sending');
+      await fileTransfersItem.setValue(keep);
+    });
+    return this.transferEdits;
+  }
+
+  private updateTransfer(id: string, patch: Partial<FileTransfer>): Promise<void> {
+    return this.editTransfers((list) => list.map((t) => (t.id === id ? { ...t, ...patch } : t)));
+  }
+
+  private async uploadFiles(ids: string[]): Promise<void> {
+    for (const id of ids) {
+      const transfer = (await fileTransfersItem.getValue()).find((t) => t.id === id);
+      const entry = await outboxEntry(id);
+      if (!transfer || !entry) {
+        await this.updateTransfer(id, { state: 'failed', error: 'The file is gone; choose it again' });
+        continue;
+      }
+      await this.updateTransfer(id, { state: 'sending', sentBytes: 0, error: undefined });
+      try {
+        const { account, key, client } = await this.account.requireUnlocked();
+        const sender = { deviceId: account.deviceId, deviceName: account.deviceName };
+        const file = { blob: entry.file, name: entry.name, type: entry.type };
+        // Each chunk's progress write is also an extension API call, which keeps Chrome's
+        // service worker alive through a long upload.
+        await sendFile(client, key, sender, transfer.deviceId, file, (sentBytes) =>
+          this.updateTransfer(id, { sentBytes }),
+        );
+        await removeFromOutbox([id]);
+        await this.updateTransfer(id, { state: 'sent', sentBytes: entry.file.size });
+      } catch (err) {
+        await this.updateTransfer(id, { state: 'failed', error: await this.uploadError(err) });
+      }
+    }
+  }
+
+  /** What to tell the user about a failed upload. */
+  private async uploadError(err: unknown): Promise<string> {
+    if (err instanceof NotUnlockedError) return 'Sync is locked';
+    if (isNetworkError(err)) return 'Couldn’t reach the server';
+    if (err instanceof ApiError && (err.code === 'file_too_large' || err.code === 'quota_exceeded')) {
+      // The limits changed under us, most likely: show the current ones.
+      try {
+        const { client } = await this.account.requireUnlocked();
+        await saveAccountLimits(await client.usage());
+      } catch {
+        // Shown with the old limits until the next sync.
+      }
+      return err.code === 'file_too_large'
+        ? 'Larger than this account allows'
+        : 'Not enough storage left on the server';
+    }
+    if (err instanceof ApiError && err.status === 404) return 'That device is no longer in the account';
+    return err instanceof Error ? err.message : String(err);
   }
 
   private async onUnlocked(): Promise<void> {
@@ -353,6 +481,42 @@ export class Controller {
     await this.flushSendQueue();
     // Without a working push channel, the periodic sync is also how send-tab commands arrive.
     await this.processCommands();
+  }
+
+  /** Saves the files sent to this device; runs take turns, like command processing. */
+  readonly receiveFiles = coalesce(() => this.receiveFilesOnce());
+
+  private async receiveFilesOnce(): Promise<void> {
+    try {
+      if ((await pendingFilesItem.getValue()).length === 0) return;
+      await (await this.fileReceiver()).process();
+    } catch (err) {
+      if (!(err instanceof NotUnlockedError)) console.error('[ubs] receiving files failed', err);
+    }
+  }
+
+  private async fileReceiver(): Promise<FileReceiver> {
+    const { account, key, client } = await this.account.requireUnlocked();
+    return new FileReceiver({
+      api: client,
+      key,
+      deviceId: account.deviceId,
+      pending: pendingFilesItem,
+      enabled: async () => canDownload() && (await receiveFilesItem.getValue()),
+      save: (command, chunks) => this.saveReceivedFile(command, chunks),
+    });
+  }
+
+  private async saveReceivedFile(command: FileCommand, chunks: number): Promise<void> {
+    const downloadId = await saveReceivedFile(command, chunks);
+    await browser.notifications
+      ?.create(`${FILE_NOTIFICATION_PREFIX}${downloadId}`, {
+        type: 'basic',
+        iconUrl: browser.runtime.getURL('/icon/128.png'),
+        title: `File from ${command.senderName}`,
+        message: `${command.name} is in your Downloads folder.`,
+      })
+      .catch(() => undefined);
   }
 
   /** Runs after a sync of only some collections: just what costs no request. */
@@ -436,7 +600,9 @@ export class Controller {
         deviceId: account.deviceId,
         seen: seenCommandsItem,
         openTab: (c) => this.openReceivedTab(c),
+        receiveFile: async (_, sealed) => (await this.fileReceiver()).add(sealed),
       }).process();
+      void this.receiveFiles();
     } catch (err) {
       if (!(err instanceof NotUnlockedError)) console.error('[ubs] processing commands failed', err);
     }
@@ -458,6 +624,12 @@ export class Controller {
   }
 
   private async onNotificationClick(id: string): Promise<void> {
+    if (id.startsWith(FILE_NOTIFICATION_PREFIX)) {
+      // Shows the file in its folder.
+      browser.downloads?.show(Number(id.slice(FILE_NOTIFICATION_PREFIX.length)));
+      await browser.notifications.clear(id);
+      return;
+    }
     if (!id.startsWith(NOTIFICATION_PREFIX)) return;
     const tabId = Number(id.slice(NOTIFICATION_PREFIX.length));
     const tab = await browser.tabs.update(tabId, { active: true }).catch(() => undefined);
@@ -485,7 +657,14 @@ export class Controller {
         await this.account.uploadOwnDeviceMeta();
         raw = await client.devices();
       }
-      const devices = openDevices(key, raw);
+      let devices = openDevices(key, raw);
+      // This device's files setting didn't reach the server (offline, locked, or changed by an
+      // older client renaming it): publish it again.
+      const self = devices.find((d) => d.current);
+      if (self && self.receivesFiles !== (await receiveFilesItem.getValue())) {
+        await this.account.uploadOwnDeviceMeta();
+        devices = openDevices(key, await client.devices());
+      }
       const previous = await devicesItem.getValue();
       await devicesItem.setValue(devices);
       if (JSON.stringify(previous) !== JSON.stringify(devices)) await this.rebuildMenus(devices);

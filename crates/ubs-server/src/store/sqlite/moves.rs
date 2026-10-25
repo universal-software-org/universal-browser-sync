@@ -2,7 +2,7 @@ use ubs_proto::PushMessage;
 use ubs_store_proto::{Account, AccountExport, Collection, Command, Device, EXPORT_FORMAT, Record};
 use uuid::Uuid;
 
-use super::{LimitColumns, SqliteStore, limits_from_columns, limits_to_columns};
+use super::{LimitColumns, SqliteStore, limit_columns, limits_from_columns, limits_to_columns};
 use crate::error::{ApiError, ApiResult};
 use crate::push::Event;
 use crate::routes::now_ms;
@@ -53,12 +53,21 @@ impl MoveStore for SqliteStore {
             return Ok(None);
         };
         let id = row.0;
-        let limits: LimitColumns = sqlx::query_as(
-            "SELECT quota_bytes, denied_collections, retention_days FROM accounts WHERE id = $1",
-        )
+        let limits: LimitColumns = sqlx::query_as(concat!(
+            "SELECT ",
+            limit_columns!(),
+            " FROM accounts WHERE id = $1"
+        ))
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
+        // Files waiting for a device stay behind (the target finds them gone and drops them),
+        // so neither does the storage they were charged travel.
+        let blob_costs: i64 =
+            sqlx::query_scalar("SELECT coalesce(sum(cost), 0) FROM blobs WHERE account_id = $1")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
         let account = Account {
             id,
             login: row.1,
@@ -71,7 +80,7 @@ impl MoveStore for SqliteStore {
             wrapped_ak: row.8,
             wrapped_ak_recovery: row.9,
             last_modified: row.10,
-            used_bytes: row.11,
+            used_bytes: (row.11 - blob_costs).max(0),
             limits: limits_from_columns(limits)?,
             sync_epoch: row.12,
             created_at: row.13,
@@ -165,7 +174,7 @@ impl MoveStore for SqliteStore {
             )));
         }
         let a = &export.account;
-        let (quota, denied, retention) = limits_to_columns(&a.limits);
+        let (quota, denied, retention, max_file) = limits_to_columns(&a.limits);
         let mut tx = self.write().await?;
         let taken: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = $1 OR login = $2)",
@@ -186,8 +195,8 @@ impl MoveStore for SqliteStore {
             "INSERT INTO accounts (id, login, auth_hash, recovery_auth_hash, kdf_salt, kdf_m_cost,
                                    kdf_t_cost, kdf_p_cost, wrapped_ak, wrapped_ak_recovery,
                                    last_modified, used_bytes, quota_bytes, denied_collections,
-                                   retention_days, sync_epoch, frozen, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 1, $17)",
+                                   retention_days, max_file_bytes, sync_epoch, frozen, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 1, $18)",
         )
         .bind(a.id)
         .bind(&a.login)
@@ -204,6 +213,7 @@ impl MoveStore for SqliteStore {
         .bind(quota)
         .bind(denied)
         .bind(retention)
+        .bind(max_file)
         .bind(&a.sync_epoch)
         .bind(a.created_at)
         .execute(&mut *tx)

@@ -14,12 +14,14 @@
 
 mod aead;
 mod error;
+mod file;
 mod kdf;
 mod keys;
 pub mod pairing;
 mod record;
 
 pub use error::{Error, Result};
+pub use file::{FILE_CHUNK_LEN, FileKey, file_chunk_count};
 pub use kdf::{KdfParams, LoginKeys, derive_login_keys, generate_salt};
 pub use keys::{AccountKey, Kek, RecoveryKey};
 pub use record::CollectionKeys;

@@ -11,6 +11,8 @@ export type BrowserKind = 'firefox' | 'chrome' | 'other';
 export interface DeviceMetaData {
   name: string;
   browser: BrowserKind;
+  /** The device accepts files from the account's other devices. Absent means no. */
+  files?: boolean;
 }
 
 /** A device as its own account sees it. */
@@ -19,6 +21,8 @@ export interface DeviceInfo {
   name: string;
   /** null while the device has not set its details yet. */
   browser: BrowserKind | null;
+  /** Whether the device said it accepts files. */
+  receivesFiles: boolean;
   last_seen: number;
   current: boolean;
 }
@@ -34,7 +38,8 @@ function valid(value: unknown): value is DeviceMetaData {
     typeof v?.name === 'string' &&
     v.name.length > 0 &&
     v.name.length <= MAX_DEVICE_NAME * 2 &&
-    (v.browser === 'firefox' || v.browser === 'chrome' || v.browser === 'other')
+    (v.browser === 'firefox' || v.browser === 'chrome' || v.browser === 'other') &&
+    (v.files === undefined || typeof v.files === 'boolean')
   );
 }
 
@@ -66,6 +71,7 @@ export function openDevices(key: AccountKey, devices: Device[]): DeviceInfo[] {
         id: d.id,
         name: meta?.name ?? UNNAMED_DEVICE,
         browser: meta?.browser ?? null,
+        receivesFiles: meta?.files === true,
         last_seen: d.last_seen,
         current: d.current,
       };

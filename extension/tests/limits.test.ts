@@ -34,7 +34,12 @@ describe('account limits', () => {
   it('refetch limits that changed under a sync, and leave the collection alone after', async () => {
     const { login, client, syncer } = await signedIn();
     // Denied after this device fetched its limits: its first upload is refused, quietly.
-    await accountLimitsItem.setValue({ deniedCollections: [], retentionDays: 90, fetchedAt: Date.now() });
+    await accountLimitsItem.setValue({
+      deniedCollections: [],
+      retentionDays: 90,
+      maxFileBytes: 0,
+      fetchedAt: Date.now(),
+    });
     await setLimits(login, { denied_collections: ['tabs'] });
     expect((await syncer.syncAll()).error).toBeUndefined();
     expect((await accountLimitsItem.getValue()).fetchedAt).toBe(0);

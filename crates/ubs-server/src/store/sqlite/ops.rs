@@ -4,7 +4,7 @@ use sqlx::Connection;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use uuid::Uuid;
 
-use super::{LimitColumns, SqliteStore, limits_from_columns, limits_to_columns};
+use super::{LimitColumns, SqliteStore, limit_columns, limits_from_columns, limits_to_columns};
 use crate::error::ApiResult;
 use crate::maintenance::TOMBSTONE_RETENTION_DAYS;
 use crate::routes::now_ms;
@@ -98,6 +98,32 @@ impl OpsStore for SqliteStore {
             .execute(&self.writer)
             .await?
             .rows_affected();
+        // Files too, per account, giving back the storage each was charged.
+        loop {
+            let accounts: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT DISTINCT account_id FROM blobs WHERE expires_at < $1 LIMIT $2",
+            )
+            .bind(now)
+            .bind(ACCOUNTS_PER_PASS)
+            .fetch_all(&self.reader)
+            .await?;
+            if accounts.is_empty() {
+                break;
+            }
+            for account in accounts {
+                let mut tx = self.write().await?;
+                let costs: Vec<i64> = sqlx::query_scalar(
+                    "DELETE FROM blobs WHERE account_id = $1 AND expires_at < $2 RETURNING cost",
+                )
+                .bind(account)
+                .bind(now)
+                .fetch_all(&mut *tx)
+                .await?;
+                super::blobs::refund(&mut tx, account, costs.iter().sum()).await?;
+                tx.commit().await?;
+                report.blobs += costs.len() as u64;
+            }
+        }
         report.pairing_channels = sqlx::query("DELETE FROM pairing_channels WHERE expires_at < $1")
             .bind(now)
             .execute(&self.writer)
@@ -127,9 +153,11 @@ impl OpsStore for SqliteStore {
 
     async fn set_limits(&self, login: &str, change: &LimitsChange) -> ApiResult<bool> {
         let mut tx = self.write().await?;
-        let current: Option<LimitColumns> = sqlx::query_as(
-            "SELECT quota_bytes, denied_collections, retention_days FROM accounts WHERE login = $1",
-        )
+        let current: Option<LimitColumns> = sqlx::query_as(concat!(
+            "SELECT ",
+            limit_columns!(),
+            " FROM accounts WHERE login = $1"
+        ))
         .bind(login)
         .fetch_optional(&mut *tx)
         .await?;
@@ -141,15 +169,18 @@ impl OpsStore for SqliteStore {
         limits.quota_bytes = change.quota_bytes.apply(limits.quota_bytes);
         limits.denied_collections = change.denied_collections.apply(limits.denied_collections);
         limits.retention_days = change.retention_days.apply(limits.retention_days);
-        let (quota, denied, retention) = limits_to_columns(&limits);
+        limits.max_file_bytes = change.max_file_bytes.apply(limits.max_file_bytes);
+        let (quota, denied, retention, max_file) = limits_to_columns(&limits);
         sqlx::query(
-            "UPDATE accounts SET quota_bytes = $2, denied_collections = $3, retention_days = $4
+            "UPDATE accounts SET quota_bytes = $2, denied_collections = $3, retention_days = $4,
+                                 max_file_bytes = $5
              WHERE login = $1",
         )
         .bind(login)
         .bind(quota)
         .bind(denied)
         .bind(retention)
+        .bind(max_file)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -158,10 +189,10 @@ impl OpsStore for SqliteStore {
 
     async fn list_accounts(&self) -> ApiResult<Vec<AccountSummary>> {
         #[allow(clippy::type_complexity)]
-        let rows: Vec<(String, i64, i64, Option<i64>, Option<String>, Option<i64>, String)> =
+        let rows: Vec<(String, i64, i64, Option<i64>, Option<String>, Option<i64>, Option<i64>, String)> =
             sqlx::query_as(
                 "SELECT a.login, (SELECT count(*) FROM devices d WHERE d.account_id = a.id), a.used_bytes,
-                        a.quota_bytes, a.denied_collections, a.retention_days,
+                        a.quota_bytes, a.denied_collections, a.retention_days, a.max_file_bytes,
                         strftime('%Y-%m-%d', a.created_at / 1000, 'unixepoch')
                  FROM accounts a ORDER BY a.created_at",
             )
@@ -169,12 +200,12 @@ impl OpsStore for SqliteStore {
             .await?;
         rows.into_iter()
             .map(
-                |(login, devices, used_bytes, quota, denied, retention, created)| {
+                |(login, devices, used_bytes, quota, denied, retention, max_file, created)| {
                     Ok(AccountSummary {
                         login,
                         devices,
                         used_bytes,
-                        limits: limits_from_columns((quota, denied, retention))?,
+                        limits: limits_from_columns((quota, denied, retention, max_file))?,
                         created,
                     })
                 },

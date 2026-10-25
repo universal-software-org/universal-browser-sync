@@ -275,6 +275,7 @@ pub async fn usage(
         quota_bytes: limits.quota_bytes(defaults),
         denied_collections: limits.denied_collections(defaults).to_vec(),
         retention_days: limits.retention_days(defaults),
+        max_file_bytes: limits.max_file_bytes(defaults),
     }))
 }
 

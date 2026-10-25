@@ -51,7 +51,7 @@ implementation, so there are not two to keep in sync.
 | Party | Knows | Does not know |
 |---|---|---|
 | **Client** | Passphrase, account key, all plaintext | |
-| **Server** | Login names, devices' last-seen times, collection size buckets and change times, command timing | Passphrase, account key, any URL, title, bookmark or tab |
+| **Server** | Login names, devices' last-seen times, collection size buckets and change times, command timing, sizes of files sent between devices | Passphrase, account key, any URL, title, bookmark or tab |
 | **Network** | TLS-protected traffic between client and server | |
 
 A malicious server can withhold or replay old versions of records, but cannot
@@ -98,11 +98,12 @@ outside `store/`, `bus/` and `error.rs`.
 
 | Table | Holds |
 |---|---|
-| `accounts` | Login, Argon2id hash of the auth key, KDF salt and parameters, the account key wrapped by the passphrase and by the recovery key, limits (quota, denied collections, retention) and usage, the account's latest timestamp |
+| `accounts` | Login, Argon2id hash of the auth key, KDF salt and parameters, the account key wrapped by the passphrase and by the recovery key, limits (quota, denied collections, retention, largest file) and usage, the account's latest timestamp |
 | `devices` | One row per signed-in browser: the name and browser sealed under the account key, token hash, last seen. Deleting the row revokes the device |
 | `collections` | Name and last-modified time per account and collection |
 | `records` | `(account, collection, id)` → ciphertext, timestamp, tombstone flag, optional expiry |
-| `commands` | Encrypted send-tab messages waiting for a target device |
+| `commands` | Encrypted send-tab and send-file messages waiting for a target device |
+| `blobs`, `blob_chunks` | Encrypted files waiting for the device they were sent to, in 1 MiB chunks |
 | `pairing_channels` | Short-lived relay for adding a device (two minutes): public keys, both sides' sealed details, the hash of the join token and of the new device's self-made token |
 | `invites` | Hashed single-use sign-up codes |
 
@@ -118,7 +119,7 @@ Reads page by `(modified, id)`, so a record updated mid-paging is still seen.
 per-account quota, tracked in a running `used_bytes`. Beside the quota, an
 account may have collections it may not grow and a retention that caps
 record TTLs. Each limit is the account's own or the server's default, and the
-upload's transaction checks them all, so they hold the same for a remote store. An hourly job deletes expired records, commands, pairings and invites, and old
+upload's transaction checks them all, so they hold the same for a remote store. An hourly job deletes expired records, commands, files, pairings and invites, and old
 tombstones. Each collection remembers the newest tombstone purged, and pages
 report it, so a device that hadn't read that far knows it missed deletions.
 
@@ -148,7 +149,8 @@ through typed messages (`lib/messages.ts`) and never hold keys.
 | `background/push.ts` | WebSocket client with ping and backoff; a five-minute alarm is the fallback if the socket is suspended |
 | `background/pairing.ts` | Both sides of device pairing |
 | `sync/engine.ts` | The generic pull → merge → push loop |
-| `sync/commands.ts` | Send-tab: encrypt, send, receive, de-duplicate |
+| `sync/commands.ts` | Commands to other devices: encrypt, send, receive, de-duplicate |
+| `sync/files.ts`, `background/downloads.ts` | Send files: chunked upload, and receiving into Downloads (on Chrome through an offscreen document, `entrypoints/offscreen`) |
 | `collections/` | `tabs`, `history`, `bookmarks`: what each syncs and how it merges |
 | `api/client.ts` | Typed REST client generated from the server's OpenAPI document |
 | `crypto/` | Loads the WebAssembly module |
@@ -191,6 +193,16 @@ key with the *target* device ID as the record ID, so the server cannot
 redirect it. The target is woken by push (or the alarm), fetches its commands,
 validates them (`http(s)` only, recent, not seen before), opens the tab, shows
 a notification and acknowledges.
+
+**Send files.** A page puts the chosen files in an IndexedDB outbox
+(`lib/file-store.ts`) and asks the background to send them, so an upload
+carries on when the popup closes. The background seals each file in 1 MiB
+chunks under a new key, uploads them as a blob for the target device, then
+sends a `file` command carrying the key. The target keeps the command, still
+sealed, until the file is saved: it downloads and opens each chunk into
+IndexedDB, saves the file assembled from them with `downloads.download` (so it
+is never in memory whole), then deletes the blob. A device lists only devices
+whose sealed details say they accept files.
 
 ## Adding a device
 

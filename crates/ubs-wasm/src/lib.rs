@@ -140,6 +140,51 @@ impl CollectionKeys {
     }
 }
 
+/// The key of one file sent to a device; see `ubs_crypto::FileKey`.
+#[wasm_bindgen]
+pub struct FileKey(c::FileKey);
+
+#[wasm_bindgen]
+impl FileKey {
+    pub fn generate() -> FileKey {
+        FileKey(c::FileKey::generate())
+    }
+
+    #[wasm_bindgen(js_name = fromBytes)]
+    pub fn from_bytes(bytes: &[u8]) -> Result<FileKey, JsError> {
+        c::FileKey::from_slice(bytes).map(FileKey).map_err(js_err)
+    }
+
+    #[wasm_bindgen(js_name = toBytes)]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.0.as_bytes().to_vec()
+    }
+
+    #[wasm_bindgen(js_name = sealChunk)]
+    pub fn seal_chunk(&self, blob_id: &str, index: u32, last: bool, plaintext: &[u8]) -> Vec<u8> {
+        self.0.seal_chunk(blob_id, index, last, plaintext)
+    }
+
+    #[wasm_bindgen(js_name = openChunk)]
+    pub fn open_chunk(
+        &self,
+        blob_id: &str,
+        index: u32,
+        last: bool,
+        envelope: &[u8],
+    ) -> Result<Vec<u8>, JsError> {
+        self.0
+            .open_chunk(blob_id, index, last, envelope)
+            .map_err(js_err)
+    }
+}
+
+/// Plaintext bytes per file chunk.
+#[wasm_bindgen(js_name = fileChunkLen)]
+pub fn file_chunk_len() -> u32 {
+    c::FILE_CHUNK_LEN as u32
+}
+
 #[wasm_bindgen]
 pub struct RecoveryKey(c::RecoveryKey);
 

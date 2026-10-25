@@ -1,5 +1,5 @@
 use ubs_crypto::pairing::{PairingCode, PairingKeypair, Role};
-use ubs_crypto::{AccountKey, Error, KdfParams, RecoveryKey, derive_login_keys};
+use ubs_crypto::{AccountKey, Error, FileKey, KdfParams, RecoveryKey, derive_login_keys};
 
 const SALT: [u8; 16] = *b"0123456789abcdef";
 
@@ -164,6 +164,51 @@ fn record_ciphertext_is_bound_to_its_slot() {
         other.decrypt("rec-a", 1, &ct).unwrap_err(),
         Error::Decrypt,
         "other account"
+    );
+}
+
+#[test]
+fn file_chunks_roundtrip() {
+    let key = FileKey::generate();
+    let ct = key.seal_chunk("blob-a", 0, false, b"first");
+    assert_eq!(key.open_chunk("blob-a", 0, false, &ct).unwrap(), b"first");
+    let restored = FileKey::from_slice(key.as_bytes()).unwrap();
+    assert_eq!(
+        restored.open_chunk("blob-a", 0, false, &ct).unwrap(),
+        b"first"
+    );
+    assert_eq!(
+        FileKey::from_slice(&[0; 31]).unwrap_err(),
+        Error::MalformedKey
+    );
+}
+
+#[test]
+fn file_chunks_are_bound_to_their_place() {
+    let key = FileKey::generate();
+    let ct = key.seal_chunk("blob-a", 1, false, b"middle");
+
+    assert_eq!(
+        key.open_chunk("blob-a", 2, false, &ct).unwrap_err(),
+        Error::Decrypt,
+        "reordered"
+    );
+    assert_eq!(
+        key.open_chunk("blob-b", 1, false, &ct).unwrap_err(),
+        Error::Decrypt,
+        "moved to another blob"
+    );
+    assert_eq!(
+        key.open_chunk("blob-a", 1, true, &ct).unwrap_err(),
+        Error::Decrypt,
+        "file cut short after this chunk"
+    );
+    assert_eq!(
+        FileKey::generate()
+            .open_chunk("blob-a", 1, false, &ct)
+            .unwrap_err(),
+        Error::Decrypt,
+        "other key"
     );
 }
 

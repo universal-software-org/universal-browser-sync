@@ -10,7 +10,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
-use ubs_client::{Client, JoinedPairing, Session, parse_pairing_link};
+use ubs_client::{Client, DeviceCommand, JoinedPairing, Session, parse_pairing_link};
 use ubs_crypto::AccountKey;
 use ubs_proto::{Browser, DeviceMeta};
 
@@ -103,10 +103,25 @@ enum Command {
         #[arg(long, default_value = "")]
         title: String,
     },
-    /// Show (and with --ack, acknowledge) commands sent to this device.
+    /// Send a file to another device of the account. It must accept files.
+    SendFile {
+        device: String,
+        path: PathBuf,
+        #[arg(long, default_value = "application/octet-stream")]
+        mime: String,
+    },
+    /// Turn receiving files on or off for this device.
+    ReceiveFiles {
+        #[arg(action = clap::ArgAction::Set)]
+        enabled: bool,
+    },
+    /// Show (and with --ack, acknowledge) commands sent to this device. With
+    /// --save-to, files sent to it are saved in that directory.
     Commands {
         #[arg(long)]
         ack: bool,
+        #[arg(long)]
+        save_to: Option<PathBuf>,
     },
     /// Download and decrypt all records in a collection.
     Get {
@@ -129,6 +144,7 @@ fn device() -> DeviceMeta {
     DeviceMeta {
         name: format!("ubs-cli on {}", std::env::consts::OS),
         browser: Browser::Other,
+        files: false,
     }
 }
 
@@ -296,12 +312,14 @@ async fn main() -> anyhow::Result<()> {
                     .map_or(("?".to_string(), "Unnamed device"), |m| {
                         (format!("{:?}", m.browser), m.name.as_str())
                     });
+                let files = d.meta.as_ref().is_some_and(|m| m.files);
                 println!(
-                    "{}{}  {}  {}",
+                    "{}{}  {}  {}{}",
                     if d.current { "* " } else { "  " },
                     d.id,
                     browser,
-                    name
+                    name,
+                    if files { "  (receives files)" } else { "" }
                 );
             }
         }
@@ -311,14 +329,57 @@ async fn main() -> anyhow::Result<()> {
             let title = if title.is_empty() { url.clone() } else { title };
             println!("{}", s.send_tab(&device, &url, &title, "ubs-cli").await?.id);
         }
-        Command::Commands { ack } => {
+        Command::SendFile { device, path, mime } => {
+            let s = load(&cli.session)?;
+            let accepts = s
+                .devices()
+                .await?
+                .into_iter()
+                .any(|d| d.id == device && d.meta.is_some_and(|m| m.files));
+            anyhow::ensure!(accepts, "that device doesn't accept files");
+            let name = path
+                .file_name()
+                .context("not a file")?
+                .to_string_lossy()
+                .into_owned();
+            let data = std::fs::read(&path)?;
+            println!(
+                "{}",
+                s.send_file(&device, &name, &mime, &data, "ubs-cli")
+                    .await?
+                    .id
+            );
+        }
+        Command::ReceiveFiles { enabled } => {
+            let s = load(&cli.session)?;
+            let meta = DeviceMeta {
+                files: enabled,
+                ..device()
+            };
+            s.set_device_meta(&s.device_id, &meta).await?;
+        }
+        Command::Commands { ack, save_to } => {
             let s = load(&cli.session)?;
             for (command, opened) in s.receive_commands().await? {
                 match opened {
-                    Ok(tab) => println!(
+                    Ok(DeviceCommand::OpenTab(tab)) => println!(
                         "{}\t{}\t{}\t{}",
                         command.id, tab.sender_name, tab.url, tab.title
                     ),
+                    Ok(DeviceCommand::File(file)) => {
+                        println!(
+                            "{}\t{}\tfile\t{}\t{} bytes",
+                            command.id, file.sender_name, file.name, file.size
+                        );
+                        if let Some(dir) = &save_to {
+                            let data = s.receive_file(&file).await?;
+                            // Only the last path component: the name comes from another device.
+                            let name = std::path::Path::new(&file.name)
+                                .file_name()
+                                .context("the file has no usable name")?;
+                            std::fs::write(dir.join(name), data)?;
+                        }
+                    }
                     Err(e) => println!("{}\t<unreadable: {e}>", command.id),
                 }
                 if ack {

@@ -78,7 +78,7 @@ before it, even if the server clock goes backwards.
 
 ### Account limits
 
-Each account has three limits, its own or the server's defaults, which
+Each account has four limits, its own or the server's defaults, which
 `GET /accounts/usage` reports:
 
 - `quota_bytes`: storage, counting each record's payload plus 128 bytes.
@@ -88,6 +88,9 @@ Each account has three limits, its own or the server's defaults, which
   what it holds can be read, deleted or left to expire.
 - `retention_days`: the longest a record is kept. A longer `ttl_secs` is cut
   to it; records without a TTL never expire.
+- `max_file_bytes`: the largest file a device may send (see
+  [Send files](#send-files)); `0` means the account can't send files. Never
+  more than 2 GiB.
 
 Clients leave denied collections alone. They fetch the limits again after a
 `collection_denied` and at least hourly, so a change reaches them either way.
@@ -132,6 +135,29 @@ Receivers validate every payload and ignore what they cannot use. Only
 - Payload: `{kind: "openTab", id, url, title, senderDeviceId, senderName, sent}`.
 - Commands expire after 14 days; at most 200 may wait per device.
 
+## Send files
+
+A file travels as a **blob**, bound to the device it is for, and a `file`
+command telling that device where it is and how to open it.
+
+| Endpoint | |
+|---|---|
+| `POST /devices/{id}/blobs` (JSON `{size}`) | `201 {id, chunks}`. `size` is the plaintext size. `404` for an unknown device, `413 file_too_large` over `max_file_bytes`, `413 quota_exceeded` if it doesn't fit the quota. |
+| `PUT /blobs/{id}/chunks/{n}` (`application/octet-stream`) | The sender only, until the last chunk is in. Each chunk's sealed length is fixed by the size: 1 MiB of plaintext (the last one less) plus 41 bytes. `204`, or `201` once every chunk is there. Putting a chunk again replaces it; after `201`, `409 blob_complete`. |
+| `GET /blobs/{id}/chunks/{n}` | The target only, once complete. |
+| `DELETE /blobs/{id}` | The sender or the target. The target deletes it once the file is saved. |
+
+Another device's blob is `404`, as is an unknown one. A blob costs its sealed
+size plus 128 bytes against the quota from when it is created until it is
+deleted. Uploads not finished within an hour are deleted, finished blobs after
+7 days, and both with the sending or receiving device.
+
+The command, sent and sealed like any other, is `{kind: "file", id, blobId,
+name, size, mime, key, senderDeviceId, senderName, sent}`, where `key` is the
+file key in standard base64. A device that doesn't accept files deletes the
+blob unread. Whether a device accepts files is the `files` flag in its sealed
+details (see [crypto.md](crypto.md#device-names)), so the server doesn't know.
+
 ## Push
 
 `GET /v1/ws` upgrades to a WebSocket. The first client message must be
@@ -162,6 +188,9 @@ retry, and reads work as usual. Afterwards, the old cell answers its tokens
 with `421 {"error":"account_moved","cell":"c3",…}`. The client puts that cell
 in front of its token's secret, stores the new token and retries: the same
 device, keys and sync state, with nothing to sign in to or upload again.
+
+Files waiting on the server don't move with the account: a device that then
+fetches one gets `404` and forgets it.
 
 ## Pairing
 

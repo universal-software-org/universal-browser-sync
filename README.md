@@ -47,6 +47,12 @@ What syncs, per device (each can be switched off in settings):
   already have, including ones renamed or moved elsewhere meanwhile, instead
   of copying them; bookmarks deleted elsewhere meanwhile come back.
 - **Send tab**: from the popup or the right-click menu.
+- **Send files**: to a device that turned on **Receive files on this device**
+  in its settings. The popup then has a **Files** tab listing only those
+  devices. Files are encrypted on the sending device and saved straight to
+  the receiving browser's Downloads folder, with a notification. They wait on
+  the server for up to 7 days, until the receiving browser is next online,
+  and count against the account's storage until then.
 
 The popup and the settings page have view-only **Open tabs**, **History** and
 **Bookmarks** tabs. They show what is in your account, fetched when you open
@@ -76,6 +82,10 @@ changed since. If the server can't be reached, they show the last copy.
   to the phone arrives when the browser is next active. The Chrome build should
   run the same way on Chromium-based Android browsers with extension support
   (Brave, Vivaldi, Edge), but this is untested.
+- **Files** are limited to 25 MiB each unless the server allows more (at most
+  2 GiB), and go to the Downloads folder only. On Firefox, the popup's file
+  picker would close the popup, so **Choose files…** opens the settings
+  page's Files tab instead.
 - Firefox's handling of long-lived WebSockets in MV3 background scripts has
   not been verified; if the push channel is suspended, the five-minute
   background sync still catches up.

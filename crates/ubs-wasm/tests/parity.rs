@@ -1,7 +1,7 @@
 //! Runs under `wasm-pack test --node`: proves the WASM build derives the same
 //! values as native (vectors pinned in `ubs-crypto/tests/crypto.rs`).
 
-use ubs_wasm::{AccountKey, LoginKeys, PairingCode, PairingKeypair, RecoveryKey};
+use ubs_wasm::{AccountKey, FileKey, LoginKeys, PairingCode, PairingKeypair, RecoveryKey};
 use wasm_bindgen_test::wasm_bindgen_test;
 
 const AUTH_KEY_HEX: &str = "c420c48d662134a25e90873c3622c3245ec2f0f63ff6807a4677060f5a3292e1";
@@ -75,4 +75,15 @@ fn full_flow_in_wasm() {
     assert_eq!(typed.open_device_info(true, &info).unwrap(), b"device");
     assert!(typed.open_device_info(false, &info).is_err());
     assert_eq!(typed.join_token(), code.join_token());
+}
+
+#[wasm_bindgen_test]
+fn file_chunks_in_wasm() {
+    let key = FileKey::generate();
+    let ct = key.seal_chunk("blob", 0, true, b"file");
+    let restored = FileKey::from_bytes(&key.to_bytes()).unwrap();
+    assert_eq!(restored.open_chunk("blob", 0, true, &ct).unwrap(), b"file");
+    assert!(restored.open_chunk("blob", 0, false, &ct).is_err());
+    assert!(restored.open_chunk("blob", 1, true, &ct).is_err());
+    assert_eq!(ubs_wasm::file_chunk_len(), 1024 * 1024);
 }

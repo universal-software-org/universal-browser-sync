@@ -8,7 +8,16 @@ import { storage } from 'wxt/utils/storage';
 import { clearUbsDb } from './db';
 import { historyQueueKeyItem } from './history-queue-key';
 import { clearPersistedKey, persistedKeyItem, staySignedInItem } from './keystore';
-import { type AccountLimits, accountItem, accountLimitsItem, devicesItem, lastSyncItem } from './page-state';
+import { clearFileStore } from './file-store';
+import {
+  type AccountLimits,
+  accountItem,
+  accountLimitsItem,
+  devicesItem,
+  fileTransfersItem,
+  lastSyncItem,
+  receiveFilesItem,
+} from './page-state';
 
 import type { Cursor } from '@/sync/engine';
 
@@ -21,7 +30,9 @@ export {
   accountItem,
   accountLimitsItem,
   devicesItem,
+  fileTransfersItem,
   lastSyncItem,
+  receiveFilesItem,
   signOutNoticeItem,
 } from './page-state';
 
@@ -47,6 +58,17 @@ export interface QueuedCommand {
 
 export const sendQueueItem = storage.defineItem<QueuedCommand[]>('local:sendQueue', { fallback: [] });
 
+/** A file sent to this device, waiting to be saved. See `sync/files.ts`. */
+export interface PendingFile {
+  /** base64 of the sealed command, so no file key sits on disk readable. */
+  payload: string;
+  receivedAt: number;
+  /** Failed tries so far; a file that keeps failing is dropped. */
+  attempts: number;
+}
+
+export const pendingFilesItem = storage.defineItem<PendingFile[]>('local:pendingFiles', { fallback: [] });
+
 export interface CollectionSettings {
   tabs: boolean;
   history: boolean;
@@ -66,10 +88,12 @@ export const historyImportedItem = storage.defineItem<number>('local:historyImpo
 export async function saveAccountLimits(usage: {
   denied_collections: string[];
   retention_days: number;
+  max_file_bytes: number;
 }): Promise<AccountLimits> {
   const limits = {
     deniedCollections: usage.denied_collections,
     retentionDays: usage.retention_days,
+    maxFileBytes: usage.max_file_bytes,
     fetchedAt: Date.now(),
   };
   await accountLimitsItem.setValue(limits);
@@ -92,7 +116,11 @@ export async function clearAccountData(): Promise<void> {
     historyQueueKeyItem,
     persistedKeyItem,
     staySignedInItem,
+    receiveFilesItem,
+    pendingFilesItem,
+    fileTransfersItem,
   ]);
   await clearPersistedKey();
   await clearUbsDb();
+  await clearFileStore();
 }

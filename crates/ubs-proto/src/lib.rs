@@ -119,6 +119,8 @@ pub struct AccountUsage {
     pub denied_collections: Vec<String>,
     /// The longest the server keeps a record, in days: longer TTLs are cut to it.
     pub retention_days: u32,
+    /// The largest file a device may send; 0 when this account can't send files.
+    pub max_file_bytes: i64,
 }
 
 /// New passphrase material: replaces the salt, KDF parameters, auth key and
@@ -340,12 +342,15 @@ pub enum Browser {
     Other,
 }
 
-/// A device's name and browser. Only ever stored sealed under the account key
-/// (see `ubs_crypto::DeviceMeta`); the server holds an opaque blob.
+/// A device's name and browser, and whether it accepts files. Only ever stored
+/// sealed under the account key; the server holds an opaque blob.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceMeta {
     pub name: String,
     pub browser: Browser,
+    /// The device lets the account's other devices send it files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub files: bool,
 }
 
 /// What a signed-in device offering a pairing tells the joining device: its own
@@ -515,6 +520,51 @@ pub struct Command {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CommandCreated {
     pub id: String,
+}
+
+// ---- files ----
+//
+// A file goes up in chunks of `FILE_CHUNK_LEN` plaintext bytes, each sealed on its own
+// (`ubs_crypto::FileKey`), as `application/octet-stream`. The server knows each chunk's sealed
+// length from the file's size, and refuses any other.
+
+/// Plaintext bytes per chunk; every chunk but the last is exactly this long.
+pub const FILE_CHUNK_LEN: u64 = 1024 * 1024;
+/// What sealing adds to a chunk: version byte, 24-byte nonce, 16-byte tag.
+pub const FILE_CHUNK_OVERHEAD: u64 = 1 + 24 + 16;
+
+/// How many chunks a file of `size` bytes is sealed in. An empty file is one empty chunk.
+pub fn file_chunk_count(size: u64) -> u64 {
+    size.div_ceil(FILE_CHUNK_LEN).max(1)
+}
+
+/// The sealed length of chunk `index` of a file of `size` bytes, or `None` past the end.
+pub fn sealed_chunk_len(size: u64, index: u64) -> Option<u64> {
+    let chunks = file_chunk_count(size);
+    if index >= chunks {
+        return None;
+    }
+    let plain = if index + 1 < chunks {
+        FILE_CHUNK_LEN
+    } else {
+        size - index * FILE_CHUNK_LEN
+    };
+    Some(plain + FILE_CHUNK_OVERHEAD)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct BlobCreate {
+    /// The file's plaintext size in bytes.
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct BlobCreated {
+    pub id: String,
+    /// How many chunks to upload, numbered from 0.
+    pub chunks: u64,
 }
 
 // ---- push (JSON over WebSocket at /v1/ws) ----

@@ -33,6 +33,9 @@ pub enum ApiError {
     /// The account's limits don't let this collection grow.
     #[error("this account can't store more in this collection")]
     CollectionDenied,
+    /// Over the account's `max_file_bytes`, which may be 0.
+    #[error("this file is larger than the account allows")]
+    FileTooLarge,
     #[error("too many requests; slow down")]
     RateLimited,
     /// A guessing cap (per login, per account, or on invite codes) is used up
@@ -60,6 +63,8 @@ pub enum ApiError {
     PayloadTooLarge(String),
     #[error("expected Content-Type: application/cbor")]
     UnsupportedMediaType,
+    #[error("expected Content-Type: application/octet-stream")]
+    ExpectedOctetStream,
     #[error("internal server error")]
     Internal(#[from] anyhow::Error),
 }
@@ -78,6 +83,7 @@ impl ApiError {
             ApiError::InvalidInvite => (StatusCode::FORBIDDEN, "invalid_invite"),
             ApiError::QuotaExceeded => (StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"),
             ApiError::CollectionDenied => (StatusCode::FORBIDDEN, "collection_denied"),
+            ApiError::FileTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "file_too_large"),
             ApiError::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             ApiError::TooManyAttempts => (StatusCode::TOO_MANY_REQUESTS, "too_many_attempts"),
             ApiError::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
@@ -88,7 +94,7 @@ impl ApiError {
             ApiError::Conflict(code, _) => (StatusCode::CONFLICT, code),
             ApiError::PreconditionFailed => (StatusCode::PRECONDITION_FAILED, "modified_since"),
             ApiError::PayloadTooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
-            ApiError::UnsupportedMediaType => {
+            ApiError::UnsupportedMediaType | ApiError::ExpectedOctetStream => {
                 (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type")
             }
             ApiError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
@@ -106,6 +112,7 @@ impl From<StoreError> for ApiError {
             StoreError::InvalidInvite => ApiError::InvalidInvite,
             StoreError::QuotaExceeded => ApiError::QuotaExceeded,
             StoreError::CollectionDenied => ApiError::CollectionDenied,
+            StoreError::FileTooLarge => ApiError::FileTooLarge,
             StoreError::Busy => ApiError::Busy,
             StoreError::AccountMoving => ApiError::AccountMoving,
             StoreError::AccountMoved(cell) => ApiError::AccountMoved(cell),
@@ -140,6 +147,7 @@ impl From<ApiError> for StoreError {
             ApiError::InvalidInvite => StoreError::InvalidInvite,
             ApiError::QuotaExceeded => StoreError::QuotaExceeded,
             ApiError::CollectionDenied => StoreError::CollectionDenied,
+            ApiError::FileTooLarge => StoreError::FileTooLarge,
             ApiError::Busy => StoreError::Busy,
             ApiError::AccountMoving => StoreError::AccountMoving,
             ApiError::AccountMoved(cell) => StoreError::AccountMoved(cell),

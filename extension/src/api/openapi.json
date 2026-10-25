@@ -344,6 +344,193 @@
         }
       }
     },
+    "/v1/blobs/{id}": {
+      "delete": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Deletes a blob the caller sent or was sent, giving its storage back.",
+        "operationId": "delete_blob",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      }
+    },
+    "/v1/blobs/{id}/chunks/{n}": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Downloads one sealed chunk of a complete blob sent to the caller.",
+        "operationId": "get_blob_chunk",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Chunk index, from 0",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such chunk of a complete blob sent to this device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Uploads one sealed chunk of the caller's own unfinished blob. Its length\nmust be exactly what the file's size implies; a retried chunk replaces the\nfirst copy.",
+        "operationId": "put_blob_chunk",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Chunk index, from 0",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Stored; that was the last chunk missing"
+          },
+          "204": {
+            "description": "Stored; more chunks to come"
+          },
+          "400": {
+            "description": "No such chunk, or the wrong length",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such unfinished blob from this device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`blob_complete`: every chunk has arrived",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      }
+    },
     "/v1/collections": {
       "get": {
         "tags": [
@@ -733,6 +920,73 @@
           },
           "404": {
             "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      }
+    },
+    "/v1/devices/{id}/blobs": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Reserves storage for a file to one of the account's devices. It counts\nagainst the quota until the target deletes it or it expires.",
+        "operationId": "create_blob",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Target device",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BlobCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlobCreated"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such device on this account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`file_too_large`: over the account's `max_file_bytes`; `quota_exceeded`: no room left",
             "content": {
               "application/json": {
                 "schema": {
@@ -1269,7 +1523,8 @@
           "used_bytes",
           "quota_bytes",
           "denied_collections",
-          "retention_days"
+          "retention_days",
+          "max_file_bytes"
         ],
         "properties": {
           "denied_collections": {
@@ -1278,6 +1533,11 @@
               "type": "string"
             },
             "description": "Collections this account may not grow: uploads that would are refused\nwith `403 collection_denied`. What they hold can still be read and deleted."
+          },
+          "max_file_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The largest file a device may send; 0 when this account can't send files."
           },
           "quota_bytes": {
             "type": "integer",
@@ -1292,6 +1552,38 @@
           "used_bytes": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "BlobCreate": {
+        "type": "object",
+        "required": [
+          "size"
+        ],
+        "properties": {
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The file's plaintext size in bytes.",
+            "minimum": 0
+          }
+        }
+      },
+      "BlobCreated": {
+        "type": "object",
+        "required": [
+          "id",
+          "chunks"
+        ],
+        "properties": {
+          "chunks": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many chunks to upload, numbered from 0.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
           }
         }
       },

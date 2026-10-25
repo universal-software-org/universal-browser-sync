@@ -7,6 +7,7 @@
 //! queue), so write transactions read, check and write without them.
 
 mod accounts;
+mod blobs;
 mod commands;
 mod devices;
 mod moves;
@@ -164,14 +165,21 @@ fn current_uid() -> Option<u32> {
     line.split_whitespace().nth(1)?.parse().ok()
 }
 
-/// Deletes what a revoked device leaves behind: the commands it queued for other
-/// devices (whoever held a stolen token could otherwise leave links behind), and
-/// its open tabs snapshot, freeing the storage it counted for. Devices read the
-/// tabs collection in full each time, so the snapshot needs no tombstone.
-/// The limit columns of `accounts`: `quota_bytes`, `denied_collections` (JSON) and `retention_days`.
-type LimitColumns = (Option<i64>, Option<String>, Option<i64>);
+/// The limit columns of `accounts`: `quota_bytes`, `denied_collections` (JSON), `retention_days`
+/// and `max_file_bytes`.
+type LimitColumns = (Option<i64>, Option<String>, Option<i64>, Option<i64>);
 
-fn limits_from_columns((quota_bytes, denied, retention): LimitColumns) -> ApiResult<AccountLimits> {
+/// The limit columns in [`LimitColumns`] order, for `SELECT`s built with `concat!`.
+macro_rules! limit_columns {
+    () => {
+        "quota_bytes, denied_collections, retention_days, max_file_bytes"
+    };
+}
+use limit_columns;
+
+fn limits_from_columns(
+    (quota_bytes, denied, retention, max_file_bytes): LimitColumns,
+) -> ApiResult<AccountLimits> {
     Ok(AccountLimits {
         quota_bytes,
         denied_collections: denied
@@ -179,6 +187,7 @@ fn limits_from_columns((quota_bytes, denied, retention): LimitColumns) -> ApiRes
             .transpose()
             .map_err(anyhow::Error::from)?,
         retention_days: retention.map(|d| d.clamp(0, u32::MAX.into()) as u32),
+        max_file_bytes,
     })
 }
 
@@ -190,9 +199,15 @@ fn limits_to_columns(limits: &AccountLimits) -> LimitColumns {
             .as_ref()
             .map(|d| serde_json::to_string(d).expect("strings serialize")),
         limits.retention_days.map(i64::from),
+        limits.max_file_bytes,
     )
 }
 
+/// Deletes what a revoked device leaves behind: the commands it queued for other
+/// devices (whoever held a stolen token could otherwise leave links behind), the
+/// files it sent or was sent, and its open tabs snapshot, freeing the storage they
+/// counted for. Devices read the tabs collection in full each time, so the snapshot
+/// needs no tombstone.
 async fn forget_device(
     conn: &mut sqlx::SqliteConnection,
     account_id: Uuid,
@@ -203,6 +218,15 @@ async fn forget_device(
         .bind(device_id)
         .execute(&mut *conn)
         .await?;
+    let blob_costs: Vec<i64> = sqlx::query_scalar(
+        "DELETE FROM blobs WHERE account_id = $1 AND (sender_device = $2 OR target_device = $2)
+         RETURNING cost",
+    )
+    .bind(account_id)
+    .bind(device_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    blobs::refund(conn, account_id, blob_costs.iter().sum()).await?;
     let freed: Option<i64> = sqlx::query_scalar(
         "DELETE FROM records WHERE account_id = $1 AND collection = 'tabs' AND id = $2
          RETURNING length(payload) + $3",

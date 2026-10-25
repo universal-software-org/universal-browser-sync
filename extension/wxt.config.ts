@@ -18,9 +18,10 @@ export default defineConfig({
     description: 'End-to-end encrypted sync of tabs, history and bookmarks across Firefox and Chrome.',
     // WebSocket activity keeps an MV3 service worker alive from Chrome 116.
     minimum_chrome_version: '116',
-    // History and bookmarks are requested when the user turns that collection on, so
-    // the install prompt only mentions tabs. Development and e2e builds list them as
-    // required, since headless browsers cannot click a prompt.
+    // History, bookmarks and downloads are requested when the user turns that collection
+    // (or receiving files) on, so the install prompt only mentions tabs. Development and
+    // e2e builds list them as required, since headless browsers cannot click a prompt.
+    // Chrome saves received files through an offscreen document (`background/downloads.ts`).
     permissions: [
       'tabs',
       'storage',
@@ -28,9 +29,10 @@ export default defineConfig({
       'idle',
       'contextMenus',
       'notifications',
-      ...(mode === 'production' ? [] : ['bookmarks', 'history']),
+      ...(browser === 'firefox' ? [] : ['offscreen']),
+      ...(mode === 'production' ? [] : ['bookmarks', 'history', 'downloads']),
     ],
-    optional_permissions: mode === 'production' ? ['bookmarks', 'history'] : [],
+    optional_permissions: mode === 'production' ? ['bookmarks', 'history', 'downloads'] : [],
     // Development and e2e builds talk to a local server without a permission
     // prompt (headless browsers cannot click it). Release builds request the
     // chosen server's origin at runtime from the options page.

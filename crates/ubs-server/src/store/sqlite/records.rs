@@ -126,18 +126,29 @@ impl RecordStore for SqliteStore {
             .map_err(anyhow::Error::from)?;
         // The account and its limits, the precondition, and the bytes this batch replaces.
         #[allow(clippy::type_complexity)]
-        let (account_last, used, quota, denied, retention, frozen, collection_last, replaced): (
+        let (
+            account_last,
+            used,
+            quota,
+            denied,
+            retention,
+            max_file,
+            frozen,
+            collection_last,
+            replaced,
+        ): (
             i64,
             i64,
             Option<i64>,
             Option<String>,
+            Option<i64>,
             Option<i64>,
             bool,
             Option<i64>,
             i64,
         ) = sqlx::query_as(
             "SELECT a.last_modified, a.used_bytes, a.quota_bytes, a.denied_collections,
-                    a.retention_days, a.frozen,
+                    a.retention_days, a.max_file_bytes, a.frozen,
                     (SELECT last_modified FROM collections WHERE account_id = $1 AND name = $2),
                     (SELECT coalesce(sum(length(payload) + $4), 0) FROM records
                      WHERE account_id = $1 AND collection = $2
@@ -153,7 +164,7 @@ impl RecordStore for SqliteStore {
         if frozen {
             return Err(ApiError::AccountMoving);
         }
-        let limits = limits_from_columns((quota, denied, retention))?;
+        let limits = limits_from_columns((quota, denied, retention, max_file))?;
         let added = rules::batch_cost(&batch);
         rules::check_collection(
             limits.denied_collections(defaults),

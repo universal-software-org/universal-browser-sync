@@ -223,6 +223,7 @@ fn device(name: &str) -> DeviceMeta {
     DeviceMeta {
         name: name.into(),
         browser: Browser::Firefox,
+        files: false,
     }
 }
 
@@ -279,6 +280,8 @@ scenarios!(
     account_deletion,
     commands,
     command_validation,
+    files,
+    file_limits,
     push_requires_auth,
     push_targets_devices,
     push_revocation,
@@ -407,6 +410,7 @@ async fn account_limits(dbs: &Databases) {
             quota_bytes: 10_000,
             denied_collections: vec!["history".into()],
             retention_days: 90,
+            max_file_bytes: 1000,
         },
         ..test_limits()
     };
@@ -918,7 +922,8 @@ async fn purge(dbs: &Databases) {
         ubs_server::maintenance::PurgeReport {
             records: 2,
             commands: 1,
-            pairing_channels: 1
+            pairing_channels: 1,
+            blobs: 0,
         },
         "the expired record and the old tombstone"
     );
@@ -1764,6 +1769,207 @@ async fn commands(dbs: &Databases) {
         .await
         .unwrap();
     assert_eq!(left, 0);
+}
+
+/// A file goes up in sealed chunks, only its target can read it, and the target
+/// deleting it gives the storage back.
+async fn files(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
+    let login = "files@example.com";
+    let a = srv.signup(login).await;
+    let b = srv.login(login).await;
+    let before = used_bytes(&srv.db, login).await;
+
+    // Two full chunks and a bit, so the last chunk is short.
+    let data: Vec<u8> = (0..2 * ubs_proto::FILE_CHUNK_LEN as usize + 123)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    a.send_file(&b.device_id, "photo.jpg", "image/jpeg", &data, "laptop")
+        .await
+        .unwrap();
+    assert!(
+        used_bytes(&srv.db, login).await > before + data.len() as i64,
+        "the waiting file counts against the quota"
+    );
+    let stored: Vec<u8> = sqlx::query_scalar("SELECT data FROM blob_chunks WHERE n = 0")
+        .fetch_one(&srv.db)
+        .await
+        .unwrap();
+    assert!(
+        !stored.windows(64).any(|w| w == &data[..64]),
+        "the server stores ciphertext"
+    );
+
+    let inbox = b.receive_commands().await.unwrap();
+    let file = match &inbox[..] {
+        [(_, Ok(ubs_client::DeviceCommand::File(file)))] => file.clone(),
+        other => panic!("expected one file command, got {other:?}"),
+    };
+    assert_eq!(
+        (file.name.as_str(), file.mime.as_str(), file.size),
+        ("photo.jpg", "image/jpeg", data.len() as u64)
+    );
+    // Only the target can read it, not even the sender.
+    assert_eq!(
+        a.client
+            .get_blob_chunk(&file.blob_id, 0)
+            .await
+            .err()
+            .unwrap()
+            .code(),
+        Some("not_found")
+    );
+    assert_eq!(b.receive_file(&file).await.unwrap(), data);
+    assert_eq!(
+        used_bytes(&srv.db, login).await,
+        before,
+        "receiving deleted the file and gave its storage back"
+    );
+    assert_eq!(
+        b.client
+            .get_blob_chunk(&file.blob_id, 0)
+            .await
+            .err()
+            .unwrap()
+            .code(),
+        Some("not_found")
+    );
+
+    // An empty file is one empty chunk.
+    a.send_file(&b.device_id, "empty.txt", "text/plain", &[], "laptop")
+        .await
+        .unwrap();
+    let inbox = b.receive_commands().await.unwrap();
+    let Some((_, Ok(ubs_client::DeviceCommand::File(empty)))) = inbox.last() else {
+        panic!("no empty file arrived");
+    };
+    assert_eq!(b.receive_file(empty).await.unwrap(), Vec::<u8>::new());
+
+    // Unfinished uploads expire within the hour, and purging gives their storage back.
+    let half = a.client.create_blob(&b.device_id, 10).await.unwrap();
+    assert_eq!(
+        b.client
+            .get_blob_chunk(&half.id, 0)
+            .await
+            .err()
+            .unwrap()
+            .code(),
+        Some("not_found"),
+        "an unfinished file can't be read"
+    );
+    sqlx::query("UPDATE blobs SET expires_at = $1")
+        .bind(past())
+        .execute(&srv.db)
+        .await
+        .unwrap();
+    let report = ubs_server::maintenance::purge(&srv.store()).await.unwrap();
+    assert_eq!(report.blobs, 1);
+    assert_eq!(used_bytes(&srv.db, login).await, before);
+
+    // Revoking the target deletes what was waiting for it.
+    a.client.create_blob(&b.device_id, 10).await.unwrap();
+    a.client.revoke_device(&b.device_id).await.unwrap();
+    assert_eq!(used_bytes(&srv.db, login).await, before);
+}
+
+/// The largest file is a per-account limit, like the quota; 0 turns files off.
+async fn file_limits(dbs: &Databases) {
+    let limits = Limits {
+        account_defaults: DefaultLimits {
+            max_file_bytes: 1000,
+            ..test_limits().account_defaults
+        },
+        ..test_limits()
+    };
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
+    let login = "file-limits@example.com";
+    let a = srv.signup(login).await;
+    let b = srv.login(login).await;
+    assert_eq!(a.client.usage().await.unwrap().max_file_bytes, 1000);
+    let code =
+        |r: ubs_client::Result<ubs_proto::BlobCreated>| r.err().unwrap().code().map(str::to_owned);
+    assert_eq!(
+        code(a.client.create_blob(&b.device_id, 1001).await).as_deref(),
+        Some("file_too_large")
+    );
+    a.client.create_blob(&b.device_id, 1000).await.unwrap();
+    let other = srv.signup("file-limits-other@example.com").await;
+    assert_eq!(
+        code(a.client.create_blob(&other.device_id, 10).await).as_deref(),
+        Some("not_found"),
+        "another account's device"
+    );
+
+    // An account's own limit wins over the default, and null goes back to it.
+    let set = |body: serde_json::Value| {
+        admin(
+            &srv,
+            reqwest::Method::PUT,
+            &format!("/accounts/{login}/limits"),
+        )
+        .json(&body)
+    };
+    let status = set(serde_json::json!({ "max_file_bytes": 5000 }))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, 204);
+    assert_eq!(a.client.usage().await.unwrap().max_file_bytes, 5000);
+    a.client.create_blob(&b.device_id, 5000).await.unwrap();
+    set(serde_json::json!({ "max_file_bytes": 0 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        code(a.client.create_blob(&b.device_id, 1).await).as_deref(),
+        Some("file_too_large"),
+        "0 turns files off"
+    );
+    let too_big = set(serde_json::json!({ "max_file_bytes": 3_i64 << 30 }))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(too_big, 400, "past the 2 GiB ceiling");
+    set(serde_json::json!({ "max_file_bytes": null }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(a.client.usage().await.unwrap().max_file_bytes, 1000);
+
+    // Waiting files share the quota with records.
+    set(serde_json::json!({ "quota_bytes": used_bytes(&srv.db, login).await + 500 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        code(a.client.create_blob(&b.device_id, 1000).await).as_deref(),
+        Some("quota_exceeded")
+    );
+
+    // Chunks must be the length the size implies, and only the sender uploads them.
+    let blob = a.client.create_blob(&b.device_id, 10).await.unwrap();
+    let wrong = a.client.put_blob_chunk(&blob.id, 0, vec![0; 50]).await;
+    assert_eq!(wrong.err().unwrap().code(), Some("bad_request"));
+    let sealed_len = ubs_proto::sealed_chunk_len(10, 0).unwrap() as usize;
+    let theirs = b
+        .client
+        .put_blob_chunk(&blob.id, 0, vec![0; sealed_len])
+        .await;
+    assert_eq!(theirs.err().unwrap().code(), Some("not_found"));
+    assert!(
+        a.client
+            .put_blob_chunk(&blob.id, 0, vec![0; sealed_len])
+            .await
+            .unwrap(),
+        "the only chunk completes the file"
+    );
+    let again = a
+        .client
+        .put_blob_chunk(&blob.id, 0, vec![0; sealed_len])
+        .await;
+    assert_eq!(again.err().unwrap().code(), Some("blob_complete"));
 }
 
 async fn command_validation(dbs: &Databases) {

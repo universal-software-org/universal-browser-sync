@@ -93,6 +93,7 @@ backups are in the `backups` folder beside it.
 | `UBS_INVITE_FAILURES_PER_MIN` | `60` | Wrong invite codes per minute across the whole server (every server sharing a remote store), from any address. Past it, sign-ups wait for the rest of the minute. |
 | `UBS_QUOTA_MIB` | `100` | Default storage per account. |
 | `UBS_DENY_COLLECTIONS` | none | Collections accounts may not grow unless set per account, comma-separated (e.g. `history`). What they already hold can still be read and deleted. |
+| `UBS_MAX_FILE_MIB` | `25` | The largest file a device may send to another unless set per account, up to `2048`. `0` turns sending files off. Files waiting to be fetched count against the quota, for at most 7 days. |
 | `UBS_RETENTION_DAYS` | `90` | The longest a record is kept unless set per account. It is also how far back Firefox syncs history (Chrome stays at 90 days). |
 | `UBS_TRUST_PROXY` | off | Take client IPs from `X-Forwarded-For`. Turn on only behind a proxy that sets it (compose does), and never with the app port reachable directly: clients could then pick their own rate-limit key. |
 | `UBS_AUTH_RATE_PER_MIN` | `30` | Per-IP limit on sign-up, login, recovery and joining a pairing. |
@@ -118,7 +119,7 @@ Unraid, use the container's console.
 ubs-server admin generate-invite-code                # prints a code for UBS_INVITE_CODES (no database needed)
 ubs-server admin create-invite --count 5 --days 30   # prints single-use codes
 ubs-server admin list-accounts
-ubs-server admin set-limits alice@example.com --quota-mib 500 --deny "" --retention-days 365
+ubs-server admin set-limits alice@example.com --quota-mib 500 --deny "" --retention-days 365 --max-file-mib 100
                                                      # each takes `default` too; left out, it stays
 ubs-server admin delete-account alice@example.com
 ubs-server admin purge                               # run the hourly cleanup now
@@ -283,12 +284,12 @@ How many users one server holds, what runs out first and what to tune is in
   the store counts failed logins and wrong invite codes for all of them.
 - **Quotas** count each record's payload plus 128 bytes, so empty tombstones
   are not free and an account cannot fill the database with them.
-- **Account limits** (quota, denied collections, retention) default to
-  `UBS_QUOTA_MIB`, `UBS_DENY_COLLECTIONS` and `UBS_RETENTION_DAYS`, and can
-  be set per account with `admin set-limits` or the admin API's
-  `PUT /admin/v1/accounts/{login}/limits` (`{"quota_bytes": …,
-  "denied_collections": […], "retention_days": …}`; `null` resets a field,
-  a field left out stays).
+- **Account limits** (quota, denied collections, retention, largest file)
+  default to `UBS_QUOTA_MIB`, `UBS_DENY_COLLECTIONS`, `UBS_RETENTION_DAYS` and
+  `UBS_MAX_FILE_MIB`, and can be set per account with `admin set-limits` or
+  the admin API's `PUT /admin/v1/accounts/{login}/limits` (`{"quota_bytes": …,
+  "denied_collections": […], "retention_days": …, "max_file_bytes": …}`;
+  `null` resets a field, a field left out stays).
 - **Rate limits** are per client address and kept in memory. Behind a load
   balancer or CDN, set `UBS_TRUST_PROXY` and make sure it overwrites (not
   appends to an untrusted) `X-Forwarded-For`.

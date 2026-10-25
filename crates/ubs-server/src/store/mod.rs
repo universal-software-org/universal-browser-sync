@@ -31,8 +31,8 @@ pub use remote::RemoteStore;
 pub use sqlite::{SqliteStore, migrator};
 pub use ubs_store_proto::rules;
 pub use ubs_store_proto::{
-    AccountLimits, AccountSummary, CommandLimits, Committed, DefaultLimits, LimitChange,
-    LimitsChange, LoginRow, PurgeReport, RecordRead, RecoveryRow, Totals,
+    AccountLimits, AccountSummary, BlobLimits, CommandLimits, Committed, DefaultLimits,
+    LimitChange, LimitsChange, LoginRow, NewBlob, PurgeReport, RecordRead, RecoveryRow, Totals,
 };
 
 use crate::auth::DeviceAuth;
@@ -251,6 +251,44 @@ pub trait CommandStore {
     ) -> impl Future<Output = ApiResult<bool>> + Send;
 }
 
+/// Files on their way from one device to another, stored as sealed chunks.
+pub trait BlobStore {
+    /// Reserves storage for a file to `blob.target`, charged to the account's quota.
+    /// `NotFound` if the target isn't the account's device; `FileTooLarge` over the account's
+    /// `max_file_bytes`.
+    fn create_blob(
+        &self,
+        blob: &NewBlob,
+        defaults: &DefaultLimits,
+        limits: BlobLimits,
+    ) -> impl Future<Output = ApiResult<Uuid>> + Send;
+    /// Stores chunk `index` of the sender's unfinished blob. True once every chunk has arrived;
+    /// then the blob can be read, and expires `limits.ttl_secs` later.
+    fn put_blob_chunk(
+        &self,
+        account_id: Uuid,
+        sender: Uuid,
+        blob_id: Uuid,
+        index: u32,
+        data: &[u8],
+        limits: BlobLimits,
+    ) -> impl Future<Output = ApiResult<bool>> + Send;
+    /// Chunk `index` of a complete, unexpired blob sent to `device_id`.
+    fn get_blob_chunk(
+        &self,
+        device_id: Uuid,
+        blob_id: Uuid,
+        index: u32,
+    ) -> impl Future<Output = ApiResult<Option<serde_bytes::ByteBuf>>> + Send;
+    /// Deletes a blob sent by or to `device_id`, giving its storage back. False if there is none.
+    fn delete_blob(
+        &self,
+        account_id: Uuid,
+        device_id: Uuid,
+        blob_id: Uuid,
+    ) -> impl Future<Output = ApiResult<bool>> + Send;
+}
+
 pub trait PairingStore {
     /// Opens a channel offered by a signed-in device; returns its expiry in unix milliseconds.
     #[allow(clippy::too_many_arguments)]
@@ -322,7 +360,7 @@ pub trait OpsStore {
     /// Whether the database answers.
     fn ping(&self) -> impl Future<Output = bool> + Send;
     fn totals(&self) -> impl Future<Output = ApiResult<Totals>> + Send;
-    /// Deletes expired records, commands, pairing channels and invites, and old tombstones.
+    /// Deletes expired records, commands, files, pairing channels and invites, and old tombstones.
     fn purge(&self) -> impl Future<Output = ApiResult<PurgeReport>> + Send;
     fn insert_invite(
         &self,
@@ -387,6 +425,7 @@ pub trait Backend:
     + DeviceStore
     + RecordStore
     + CommandStore
+    + BlobStore
     + PairingStore
     + OpsStore
     + MoveStore
@@ -403,6 +442,7 @@ impl<T> Backend for T where
         + DeviceStore
         + RecordStore
         + CommandStore
+        + BlobStore
         + PairingStore
         + OpsStore
         + MoveStore

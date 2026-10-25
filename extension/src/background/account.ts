@@ -30,6 +30,7 @@ import {
   collectionSettingsItem,
   devicesItem,
   lastSyncItem,
+  receiveFilesItem,
   signOutNoticeItem,
 } from '@/lib/storage';
 
@@ -333,10 +334,13 @@ export class AccountManager {
     if (await staySignedInItem.getValue()) await persistKey(bytes);
   }
 
-  /** Sends this device's name and browser, sealed under the account key. Also repairs a device whose upload failed. */
+  /**
+   * Sends this device's name, browser and whether it accepts files, sealed under the account key.
+   * Also repairs a device whose upload failed.
+   */
   async uploadOwnDeviceMeta(): Promise<void> {
     const { account, key, client } = await this.requireUnlocked();
-    const meta = { name: account.deviceName, browser: this.browserName };
+    const meta = { name: account.deviceName, browser: this.browserName, files: await receiveFilesItem.getValue() };
     await client.setDeviceMeta(account.deviceId, sealDeviceMeta(key, account.deviceId, meta));
   }
 
@@ -347,10 +351,11 @@ export class AccountManager {
       throw new Error(`Use 1 to ${MAX_DEVICE_NAME} characters`);
     const { account, key, client } = await this.requireUnlocked();
     const current = deviceId === account.deviceId;
-    // The browser of another device is whatever it last said it was.
+    // The browser of another device, and whether it accepts files, are whatever it last said.
     const known = (await devicesItem.getValue()).find((d) => d.id === deviceId);
     const browser = current ? this.browserName : (known?.browser ?? 'other');
-    await client.setDeviceMeta(deviceId, sealDeviceMeta(key, deviceId, { name: trimmed, browser }));
+    const files = current ? await receiveFilesItem.getValue() : (known?.receivesFiles ?? false);
+    await client.setDeviceMeta(deviceId, sealDeviceMeta(key, deviceId, { name: trimmed, browser, files }));
     if (current) await this.updateAccount(account.deviceToken, { deviceName: trimmed });
   }
 

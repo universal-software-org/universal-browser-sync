@@ -358,6 +358,33 @@ export class SyncClient {
     await this.unwrap(this.json.DELETE('/v1/commands/{id}', { params: { path: { id } } }));
   }
 
+  /** Reserves room for a file to `targetDevice`; it counts against the quota until deleted. */
+  createBlob(targetDevice: string, size: number): Promise<Schemas['BlobCreated']> {
+    return this.unwrap(
+      this.json.POST('/v1/devices/{id}/blobs', { params: { path: { id: targetDevice } }, body: { size } }),
+    );
+  }
+
+  /** Uploads one sealed chunk of this device's own blob; true once it was the last one missing. */
+  async putBlobChunk(id: string, index: number, sealed: Uint8Array): Promise<boolean> {
+    const resp = await this.raw(`/blobs/${encodeURIComponent(id)}/chunks/${index}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: sealed as Uint8Array<ArrayBuffer>,
+    });
+    return resp.status === 201;
+  }
+
+  /** One sealed chunk of a complete blob sent to this device. */
+  async getBlobChunk(id: string, index: number): Promise<Uint8Array> {
+    const resp = await this.raw(`/blobs/${encodeURIComponent(id)}/chunks/${index}`);
+    return new Uint8Array(await resp.arrayBuffer());
+  }
+
+  async deleteBlob(id: string): Promise<void> {
+    await this.unwrap(this.json.DELETE('/v1/blobs/{id}', { params: { path: { id } } }));
+  }
+
   /** WebSocket URL of the push channel. */
   pushUrl(): string {
     return pushUrl(this.baseUrl, this.token);

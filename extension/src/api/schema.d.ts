@@ -159,6 +159,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/blobs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Deletes a blob the caller sent or was sent, giving its storage back. */
+        delete: operations["delete_blob"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/blobs/{id}/chunks/{n}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Downloads one sealed chunk of a complete blob sent to the caller. */
+        get: operations["get_blob_chunk"];
+        /**
+         * Uploads one sealed chunk of the caller's own unfinished blob. Its length
+         *     must be exactly what the file's size implies; a retried chunk replaces the
+         *     first copy.
+         */
+        put: operations["put_blob_chunk"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/collections": {
         parameters: {
             query?: never;
@@ -279,6 +318,26 @@ export interface paths {
          *     the account may set any device's, which is how renaming works.
          */
         patch: operations["set_device_meta"];
+        trace?: never;
+    };
+    "/v1/devices/{id}/blobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reserves storage for a file to one of the account's devices. It counts
+         *     against the quota until the target deletes it or it expires.
+         */
+        post: operations["create_blob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/devices/{id}/commands": {
@@ -457,6 +516,11 @@ export interface components {
              *     with `403 collection_denied`. What they hold can still be read and deleted.
              */
             denied_collections: string[];
+            /**
+             * Format: int64
+             * @description The largest file a device may send; 0 when this account can't send files.
+             */
+            max_file_bytes: number;
             /** Format: int64 */
             quota_bytes: number;
             /**
@@ -466,6 +530,21 @@ export interface components {
             retention_days: number;
             /** Format: int64 */
             used_bytes: number;
+        };
+        BlobCreate: {
+            /**
+             * Format: int64
+             * @description The file's plaintext size in bytes.
+             */
+            size: number;
+        };
+        BlobCreated: {
+            /**
+             * Format: int64
+             * @description How many chunks to upload, numbered from 0.
+             */
+            chunks: number;
+            id: string;
         };
         ChangePassphraseRequest: {
             /** Format: byte */
@@ -1050,6 +1129,128 @@ export interface operations {
             };
         };
     };
+    delete_blob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_blob_chunk: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                /** @description Chunk index, from 0 */
+                n: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+            /** @description No such chunk of a complete blob sent to this device */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    put_blob_chunk: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                /** @description Chunk index, from 0 */
+                n: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": number[];
+            };
+        };
+        responses: {
+            /** @description Stored; that was the last chunk missing */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Stored; more chunks to come */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such chunk, or the wrong length */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such unfinished blob from this device */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `blob_complete`: every chunk has arrived */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_collections: {
         parameters: {
             query?: never;
@@ -1295,6 +1496,51 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_blob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target device */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BlobCreate"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlobCreated"];
+                };
+            };
+            /** @description No such device on this account */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `file_too_large`: over the account's `max_file_bytes`; `quota_exceeded`: no room left */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };

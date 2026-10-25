@@ -1,4 +1,5 @@
 mod accounts;
+mod blobs;
 mod commands;
 mod devices;
 mod pairing;
@@ -70,6 +71,9 @@ pub fn v1() -> OpenApiRouter<AppState> {
         .routes(routes!(commands::send))
         .routes(routes!(commands::list))
         .routes(routes!(commands::ack))
+        .routes(routes!(blobs::create))
+        .routes(routes!(blobs::put_chunk, blobs::get_chunk))
+        .routes(routes!(blobs::delete))
         // WebSocket upgrade; not describable in OpenAPI.
         .route("/ws", get(push::ws))
 }

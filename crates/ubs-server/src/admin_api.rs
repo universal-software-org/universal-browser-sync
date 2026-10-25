@@ -11,7 +11,8 @@
 //! 5. `PUT  B/admin/v1/accounts/{login}/frozen {"frozen": false}`
 //!
 //! Changing an account's limits: `PUT /admin/v1/accounts/{login}/limits` with
-//! any of `quota_bytes`, `denied_collections` and `retention_days`. A field
+//! any of `quota_bytes`, `denied_collections`, `retention_days` and
+//! `max_file_bytes` (0 to 2 GiB; 0 turns files off). A field
 //! left out is kept; `null` resets it to the server's default.
 
 use std::sync::Arc;
@@ -71,6 +72,8 @@ struct Limits {
     denied_collections: LimitChange<Vec<String>>,
     #[serde(default, deserialize_with = "change")]
     retention_days: LimitChange<u32>,
+    #[serde(default, deserialize_with = "change")]
+    max_file_bytes: LimitChange<i64>,
 }
 
 /// A field that is present: `null` resets it, a value sets it. Absent fields
@@ -220,10 +223,17 @@ async fn set_limits(
     if matches!(req.quota_bytes, LimitChange::Set(b) if b < 0) {
         return Err(ApiError::bad_request("quota_bytes must not be negative"));
     }
+    let ceiling = crate::store::rules::MAX_FILE_BYTES_CEILING;
+    if matches!(req.max_file_bytes, LimitChange::Set(b) if !(0..=ceiling).contains(&b)) {
+        return Err(ApiError::bad_request(format!(
+            "max_file_bytes must be 0 to {ceiling}"
+        )));
+    }
     let change = LimitsChange {
         quota_bytes: req.quota_bytes,
         denied_collections: req.denied_collections,
         retention_days: req.retention_days,
+        max_file_bytes: req.max_file_bytes,
     };
     if admin
         .state

@@ -5,14 +5,15 @@
 //! account key, and encrypts and decrypts records.
 
 use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use ubs_crypto::pairing::{PairingChannel, PairingCode, PairingKeypair, Role};
 use ubs_crypto::{
-    AccountKey, KdfParams as CryptoKdf, LoginKeys, RecoveryKey, derive_login_keys, generate_salt,
+    AccountKey, FileKey, KdfParams as CryptoKdf, LoginKeys, RecoveryKey, derive_login_keys,
+    generate_salt,
 };
 use ubs_proto::*;
 
@@ -376,6 +377,33 @@ impl Client {
             .await
     }
 
+    pub async fn create_blob(&self, target_device: &str, size: u64) -> Result<BlobCreated> {
+        self.json(
+            self.request(Method::POST, &format!("/devices/{target_device}/blobs"))
+                .json(&BlobCreate { size }),
+        )
+        .await
+    }
+
+    /// Uploads a sealed chunk; true once it was the last one missing.
+    pub async fn put_blob_chunk(&self, id: &str, index: u32, sealed: Vec<u8>) -> Result<bool> {
+        let req = self
+            .request(Method::PUT, &format!("/blobs/{id}/chunks/{index}"))
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(sealed);
+        Ok(Self::send(req).await?.status() == StatusCode::CREATED)
+    }
+
+    pub async fn get_blob_chunk(&self, id: &str, index: u32) -> Result<Vec<u8>> {
+        let req = self.request(Method::GET, &format!("/blobs/{id}/chunks/{index}"));
+        Ok(Self::send(req).await?.bytes().await?.to_vec())
+    }
+
+    pub async fn delete_blob(&self, id: &str) -> Result<()> {
+        self.empty(self.request(Method::DELETE, &format!("/blobs/{id}")))
+            .await
+    }
+
     /// `ws://` or `wss://` URL of the push channel. It names the token's cell,
     /// which a router in front of several cells needs before the token arrives.
     pub fn push_url(&self) -> String {
@@ -390,6 +418,13 @@ impl Client {
     pub fn token(&self) -> Option<&str> {
         self.token.as_deref()
     }
+}
+
+fn now_ms() -> Timestamp {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after 1970")
+        .as_millis() as Timestamp
 }
 
 /// A decrypted record.
@@ -433,14 +468,38 @@ pub struct DeviceInfo {
     pub current: bool,
 }
 
-/// "Open this tab" command. The extension's `src/sync/commands.ts` defines the
+/// A command to another device. The extension's `src/sync/commands.ts` defines the
 /// same JSON; both encrypt it with the *target* device ID as the record ID.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", tag = "kind", rename = "openTab")]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DeviceCommand {
+    OpenTab(OpenTab),
+    File(SentFile),
+}
+
+/// "Open this tab".
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OpenTab {
     pub id: String,
     pub url: String,
     pub title: String,
+    pub sender_device_id: String,
+    pub sender_name: String,
+    pub sent: Timestamp,
+}
+
+/// "Save this file": a blob on the server, and the key its chunks are sealed with.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SentFile {
+    pub id: String,
+    pub blob_id: String,
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+    /// The file key, base64.
+    pub key: String,
     pub sender_device_id: String,
     pub sender_name: String,
     pub sent: Timestamp,
@@ -720,19 +779,23 @@ impl Session {
         title: &str,
         sender_name: &str,
     ) -> Result<CommandCreated> {
-        let sent = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock after 1970")
-            .as_millis() as Timestamp;
-        let command = OpenTab {
+        let command = DeviceCommand::OpenTab(OpenTab {
             id: uuid::Uuid::new_v4().to_string(),
             url: url.into(),
             title: title.into(),
             sender_device_id: self.device_id.clone(),
             sender_name: sender_name.into(),
-            sent,
-        };
-        let json = serde_json::to_vec(&command).expect("command serializes");
+            sent: now_ms(),
+        });
+        self.send_command(target_device, &command).await
+    }
+
+    async fn send_command(
+        &self,
+        target_device: &str,
+        command: &DeviceCommand,
+    ) -> Result<CommandCreated> {
+        let json = serde_json::to_vec(command).expect("command serializes");
         let payload = self
             .account_key
             .collection_keys(COMMANDS_COLLECTION)
@@ -740,9 +803,80 @@ impl Session {
         self.client.send_command(target_device, payload).await
     }
 
+    /// Seals `data` in chunks under a new key, uploads it for `target_device`, and
+    /// sends that device a command naming it.
+    pub async fn send_file(
+        &self,
+        target_device: &str,
+        name: &str,
+        mime: &str,
+        data: &[u8],
+        sender_name: &str,
+    ) -> Result<CommandCreated> {
+        let key = FileKey::generate();
+        let blob = self
+            .client
+            .create_blob(target_device, data.len() as u64)
+            .await?;
+        let chunks: Vec<&[u8]> = if data.is_empty() {
+            vec![&[]]
+        } else {
+            data.chunks(FILE_CHUNK_LEN as usize).collect()
+        };
+        if chunks.len() as u64 != blob.chunks {
+            return Err(ClientError::Protocol(
+                "the server counts chunks differently",
+            ));
+        }
+        for (index, chunk) in chunks.iter().enumerate() {
+            let last = index + 1 == chunks.len();
+            let index =
+                u32::try_from(index).map_err(|_| ClientError::Protocol("too many chunks"))?;
+            let sealed = key.seal_chunk(&blob.id, index, last, chunk);
+            self.client.put_blob_chunk(&blob.id, index, sealed).await?;
+        }
+        let command = DeviceCommand::File(SentFile {
+            id: uuid::Uuid::new_v4().to_string(),
+            blob_id: blob.id,
+            name: name.into(),
+            size: data.len() as u64,
+            mime: mime.into(),
+            key: STANDARD.encode(key.as_bytes()),
+            sender_device_id: self.device_id.clone(),
+            sender_name: sender_name.into(),
+            sent: now_ms(),
+        });
+        self.send_command(target_device, &command).await
+    }
+
+    /// Downloads and opens a file sent to this device, then deletes it from the server.
+    pub async fn receive_file(&self, file: &SentFile) -> Result<Vec<u8>> {
+        let key = FileKey::from_slice(
+            &STANDARD
+                .decode(&file.key)
+                .map_err(|_| ClientError::Protocol("bad file key"))?,
+        )?;
+        let chunks = file_chunk_count(file.size);
+        let mut data = Vec::with_capacity(file.size as usize);
+        for index in 0..chunks {
+            let index =
+                u32::try_from(index).map_err(|_| ClientError::Protocol("too many chunks"))?;
+            let sealed = self.client.get_blob_chunk(&file.blob_id, index).await?;
+            let last = u64::from(index) + 1 == chunks;
+            data.extend(key.open_chunk(&file.blob_id, index, last, &sealed)?);
+        }
+        if data.len() as u64 != file.size {
+            return Err(ClientError::Protocol(
+                "the file is not the size it was sent as",
+            ));
+        }
+        self.client.delete_blob(&file.blob_id).await?;
+        Ok(data)
+    }
+
     /// Fetches this device's commands and decrypts each one. Commands encrypted
     /// for another device fail to decrypt.
-    pub async fn receive_commands(&self) -> Result<Vec<(Command, Result<OpenTab>)>> {
+    pub async fn receive_commands(&self) -> Result<Vec<(Command, Result<DeviceCommand>)>> {
         let keys = self.account_key.collection_keys(COMMANDS_COLLECTION);
         Ok(self
             .client

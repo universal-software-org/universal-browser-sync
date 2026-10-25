@@ -48,6 +48,29 @@ impl AccountLimits {
     pub fn retention_days(&self, defaults: &DefaultLimits) -> u32 {
         self.retention_days.unwrap_or(defaults.retention_days)
     }
+
+    pub fn max_file_bytes(&self, defaults: &DefaultLimits) -> i64 {
+        self.max_file_bytes.unwrap_or(defaults.max_file_bytes)
+    }
+}
+
+/// The largest `max_file_bytes` a server or account may have. Receivers build the whole file
+/// before saving it, and 2 GiB stays clear of 32-bit sizes in browsers' download code.
+pub const MAX_FILE_BYTES_CEILING: i64 = 2 * 1024 * 1024 * 1024;
+
+/// What a file of `size` bytes charges against the quota while it waits: its sealed chunks,
+/// plus the per-record overhead for its row.
+pub fn blob_cost(size: u64) -> i64 {
+    let chunks = ubs_proto::file_chunk_count(size);
+    (size + chunks * ubs_proto::FILE_CHUNK_OVERHEAD) as i64 + RECORD_OVERHEAD_BYTES
+}
+
+/// Refuses a file over the account's limit (which may be 0: no files at all).
+pub fn check_file_size(size: u64, max_file_bytes: i64) -> Result<(), StoreError> {
+    if max_file_bytes <= 0 || size > max_file_bytes as u64 {
+        return Err(StoreError::FileTooLarge);
+    }
+    Ok(())
 }
 
 /// Refuses a write that adds `added` bytes and replaces `replaced` to a
@@ -185,19 +208,41 @@ mod tests {
             quota_bytes: 100,
             denied_collections: vec!["history".into()],
             retention_days: 90,
+            max_file_bytes: 25,
         };
         let none = AccountLimits::default();
         assert_eq!(none.quota_bytes(&defaults), 100);
         assert_eq!(none.denied_collections(&defaults), ["history"]);
         assert_eq!(none.retention_days(&defaults), 90);
+        assert_eq!(none.max_file_bytes(&defaults), 25);
         let own = AccountLimits {
             quota_bytes: Some(5),
             denied_collections: Some(vec![]),
             retention_days: Some(365),
+            max_file_bytes: Some(0),
         };
         assert_eq!(own.quota_bytes(&defaults), 5);
         assert!(own.denied_collections(&defaults).is_empty());
         assert_eq!(own.retention_days(&defaults), 365);
+        assert_eq!(own.max_file_bytes(&defaults), 0);
+    }
+
+    #[test]
+    fn file_limits() {
+        assert_eq!(check_file_size(10, 10), Ok(()));
+        assert_eq!(check_file_size(11, 10), Err(StoreError::FileTooLarge));
+        assert_eq!(
+            check_file_size(0, 0),
+            Err(StoreError::FileTooLarge),
+            "0 is off"
+        );
+        // Each 1 MiB chunk carries 41 bytes of envelope; an empty file is one empty chunk.
+        let mib = ubs_proto::FILE_CHUNK_LEN;
+        assert_eq!(blob_cost(0), 41 + RECORD_OVERHEAD_BYTES);
+        assert_eq!(
+            blob_cost(mib + 1),
+            (mib + 1 + 2 * 41) as i64 + RECORD_OVERHEAD_BYTES
+        );
     }
 
     #[test]

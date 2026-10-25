@@ -4,7 +4,7 @@
 // with the native client through the real server.
 import { type BrowserContext, chromium, expect, test } from '@playwright/test';
 import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -22,6 +22,9 @@ declare const chrome: {
     search(query: { url: string }): Promise<Array<{ id: string; parentId?: string; title: string }>>;
     get(id: string): Promise<Array<{ id: string; parentId?: string; title: string; folderType?: string }>>;
     create(details: { parentId: string; title: string; url: string }): Promise<{ id: string }>;
+  };
+  downloads: {
+    search(query: { state?: string }): Promise<Array<{ filename: string; fileSize: number }>>;
   };
 };
 
@@ -420,6 +423,70 @@ test('open pages follow along when another device removes this one', async () =>
   await expect(options.getByRole('heading', { name: 'Set up sync' })).toBeVisible();
   await expect(popup.getByText(notice)).toBeVisible();
   await expect(popup.getByRole('button', { name: 'Sign in or create account' })).toBeVisible();
+});
+
+test('files go both ways between Chromium and a CLI device, only to devices that accept them', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-files-${Date.now()}@example.com`;
+  const extensionUrl = await signUpInBrowser(server, login);
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'login', '--server', server, '--login', login);
+  const cliDevice = ubs(session, 'device-id').trim();
+  const browserDevice = ubs(session, 'devices')
+    .split('\n')
+    .find((line) => line.includes('E2E Chromium'))!
+    .trim()
+    .split(/\s+/)[0]!;
+  const dir = mkdtempSync(path.join(tmpdir(), 'ubs-e2e-files-'));
+  // Over a MiB, so it travels in more than one chunk.
+  const data = Buffer.alloc(1024 * 1024 + 4321, 0);
+  for (let i = 0; i < data.length; i++) data[i] = (i * 31) % 256;
+
+  // 1. The browser doesn't accept files yet, so the CLI refuses to send one.
+  writeFileSync(path.join(dir, 'from-cli.bin'), data);
+  expect(() => ubs(session, 'send-file', browserDevice, path.join(dir, 'from-cli.bin'))).toThrow();
+
+  // 2. Turned on in the settings page, the CLI's file arrives in Downloads by itself.
+  const options = await context.newPage();
+  await options.goto(`${extensionUrl}/options.html`);
+  await options.getByLabel('Receive files on this device').check();
+  await expect(options.getByText(/Your other devices can send files up to 25 MiB here/)).toBeVisible();
+  await expect
+    .poll(() => ubs(session, 'devices'), { timeout: 10_000 })
+    .toMatch(new RegExp(`${browserDevice}.*receives files`));
+  ubs(session, 'send-file', browserDevice, path.join(dir, 'from-cli.bin'));
+  // Playwright keeps downloads under names of its own, so this matches on the bytes, not the name.
+  await expect
+    .poll(async () => (await options.evaluate(() => chrome.downloads.search({ state: 'complete' })))[0], {
+      timeout: 20_000,
+    })
+    .toMatchObject({ fileSize: data.length });
+  const [download] = await options.evaluate(() => chrome.downloads.search({ state: 'complete' }));
+  expect(readFileSync(download!.filename).equals(data)).toBe(true);
+
+  // 3. The popup has a Files tab once another device accepts files, listing only that one.
+  const popup = await context.newPage();
+  await popup.goto(`${extensionUrl}/popup.html`);
+  await expect(popup.getByRole('tab', { name: 'Files' })).toHaveCount(0);
+  ubs(session, 'receive-files', 'true');
+  await popup.getByRole('button', { name: 'Sync now' }).click();
+  await popup.getByRole('tab', { name: 'Files' }).click({ timeout: 15_000 });
+  const targets = popup.locator('.send button');
+  await expect(targets).toHaveCount(1);
+  await expect(targets).toHaveAttribute('aria-pressed', 'true');
+
+  // 4. A file chosen there reaches the CLI, decrypted byte for byte.
+  await popup.locator('input[type=file]').setInputFiles({
+    name: 'from-browser.bin',
+    mimeType: 'application/octet-stream',
+    buffer: data,
+  });
+  await popup.getByRole('button', { name: 'Send 1 file' }).click();
+  await expect(popup.getByText(/^Sent to /)).toBeVisible({ timeout: 20_000 });
+  const inbox = ubs(session, 'commands', '--ack', '--save-to', dir);
+  expect(inbox).toContain(`E2E Chromium\tfile\tfrom-browser.bin\t${data.length} bytes`);
+  expect(readFileSync(path.join(dir, 'from-browser.bin')).equals(data)).toBe(true);
+  expect(cliDevice).not.toBe(browserDevice);
 });
 
 test('pairing: Chromium shows a code, the CLI joins with its link', async () => {

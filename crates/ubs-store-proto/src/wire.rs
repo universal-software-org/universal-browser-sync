@@ -137,6 +137,9 @@ pub enum StoreError {
     /// The account's limits don't let this collection grow.
     #[error("this account can't store more in this collection")]
     CollectionDenied,
+    /// Over the account's `max_file_bytes`, which may be 0.
+    #[error("this file is larger than the account allows")]
+    FileTooLarge,
     /// Contention: the caller should retry shortly.
     #[error("storage is busy; retry shortly")]
     Busy,
@@ -177,6 +180,7 @@ pub const CONFLICT_CODES: &[&str] = &[
     "already_joined",
     "account_exists",
     "not_frozen",
+    "blob_complete",
 ];
 
 /// A new account, at sign-up.
@@ -214,6 +218,9 @@ pub struct AccountLimits {
     pub denied_collections: Option<Vec<String>>,
     /// The longest a record may be kept, in days.
     pub retention_days: Option<u32>,
+    /// The largest file a device may send; 0 turns sending files off.
+    #[serde(default)]
+    pub max_file_bytes: Option<i64>,
 }
 
 /// The limits of accounts that have none of their own.
@@ -222,6 +229,7 @@ pub struct DefaultLimits {
     pub quota_bytes: i64,
     pub denied_collections: Vec<String>,
     pub retention_days: u32,
+    pub max_file_bytes: i64,
 }
 
 /// What to do with one of an account's limits.
@@ -251,6 +259,8 @@ pub struct LimitsChange {
     pub quota_bytes: LimitChange<i64>,
     pub denied_collections: LimitChange<Vec<String>>,
     pub retention_days: LimitChange<u32>,
+    #[serde(default)]
+    pub max_file_bytes: LimitChange<i64>,
 }
 
 /// How many commands may wait for a device, and for how long.
@@ -294,11 +304,32 @@ pub struct RecordRead {
     pub records: Vec<ubs_proto::Record>,
 }
 
+/// How long a file waits on the server, unfinished and finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlobLimits {
+    /// A blob still uploading expires this long after it was created.
+    pub upload_ttl_secs: u32,
+    /// A complete blob expires this long after its last chunk arrived.
+    pub ttl_secs: u32,
+}
+
+/// A file a device is sending, from its first chunk until the target deletes it or it expires.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewBlob {
+    pub account_id: Uuid,
+    pub sender: Uuid,
+    pub target: Uuid,
+    /// Plaintext bytes; the chunks' sealed lengths follow from it.
+    pub size: u64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PurgeReport {
     pub records: u64,
     pub commands: u64,
     pub pairing_channels: u64,
+    #[serde(default)]
+    pub blobs: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,6 +480,23 @@ pub mod call {
         ListCommands = "list_commands" { device_id: Uuid, limit: i64 } -> Vec<ubs_proto::Command>;
         AckCommand = "ack_command" { account_id: Uuid, device_id: Uuid, id: Uuid } -> bool;
 
+        // ---- files ----
+        /// Reserves storage for a file to `target`, charged to the account's quota.
+        CreateBlob = "create_blob" { blob: NewBlob, defaults: DefaultLimits, limits: BlobLimits } -> Uuid;
+        /// Stores chunk `index` of the sender's unfinished blob; answers whether the blob is now complete.
+        PutBlobChunk = "put_blob_chunk" {
+            account_id: Uuid,
+            sender: Uuid,
+            blob_id: Uuid,
+            index: u32,
+            #[serde(with = "serde_bytes")] data: Vec<u8>,
+            limits: BlobLimits,
+        } -> bool;
+        /// Chunk `index` of a complete blob sent to `device_id`.
+        GetBlobChunk = "get_blob_chunk" { device_id: Uuid, blob_id: Uuid, index: u32 } -> Option<serde_bytes::ByteBuf>;
+        /// Deletes a blob its sender or target is done with, freeing its storage.
+        DeleteBlob = "delete_blob" { account_id: Uuid, device_id: Uuid, blob_id: Uuid } -> bool;
+
         // ---- pairing ----
         /// Opens a channel; answers its expiry in unix milliseconds.
         OfferPairing = "offer_pairing" {
@@ -496,7 +544,7 @@ pub mod call {
         /// Whether the database answers.
         Ping = "ping" {} -> bool;
         Totals = "totals" {} -> super::Totals;
-        /// Deletes expired records, commands, pairing channels and invites, and
+        /// Deletes expired records, commands, files, pairing channels and invites, and
         /// old tombstones, and forgets throttle windows that have passed.
         Purge = "purge" {} -> PurgeReport;
         InsertInvite = "insert_invite" {

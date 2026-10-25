@@ -13,8 +13,8 @@ use ubs_proto::{KdfParams, PushMessage, RecordOrder, RecordUpload};
 use ubs_store_proto::client::StoreClient;
 use ubs_store_proto::wire::{Method, Published, call};
 use ubs_store_proto::{
-    AccountLimits, CommandLimits, Committed, DefaultLimits, Event, LimitChange, LimitsChange,
-    NewAccount, StoreError, Upload,
+    AccountLimits, BlobLimits, CommandLimits, Committed, DefaultLimits, Event, LimitChange,
+    LimitsChange, NewAccount, NewBlob, StoreError, Upload, rules,
 };
 use uuid::Uuid;
 
@@ -46,6 +46,8 @@ pub async fn run(url: &str, token: &str) -> Vec<Check> {
         "denied collections only shrink; retention cuts TTLs" => account_limits,
         "deletions stay as tombstones" => tombstones,
         "commands queue, list and acknowledge" => commands,
+        "files upload in chunks, reach only their target and count against the quota" => files,
+        "forgetting a device gives back the storage of its files" => files_of_revoked_devices,
         "exports import back exactly, frozen" => export_import,
         "a frozen account refuses writes, not reads" => frozen,
         "moved accounts send their tokens on" => moved,
@@ -87,15 +89,31 @@ const AUTH_HASH: &str = "$argon2id$conformance";
 const MAX_DEVICES: i64 = 10;
 const NO_QUOTA: i64 = 1 << 40;
 const RETENTION_DAYS: u32 = 90;
+const MAX_FILE_BYTES: i64 = 4 << 20;
 
 /// The server's defaults the tests upload under: no quota to speak of,
-/// nothing denied, and records kept at most [`RETENTION_DAYS`].
+/// nothing denied, records kept at most [`RETENTION_DAYS`], and files up to
+/// [`MAX_FILE_BYTES`].
 fn defaults() -> DefaultLimits {
     DefaultLimits {
         quota_bytes: NO_QUOTA,
         denied_collections: vec![],
         retention_days: RETENTION_DAYS,
+        max_file_bytes: MAX_FILE_BYTES,
     }
+}
+
+fn blob_limits() -> BlobLimits {
+    BlobLimits {
+        upload_ttl_secs: 3600,
+        ttl_secs: 3600,
+    }
+}
+
+/// A sealed chunk of the right length for chunk `index` of a `size`-byte file.
+fn chunk(size: u64, index: u32, fill: u8) -> Vec<u8> {
+    let len = ubs_proto::sealed_chunk_len(size, index.into()).expect("a chunk of the file");
+    vec![fill; len as usize]
 }
 
 fn token_hash() -> Vec<u8> {
@@ -530,6 +548,7 @@ async fn account_limits(t: &Tester) -> Outcome {
                 quota_bytes: None,
                 denied_collections: Some(vec!["history".into()]),
                 retention_days: Some(1),
+                max_file_bytes: None,
             },
         "limits read back as {limits:?}"
     );
@@ -649,6 +668,179 @@ async fn commands(t: &Tester) -> Outcome {
     .await
 }
 
+impl Tester {
+    async fn add_device(&self, a: &Account) -> Result<Uuid, String> {
+        Ok(self
+            .ok(call::LoginAddDevice {
+                account_id: a.id,
+                verified_hash: AUTH_HASH.into(),
+                token_hash: token_hash(),
+                max_devices: MAX_DEVICES,
+            })
+            .await?
+            .value)
+    }
+
+    async fn used(&self, a: &Account) -> Result<i64, String> {
+        Ok(self.ok(call::Usage { account_id: a.id }).await?.value.0)
+    }
+
+    fn new_blob(a: &Account, target: Uuid, size: u64) -> call::CreateBlob {
+        call::CreateBlob {
+            blob: NewBlob {
+                account_id: a.id,
+                sender: a.device,
+                target,
+                size,
+            },
+            defaults: defaults(),
+            limits: blob_limits(),
+        }
+    }
+
+    fn put_chunk(a: &Account, blob_id: Uuid, size: u64, index: u32) -> call::PutBlobChunk {
+        call::PutBlobChunk {
+            account_id: a.id,
+            sender: a.device,
+            blob_id,
+            index,
+            data: chunk(size, index, index as u8),
+            limits: blob_limits(),
+        }
+    }
+}
+
+async fn files(t: &Tester) -> Outcome {
+    let a = t.signup().await?;
+    let target = t.add_device(&a).await?;
+    let size = ubs_proto::FILE_CHUNK_LEN + 10;
+    let before = t.used(&a).await?;
+    let blob = t.ok(Tester::new_blob(&a, target, size)).await?.value;
+    let charged = t.used(&a).await? - before;
+    ensure!(
+        charged == rules::blob_cost(size),
+        "a {size}-byte file charged {charged}"
+    );
+    let get = |device_id, index| call::GetBlobChunk {
+        device_id,
+        blob_id: blob,
+        index,
+    };
+    ensure!(
+        t.ok(get(target, 1)).await?.value.is_none(),
+        "an unfinished blob could be read"
+    );
+    let mut short = Tester::put_chunk(&a, blob, size, 1);
+    short.data.pop();
+    match t.call(short).await? {
+        Err(StoreError::BadRequest { .. }) => {}
+        other => return Err(format!("a chunk of the wrong length got {other:?}")),
+    }
+    let mut past = Tester::put_chunk(&a, blob, size, 1);
+    past.index = 2;
+    match t.call(past).await? {
+        Err(StoreError::BadRequest { .. }) => {}
+        other => return Err(format!("a chunk past the end got {other:?}")),
+    }
+    // Out of order, and once retried: complete when every chunk is in.
+    ensure!(
+        !t.ok(Tester::put_chunk(&a, blob, size, 1)).await?.value,
+        "complete after one of two chunks"
+    );
+    ensure!(
+        !t.ok(Tester::put_chunk(&a, blob, size, 1)).await?.value,
+        "complete after a retried chunk"
+    );
+    ensure!(
+        t.ok(Tester::put_chunk(&a, blob, size, 0)).await?.value,
+        "not complete after both chunks"
+    );
+    let again = t.call(Tester::put_chunk(&a, blob, size, 0)).await?;
+    ensure!(
+        is_conflict(&again, "blob_complete"),
+        "a chunk after the last got {again:?}"
+    );
+    let read = t.ok(get(target, 1)).await?.value;
+    ensure!(
+        read.map(|b| b.into_vec()) == Some(chunk(size, 1, 1)),
+        "the target read back something else"
+    );
+    ensure!(
+        t.ok(get(a.device, 0)).await?.value.is_none(),
+        "the sender could read its own blob"
+    );
+    ensure!(
+        t.ok(call::DeleteBlob {
+            account_id: a.id,
+            device_id: target,
+            blob_id: blob,
+        })
+        .await?
+        .value,
+        "the target couldn't delete the blob"
+    );
+    ensure!(
+        t.used(&a).await? == before,
+        "deleting the blob didn't give its storage back"
+    );
+    ensure!(
+        t.ok(get(target, 0)).await?.value.is_none(),
+        "a deleted blob could be read"
+    );
+    t.fails(
+        Tester::new_blob(&a, Uuid::new_v4(), 10),
+        StoreError::NotFound,
+    )
+    .await?;
+    t.fails(
+        Tester::new_blob(&a, target, MAX_FILE_BYTES as u64 + 1),
+        StoreError::FileTooLarge,
+    )
+    .await?;
+    let set = |change| call::SetLimits {
+        login: a.login.clone(),
+        change,
+    };
+    t.ok(set(LimitsChange {
+        max_file_bytes: LimitChange::Set(0),
+        ..Default::default()
+    }))
+    .await?;
+    t.fails(Tester::new_blob(&a, target, 1), StoreError::FileTooLarge)
+        .await?;
+    t.ok(set(LimitsChange {
+        max_file_bytes: LimitChange::Default,
+        quota_bytes: LimitChange::Set(before + 1000),
+        ..Default::default()
+    }))
+    .await?;
+    t.fails(
+        Tester::new_blob(&a, target, 2000),
+        StoreError::QuotaExceeded,
+    )
+    .await
+}
+
+async fn files_of_revoked_devices(t: &Tester) -> Outcome {
+    let a = t.signup().await?;
+    let target = t.add_device(&a).await?;
+    let before = t.used(&a).await?;
+    t.ok(Tester::new_blob(&a, target, 100)).await?;
+    t.ok(Tester::new_blob(&a, target, 200)).await?;
+    ensure!(t.used(&a).await? > before, "the files charged nothing");
+    t.ok(call::RevokeDevice {
+        account_id: a.id,
+        device_id: target,
+    })
+    .await?;
+    let after = t.used(&a).await?;
+    ensure!(
+        after == before,
+        "after revoking the target, {after} bytes used, not {before}"
+    );
+    Ok(())
+}
+
 async fn export_import(t: &Tester) -> Outcome {
     let a = t.signup().await?;
     t.ok(call::SetLimits {
@@ -657,6 +849,7 @@ async fn export_import(t: &Tester) -> Outcome {
             quota_bytes: LimitChange::Set(1 << 30),
             denied_collections: LimitChange::Set(vec![]),
             retention_days: LimitChange::Set(365),
+            max_file_bytes: LimitChange::Set(0),
         },
     })
     .await?;
@@ -670,7 +863,8 @@ async fn export_import(t: &Tester) -> Outcome {
         .value
         .ok_or("nothing exported")?;
     ensure!(
-        export.account.limits.retention_days == Some(365),
+        export.account.limits.retention_days == Some(365)
+            && export.account.limits.max_file_bytes == Some(0),
         "exported limits {:?}",
         export.account.limits
     );

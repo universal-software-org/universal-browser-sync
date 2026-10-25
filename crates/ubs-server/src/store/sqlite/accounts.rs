@@ -1,7 +1,7 @@
 use ubs_proto::{AccountKeys, KdfParams, NewPassphrase, PushMessage};
 use uuid::Uuid;
 
-use super::{SqliteStore, forget_device, insert_device, limits_from_columns};
+use super::{SqliteStore, forget_device, insert_device, limit_columns, limits_from_columns};
 use crate::error::{ApiError, ApiResult};
 use crate::push::Event;
 use crate::routes::now_ms;
@@ -155,15 +155,24 @@ impl AccountStore for SqliteStore {
     }
 
     async fn usage(&self, account_id: Uuid) -> ApiResult<(i64, AccountLimits)> {
-        let (used, quota, denied, retention): (i64, Option<i64>, Option<String>, Option<i64>) =
-            sqlx::query_as(
-                "SELECT used_bytes, quota_bytes, denied_collections, retention_days
-                 FROM accounts WHERE id = $1",
-            )
-            .bind(account_id)
-            .fetch_one(&self.reader)
-            .await?;
-        Ok((used, limits_from_columns((quota, denied, retention))?))
+        let (used, quota, denied, retention, max_file): (
+            i64,
+            Option<i64>,
+            Option<String>,
+            Option<i64>,
+            Option<i64>,
+        ) = sqlx::query_as(concat!(
+            "SELECT used_bytes, ",
+            limit_columns!(),
+            " FROM accounts WHERE id = $1"
+        ))
+        .bind(account_id)
+        .fetch_one(&self.reader)
+        .await?;
+        Ok((
+            used,
+            limits_from_columns((quota, denied, retention, max_file))?,
+        ))
     }
 
     async fn auth_hash(&self, account_id: Uuid) -> ApiResult<String> {

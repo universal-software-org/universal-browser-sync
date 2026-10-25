@@ -1,10 +1,10 @@
-// Send tab to device.
+// Commands to another device: open a tab, or save a file (see `files.ts`).
 //
 // A command is JSON encrypted under the account's "commands" key with the
 // *target* device ID as the record ID, so the server cannot redirect it to
 // another device. Each carries a random ID; receivers remember the IDs they
 // have handled so a replayed command does nothing. The Rust client
-// (`ubs_client::Session::send_tab`) produces the same format.
+// (`ubs_client::DeviceCommand`) produces the same format.
 import type { Command } from '@/api/client';
 import type { AccountKey } from '@/crypto';
 import { decodeJson, encodeJson } from '@/lib/bytes';
@@ -29,13 +29,35 @@ export interface OpenTabCommand {
   sent: number;
 }
 
+/** "Save this file": a blob on the server and the key its chunks are sealed with. */
+export interface FileCommand {
+  kind: 'file';
+  id: string;
+  blobId: string;
+  name: string;
+  /** Plaintext bytes. */
+  size: number;
+  mime: string;
+  /** The file key, base64. */
+  key: string;
+  senderDeviceId: string;
+  senderName: string;
+  sent: number;
+}
+
+export type DeviceCommand = OpenTabCommand | FileCommand;
+
+/** No server allows larger files (`MAX_FILE_BYTES_CEILING`). */
+export const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
+const MAX_FILE_NAME = 255;
+
 export interface CommandApi {
   sendCommand(targetDevice: string, payload: Uint8Array): Promise<string>;
   commands(): Promise<Command[]>;
   ackCommand(id: string): Promise<void>;
 }
 
-export function encryptCommand(key: AccountKey, targetDevice: string, command: OpenTabCommand): Uint8Array {
+export function encryptCommand(key: AccountKey, targetDevice: string, command: DeviceCommand): Uint8Array {
   const keys = key.collection(COMMANDS_COLLECTION);
   try {
     return keys.encrypt(targetDevice, COMMAND_SCHEMA, encodeJson(command));
@@ -76,7 +98,7 @@ export async function sendTab(
   await api.sendCommand(targetDevice, buildTabCommand(key, sender, targetDevice, tab, now));
 }
 
-/** Validates a decrypted command, keeping only the fields we use. */
+/** Validates a decrypted open-tab command, keeping only the fields we use. */
 export function parseOpenTab(data: unknown, now: number): OpenTabCommand | null {
   if (typeof data !== 'object' || data === null) return null;
   const d = data as Record<string, unknown>;
@@ -94,6 +116,34 @@ export function parseOpenTab(data: unknown, now: number): OpenTabCommand | null 
   };
 }
 
+/** Validates a decrypted file command, keeping only the fields we use. */
+export function parseFile(data: unknown, now: number): FileCommand | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const d = data as Record<string, unknown>;
+  const text = (v: unknown, max: number) => typeof v === 'string' && v.length > 0 && v.length <= max;
+  if (d.kind !== 'file' || !text(d.id, 64) || !text(d.blobId, 64) || !text(d.name, MAX_FILE_NAME)) return null;
+  if (!Number.isSafeInteger(d.size) || (d.size as number) < 0 || (d.size as number) > MAX_FILE_BYTES) return null;
+  // 32 bytes in base64.
+  if (typeof d.key !== 'string' || d.key.length !== 44) return null;
+  if (typeof d.sent !== 'number' || d.sent < now - MAX_AGE_MS || d.sent > now + MAX_FUTURE_MS) return null;
+  return {
+    kind: 'file',
+    id: d.id as string,
+    blobId: d.blobId as string,
+    name: d.name as string,
+    size: d.size as number,
+    mime: typeof d.mime === 'string' ? d.mime.slice(0, 100) : '',
+    key: d.key,
+    senderDeviceId: typeof d.senderDeviceId === 'string' ? d.senderDeviceId : '',
+    senderName: typeof d.senderName === 'string' ? d.senderName.slice(0, 64) : 'another device',
+    sent: d.sent,
+  };
+}
+
+function parseCommand(data: unknown, now: number): DeviceCommand | null {
+  return parseOpenTab(data, now) ?? parseFile(data, now);
+}
+
 interface Item<T> {
   getValue(): Promise<T>;
   setValue(value: T): Promise<void>;
@@ -101,6 +151,8 @@ interface Item<T> {
 
 export interface ProcessResult {
   opened: number;
+  /** Files handed on to be saved. */
+  files: number;
   /** Dropped as undecryptable, invalid or already handled. */
   rejected: number;
 }
@@ -115,6 +167,8 @@ export class CommandProcessor {
       deviceId: string;
       seen: Item<string[]>;
       openTab(command: OpenTabCommand): Promise<void>;
+      /** Takes the command as it arrived, still sealed, as well as opened. */
+      receiveFile(command: FileCommand, sealed: Uint8Array): Promise<void>;
       now?(): number;
     },
   ) {}
@@ -126,7 +180,7 @@ export class CommandProcessor {
   }
 
   private async run(): Promise<ProcessResult> {
-    const result: ProcessResult = { opened: 0, rejected: 0 };
+    const result: ProcessResult = { opened: 0, files: 0, rejected: 0 };
     const pending = await this.deps.api.commands();
     if (pending.length === 0) return result;
     const now = (this.deps.now ?? Date.now)();
@@ -134,19 +188,24 @@ export class CommandProcessor {
     const keys = this.deps.key.collection(COMMANDS_COLLECTION);
     try {
       for (const c of pending) {
-        let command: OpenTabCommand | null = null;
+        let command: DeviceCommand | null = null;
         try {
           // Fails if the command was encrypted for a different device.
-          command = parseOpenTab(decodeJson(keys.decrypt(this.deps.deviceId, COMMAND_SCHEMA, c.payload)), now);
+          command = parseCommand(decodeJson(keys.decrypt(this.deps.deviceId, COMMAND_SCHEMA, c.payload)), now);
         } catch {
           command = null;
         }
         if (command && !seen.has(command.id)) {
           seen.add(command.id);
-          // Remember before opening, so a crash mid-way can't open it twice.
+          // Remember before acting, so a crash mid-way can't open a tab twice.
           await this.deps.seen.setValue([...seen].slice(-SEEN_LIMIT));
-          await this.deps.openTab(command);
-          result.opened += 1;
+          if (command.kind === 'openTab') {
+            await this.deps.openTab(command);
+            result.opened += 1;
+          } else {
+            await this.deps.receiveFile(command, c.payload);
+            result.files += 1;
+          }
         } else {
           result.rejected += 1;
         }

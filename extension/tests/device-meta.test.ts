@@ -10,9 +10,9 @@ import {
   sealDeviceMeta,
   sealPairingMeta,
 } from '@/lib/device-meta';
-import { accountItem } from '@/lib/storage';
+import { accountItem, devicesItem, receiveFilesItem } from '@/lib/storage';
 
-import { addDevice, serverUrl, signupDevice, uniqueLogin } from './helpers';
+import { PASSPHRASE, addDevice, serverUrl, signupDevice, uniqueLogin } from './helpers';
 
 const device = (id: string, meta?: string) => ({ id, meta, last_seen: 1, current: false });
 
@@ -62,6 +62,37 @@ describe('device details', () => {
     await account.uploadOwnDeviceMeta();
     expect(openDevices(key, await client.devices())[0]).toMatchObject({ name: 'Mine', browser: 'firefox' });
     expect((await accountItem.getValue())!.deviceName).toBe('Mine');
+  });
+
+  it('says whether a device accepts files, without showing it in the size', () => {
+    const key = AccountKey.generate();
+    const on = sealDeviceMeta(key, 'd', { name: 'Laptop', browser: 'chrome', files: true });
+    const off = sealDeviceMeta(key, 'd', { name: 'Laptop', browser: 'chrome' });
+    expect(openDevices(key, [device('d', on)])[0]!.receivesFiles).toBe(true);
+    expect(openDevices(key, [device('d', off)])[0]!.receivesFiles).toBe(false);
+    expect(on.length).toBe(off.length);
+  });
+
+  it('publishes this device’s files setting, and keeps another device’s when renaming it', async () => {
+    const account = new AccountManager('firefox');
+    await account.signup({ serverUrl: serverUrl(), login: uniqueLogin(), passphrase: PASSPHRASE, deviceName: 'Mine' });
+    const { account: state, key, client } = await account.requireUnlocked();
+    await receiveFilesItem.setValue(true);
+    await account.uploadOwnDeviceMeta();
+    expect(openDevices(key, await client.devices())[0]!.receivesFiles).toBe(true);
+
+    const other = await addDevice({ login: state.login });
+    await client.setDeviceMeta(
+      other.deviceId,
+      sealDeviceMeta(key, other.deviceId, { name: 'Phone', browser: 'chrome', files: true }),
+    );
+    await devicesItem.setValue(openDevices(key, await client.devices()));
+    await account.renameDevice(other.deviceId, 'Old phone');
+    expect(openDevices(key, await client.devices()).find((d) => d.id === other.deviceId)).toMatchObject({
+      name: 'Old phone',
+      browser: 'chrome',
+      receivesFiles: true,
+    });
   });
 
   it('lists another login of the same account as unnamed until it names itself', async () => {

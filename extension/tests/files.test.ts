@@ -1,0 +1,209 @@
+import { describe, expect, it } from 'vitest';
+
+import { ApiError } from '@/api/client';
+import { inboxFile } from '@/lib/file-store';
+import type { PendingFile } from '@/lib/storage';
+import { CommandProcessor, type FileCommand } from '@/sync/commands';
+import {
+  FILE_CHUNK_LEN,
+  FileReceiver,
+  type FileApi,
+  MAX_SAVE_ATTEMPTS,
+  sanitizeFilename,
+  sendFile,
+} from '@/sync/files';
+
+import { type TestDevice, addDevice, memoryItem, setLimits, signupDevice } from './helpers';
+
+const sender = (d: TestDevice) => ({ deviceId: d.deviceId, deviceName: 'Laptop' });
+
+function bytes(n: number): Uint8Array {
+  const out = new Uint8Array(n);
+  for (let i = 0; i < n; i++) out[i] = (i * 7 + 3) % 251;
+  return out;
+}
+
+const outgoing = (data: Uint8Array, name = 'report.pdf') => ({
+  blob: new Blob([data as Uint8Array<ArrayBuffer>]),
+  name,
+  type: 'application/pdf',
+});
+
+/** A receiving device: commands go to its file inbox, and saving records each file's bytes. */
+function receiver(device: TestDevice, opts: { enabled?: boolean; api?: FileApi; failSave?: boolean } = {}) {
+  const pending = memoryItem<PendingFile[]>([]);
+  const saved: { command: FileCommand; data: Uint8Array }[] = [];
+  const files = new FileReceiver({
+    api: opts.api ?? device.client,
+    key: device.key,
+    deviceId: device.deviceId,
+    pending,
+    enabled: async () => opts.enabled ?? true,
+    save: async (command, chunks) => {
+      if (opts.failSave) throw new Error('disk full');
+      const file = await inboxFile(command.id, chunks, command.mime);
+      saved.push({ command, data: new Uint8Array(await file!.arrayBuffer()) });
+    },
+  });
+  const commands = new CommandProcessor({
+    api: device.client,
+    key: device.key,
+    deviceId: device.deviceId,
+    seen: memoryItem<string[]>([]),
+    openTab: async () => {},
+    receiveFile: (_, sealed) => files.add(sealed),
+  });
+  return { pending, saved, files, commands };
+}
+
+/** `device`'s client, recording the blobs it reads, and failing as offline when told to. */
+function watched(device: TestDevice) {
+  const fetched: string[] = [];
+  let online = true;
+  const c = device.client;
+  const api: FileApi = {
+    createBlob: (t, size) => c.createBlob(t, size),
+    putBlobChunk: (id, i, sealed) => c.putBlobChunk(id, i, sealed),
+    getBlobChunk: (id, i) => {
+      fetched.push(id);
+      return online ? c.getBlobChunk(id, i) : Promise.reject(new TypeError('Failed to fetch'));
+    },
+    deleteBlob: (id) => c.deleteBlob(id),
+    sendCommand: (t, payload) => c.sendCommand(t, payload),
+  };
+  return { api, fetched, setOnline: (v: boolean) => (online = v) };
+}
+
+describe('sending files through the real server', () => {
+  it('delivers a file of several chunks, and deletes it from the server once saved', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    await setLimits(a.login, { max_file_bytes: 4 * FILE_CHUNK_LEN });
+    const data = bytes(2 * FILE_CHUNK_LEN + 123);
+    const progress: number[] = [];
+    await sendFile(a.client, a.key, sender(a), b.deviceId, outgoing(data), (n) => void progress.push(n));
+    expect(progress).toEqual([FILE_CHUNK_LEN, 2 * FILE_CHUNK_LEN, data.length]);
+
+    const r = receiver(b);
+    expect(await r.commands.process()).toMatchObject({ files: 1, rejected: 0 });
+    expect(await r.pending.getValue()).toHaveLength(1);
+    // Only the sealed command is kept until the file is saved.
+    expect(atob((await r.pending.getValue())[0]!.payload)).not.toContain('report.pdf');
+
+    expect(await r.files.process()).toEqual({ saved: 1, dropped: 0, waiting: 0 });
+    expect(r.saved).toHaveLength(1);
+    expect(r.saved[0]!.command).toMatchObject({ name: 'report.pdf', size: data.length, senderName: 'Laptop' });
+    expect(r.saved[0]!.data).toEqual(data);
+    expect(await r.pending.getValue()).toEqual([]);
+    // Gone from the server, and from the inbox.
+    const blobId = r.saved[0]!.command.blobId;
+    expect(await b.client.getBlobChunk(blobId, 0).catch((e: unknown) => (e as ApiError).status)).toBe(404);
+    expect(await inboxFile(r.saved[0]!.command.id, 3, '')).toBeNull();
+  });
+
+  it('sends an empty file', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    await sendFile(a.client, a.key, sender(a), b.deviceId, outgoing(new Uint8Array(0), 'empty.txt'));
+    const r = receiver(b);
+    await r.commands.process();
+    expect(await r.files.process()).toMatchObject({ saved: 1 });
+    expect(r.saved[0]!.data).toEqual(new Uint8Array(0));
+  });
+
+  it('refuses a file over the account’s limit before uploading any of it', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    await setLimits(a.login, { max_file_bytes: 1000 });
+    const err = await sendFile(a.client, a.key, sender(a), b.deviceId, outgoing(bytes(1001))).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).code).toBe('file_too_large');
+    // Nothing reached the other device.
+    expect(await receiver(b).commands.process()).toMatchObject({ files: 0 });
+  });
+
+  it('refuses files while receiving is off, deleting them unread', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    await sendFile(a.client, a.key, sender(a), b.deviceId, outgoing(bytes(10)));
+    const { api, fetched } = watched(b);
+    const r = receiver(b, { enabled: false, api });
+    await r.commands.process();
+    expect(await r.files.process()).toEqual({ saved: 0, dropped: 1, waiting: 0 });
+    expect(fetched).toEqual([]);
+    expect(await r.pending.getValue()).toEqual([]);
+  });
+
+  it('keeps a file while offline, and drops one gone from the server', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    await sendFile(a.client, a.key, sender(a), b.deviceId, outgoing(bytes(10)));
+    const { api, fetched, setOnline } = watched(b);
+    const r = receiver(b, { api });
+    await r.commands.process();
+    setOnline(false);
+    expect(await r.files.process()).toEqual({ saved: 0, dropped: 0, waiting: 1 });
+    expect(await r.pending.getValue()).toHaveLength(1);
+
+    // Meanwhile the sender deletes it (as when the blob expires, or the sender is removed).
+    await a.client.deleteBlob(fetched[0]!);
+    setOnline(true);
+    expect(await r.files.process()).toEqual({ saved: 0, dropped: 1, waiting: 0 });
+    expect(await r.pending.getValue()).toEqual([]);
+  });
+
+  it('retries a file that fails to save, then gives up on it', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    await sendFile(a.client, a.key, sender(a), b.deviceId, outgoing(bytes(10)));
+    const r = receiver(b, { failSave: true });
+    await r.commands.process();
+    for (let i = 1; i < MAX_SAVE_ATTEMPTS; i++) {
+      expect(await r.files.process()).toEqual({ saved: 0, dropped: 0, waiting: 1 });
+      expect((await r.pending.getValue())[0]!.attempts).toBe(i);
+    }
+    expect(await r.files.process()).toEqual({ saved: 0, dropped: 1, waiting: 0 });
+    expect(await r.pending.getValue()).toEqual([]);
+  });
+
+  it('deletes the blob when sending the command fails', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    let blobId = '';
+    const { api } = watched(a);
+    const createBlob = api.createBlob;
+    api.createBlob = async (t, size) => {
+      const blob = await createBlob(t, size);
+      blobId = blob.id;
+      return blob;
+    };
+    api.sendCommand = () => Promise.reject(new Error('refused'));
+    await expect(sendFile(api, a.key, sender(a), b.deviceId, outgoing(bytes(10)))).rejects.toThrow('refused');
+    expect(await b.client.getBlobChunk(blobId, 0).catch((e: unknown) => (e as ApiError).status)).toBe(404);
+  });
+});
+
+describe('sanitizeFilename', () => {
+  it.each([
+    ['report.pdf', 'report.pdf'],
+    ['../../etc/passwd', 'passwd'],
+    ['C:\\Users\\me\\a.txt', 'a.txt'],
+    ['dir/', 'file'],
+    ['a:b?.txt', 'a_b_.txt'],
+    ['.bashrc', 'bashrc'],
+    ['name. ', 'name'],
+    ['a\u0000b\nc.txt', 'a_b_c.txt'],
+    ['CON', '_CON'],
+    ['nul.txt', '_nul.txt'],
+    ['...', 'file'],
+    ['', 'file'],
+  ])('%j → %j', (input, expected) => {
+    expect(sanitizeFilename(input)).toBe(expected);
+  });
+
+  it('shortens long names, keeping the extension', () => {
+    const name = sanitizeFilename(`${'x'.repeat(300)}.tar.gz`);
+    expect(name).toHaveLength(120);
+    expect(name.endsWith('.gz')).toBe(true);
+  });
+});

@@ -75,6 +75,19 @@ Record IDs:
 to another device. Each carries a random ID; receivers ignore IDs they have
 already handled, and commands older than 15 days or dated more than a day ahead.
 
+**Files** are sealed under a random 32-byte key made for each file, in chunks
+of 1 MiB of plaintext (an empty file is one empty chunk), each a version 1
+envelope with associated data
+
+```text
+AAD = "ubs/v1/file" ‖ 0x00 ‖ len‖blob_id ‖ len‖index (4, big-endian) ‖ len‖last (1 byte)
+```
+
+so the server cannot reorder chunks, move them between files, or cut a file
+short without decryption failing: only the chunk marked last may end it. The
+key travels in the file's command, sealed to the target device like any
+command. Chunks are not padded; the server sees each file's size.
+
 ## Device pairing
 
 The signed-in device shows the code and the new device scans it, as Firefox
@@ -178,7 +191,7 @@ everything. Records the server lists as deleted are always applied.
 
 ## Device names
 
-Each device's name and browser are one small JSON object, sealed with the
+Each device's name and browser, and whether it accepts files, are one small JSON object, sealed with the
 `devices` collection key using the device's ID as the record ID, so a blob cannot
 be moved to another device. A device registers first (the server issues the ID)
 and then sets its own details once it holds the account key; until then it is
@@ -198,7 +211,8 @@ its secret, so the server never holds a token for it, not even briefly.
 
 Login names; each device's last-seen time (to within five minutes); how many
 records of each collection exist, their size bucket, and when they changed; tab
-record IDs (= device IDs); command timing. Account, device and command IDs are
+record IDs (= device IDs); command timing; which device sends a file to which,
+its exact size, and when it was fetched. Account, device and command IDs are
 random, so they do not reveal when they were created. History expiry is a flat
 window from upload time, so it does not reveal when a page was last visited.
 

@@ -8,7 +8,9 @@ use serde_bytes::ByteBuf;
 use ubs_proto::{NewPassphrase, RecordOrder, RecordUpload};
 use ubs_store_proto::client::{CallError, StoreClient};
 use ubs_store_proto::wire::{self, Method};
-use ubs_store_proto::{AccountExport, CommandLimits, Committed, DefaultLimits, LimitsChange};
+use ubs_store_proto::{
+    AccountExport, BlobLimits, CommandLimits, Committed, DefaultLimits, LimitsChange, NewBlob,
+};
 use uuid::Uuid;
 
 use super::{NewAccount, Upload};
@@ -75,8 +77,29 @@ copied!(
     bool,
     Option<i64>,
     RecordOrder,
-    CommandLimits
+    CommandLimits,
+    BlobLimits
 );
+
+impl<'a> Wire<'a> for &'a NewBlob {
+    type Owned = NewBlob;
+    fn to_wire(self) -> NewBlob {
+        self.clone()
+    }
+    fn from_wire(owned: &'a mut NewBlob) -> Self {
+        owned
+    }
+}
+
+impl<'a> Wire<'a> for &'a DefaultLimits {
+    type Owned = DefaultLimits;
+    fn to_wire(self) -> DefaultLimits {
+        self.clone()
+    }
+    fn from_wire(owned: &'a mut DefaultLimits) -> Self {
+        owned
+    }
+}
 
 impl<'a> Wire<'a> for &'a str {
     type Owned = String;
