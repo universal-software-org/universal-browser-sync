@@ -86,6 +86,7 @@ impl DeviceStore for SqliteStore {
         }
         forget_device(&mut tx, account_id, device_id).await?;
         tx.commit().await?;
+        self.forget_blob_files().await;
         // Disconnects the revoked device's push channel right away.
         Ok(Committed {
             value: (),

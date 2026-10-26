@@ -144,6 +144,7 @@ impl AccountStore for SqliteStore {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        self.forget_blob_files().await;
         Ok(Committed {
             value: (),
             events: vec![Event::to_account(account_id, PushMessage::DeviceRevoked)],

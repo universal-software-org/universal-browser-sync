@@ -1791,10 +1791,21 @@ async fn files(dbs: &Databases) {
         used_bytes(&srv.db, login).await > before + data.len() as i64,
         "the waiting file counts against the quota"
     );
-    let stored: Vec<u8> = sqlx::query_scalar("SELECT data FROM blob_chunks WHERE n = 0")
-        .fetch_one(&srv.db)
-        .await
-        .unwrap();
+    // Chunks are files beside the database, not rows in it.
+    let files = files_dir(&srv.db).await;
+    let blob_dirs = || {
+        std::fs::read_dir(&files)
+            .map(|d| d.map(|e| e.unwrap().path()).collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    let [blob_dir] = &blob_dirs()[..] else {
+        panic!("expected one file's chunks, got {:?}", blob_dirs());
+    };
+    let stored = std::fs::read(blob_dir.join("0")).unwrap();
+    assert_eq!(
+        stored.len() as u64,
+        ubs_proto::sealed_chunk_len(data.len() as u64, 0).unwrap()
+    );
     assert!(
         !stored.windows(64).any(|w| w == &data[..64]),
         "the server stores ciphertext"
@@ -1825,6 +1836,7 @@ async fn files(dbs: &Databases) {
         before,
         "receiving deleted the file and gave its storage back"
     );
+    assert!(blob_dirs().is_empty(), "and its chunks with it");
     assert_eq!(
         b.client
             .get_blob_chunk(&file.blob_id, 0)
@@ -1846,7 +1858,10 @@ async fn files(dbs: &Databases) {
     assert_eq!(b.receive_file(empty).await.unwrap(), Vec::<u8>::new());
 
     // Unfinished uploads expire within the hour, and purging gives their storage back.
-    let half = a.client.create_blob(&b.device_id, 10).await.unwrap();
+    let half = a.client.create_blob(&b.device_id, 2_000_000).await.unwrap();
+    let first = vec![0u8; ubs_proto::sealed_chunk_len(2_000_000, 0).unwrap() as usize];
+    assert!(!a.client.put_blob_chunk(&half.id, 0, first).await.unwrap());
+    assert_eq!(blob_dirs().len(), 1);
     assert_eq!(
         b.client
             .get_blob_chunk(&half.id, 0)
@@ -1865,11 +1880,44 @@ async fn files(dbs: &Databases) {
     let report = ubs_server::maintenance::purge(&srv.store()).await.unwrap();
     assert_eq!(report.blobs, 1);
     assert_eq!(used_bytes(&srv.db, login).await, before);
+    assert!(blob_dirs().is_empty(), "purging removed its chunks");
 
     // Revoking the target deletes what was waiting for it.
-    a.client.create_blob(&b.device_id, 10).await.unwrap();
+    let waiting = a.client.create_blob(&b.device_id, 10).await.unwrap();
+    assert!(
+        a.client
+            .put_blob_chunk(&waiting.id, 0, vec![0; 51])
+            .await
+            .unwrap()
+    );
+    assert_eq!(blob_dirs().len(), 1);
     a.client.revoke_device(&b.device_id).await.unwrap();
     assert_eq!(used_bytes(&srv.db, login).await, before);
+    assert!(blob_dirs().is_empty(), "revoking removed its chunks");
+
+    // Chunks no blob names, as a crash can leave, are swept once idle.
+    let stray = files.join(uuid::Uuid::new_v4().simple().to_string());
+    std::fs::create_dir_all(&stray).unwrap();
+    std::fs::write(stray.join("0"), b"left behind").unwrap();
+    ubs_server::maintenance::purge(&srv.store()).await.unwrap();
+    assert!(stray.exists(), "a fresh one may still be on its way");
+    let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+    std::fs::File::open(&stray)
+        .unwrap()
+        .set_modified(an_hour_ago)
+        .unwrap();
+    ubs_server::maintenance::purge(&srv.store()).await.unwrap();
+    assert!(!stray.exists());
+}
+
+/// Where the database behind `db` keeps file chunks.
+async fn files_dir(db: &SqlitePool) -> PathBuf {
+    let path: String =
+        sqlx::query_scalar("SELECT file FROM pragma_database_list WHERE name = 'main'")
+            .fetch_one(db)
+            .await
+            .unwrap();
+    ubs_server::store::files_dir(std::path::Path::new(&path))
 }
 
 /// The largest file is a per-account limit, like the quota; 0 turns files off.

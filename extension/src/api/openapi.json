@@ -522,6 +522,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "`rate_limited`: the account is uploading too fast; a chunk waits up to 10 s for its turn first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [

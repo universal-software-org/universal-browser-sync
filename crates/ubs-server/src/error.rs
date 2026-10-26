@@ -209,6 +209,8 @@ impl IntoResponse for ApiError {
             ApiError::AccountMoving => Some("5"),
             // Windows last a minute.
             ApiError::TooManyAttempts => Some("60"),
+            // The rate limiter sets its own; this is for paced file uploads.
+            ApiError::RateLimited => Some("5"),
             _ => None,
         };
         if let Some(secs) = retry_after {

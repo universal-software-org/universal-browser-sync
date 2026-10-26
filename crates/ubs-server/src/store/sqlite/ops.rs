@@ -14,6 +14,9 @@ const ACCOUNTS_PER_PASS: i64 = 500;
 /// How long a cell remembers where a moved account went. A device away longer
 /// signs in again.
 const MOVED_TOKEN_DAYS: i64 = 90;
+/// How long a file chunk directory no blob names is left alone, in case its
+/// upload is still on its way to the database.
+const BLOB_FILES_IDLE: std::time::Duration = std::time::Duration::from_secs(3600);
 
 impl OpsStore for SqliteStore {
     async fn ping(&self) -> bool {
@@ -137,15 +140,9 @@ impl OpsStore for SqliteStore {
             .bind(now - MOVED_TOKEN_DAYS * 24 * 3600 * 1000)
             .execute(&self.writer)
             .await?;
-        // Gives the pages freed since the last purge back to the disk, then
-        // empties the write-ahead log, which a large upload left as large. A
-        // reader still using the log only leaves it for the next time.
-        sqlx::query("PRAGMA incremental_vacuum")
-            .execute(&self.writer)
-            .await?;
-        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-            .execute(&self.writer)
-            .await?;
+        // The chunks of every file deleted since, and any a crash left behind.
+        self.empty_blob_trash().await?;
+        self.sweep_blob_files(BLOB_FILES_IDLE).await?;
         Ok(report)
     }
 
@@ -227,6 +224,7 @@ impl OpsStore for SqliteStore {
             .bind(login)
             .execute(&self.writer)
             .await?;
+        self.forget_blob_files().await;
         Ok(deleted.rows_affected() == 1)
     }
 

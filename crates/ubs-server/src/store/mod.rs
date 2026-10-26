@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 pub(crate) use methods::serve_methods;
 pub use remote::RemoteStore;
-pub use sqlite::{SqliteStore, migrator};
+pub use sqlite::{SqliteStore, files_dir, migrator};
 pub use ubs_store_proto::rules;
 pub use ubs_store_proto::{
     AccountLimits, AccountSummary, BlobLimits, CommandLimits, Committed, DefaultLimits,
@@ -49,6 +49,15 @@ impl Store {
     /// Opens a SQLite database (see [`SqliteStore::connect`]).
     pub async fn connect(path: impl AsRef<Path>, readers: u32) -> anyhow::Result<Self> {
         SqliteStore::connect(path, readers).await.map(Store::Sqlite)
+    }
+
+    /// Opens a SQLite database for a server to serve from, compacting it first
+    /// when that is worth it (see [`SqliteStore::compact_on_start`]). Admin
+    /// commands, which may run beside a server, use [`Store::connect`].
+    pub async fn open_to_serve(path: impl AsRef<Path>, readers: u32) -> anyhow::Result<Self> {
+        let store = SqliteStore::connect(path, readers).await?;
+        store.compact_on_start().await?;
+        Ok(Store::Sqlite(store))
     }
 
     /// The SQLite backend, if this is one.

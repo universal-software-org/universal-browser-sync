@@ -4,6 +4,9 @@
 //! state (sign-up, login, recovery, joining a pairing) get a strict limit;
 //! everything else a generous one, which mostly stops runaway clients.
 //!
+//! Uploads of file chunks are paced per account instead (see
+//! [`RateLimits::pace_file_chunk`]).
+//!
 //! These limits protect this server, so each server keeps its own. The caps on
 //! guessing (failed logins per login, wrong invite codes overall) must hold
 //! however many servers share the store, so they live in the store: see
@@ -13,6 +16,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderValue, Method, header};
@@ -20,6 +24,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use governor::clock::Clock as _;
 use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
+use uuid::Uuid;
 
 use crate::AppState;
 use crate::config::Limits;
@@ -29,6 +34,7 @@ use crate::store::{Store, ThrottleStore};
 pub struct RateLimits {
     auth: DefaultKeyedRateLimiter<IpAddr>,
     general: DefaultKeyedRateLimiter<IpAddr>,
+    file_chunks: DefaultKeyedRateLimiter<Uuid>,
     max_pending_push: usize,
     /// Push connections per address that haven't authenticated yet.
     pending_push: Mutex<HashMap<IpAddr, usize>>,
@@ -38,12 +44,17 @@ impl RateLimits {
     pub fn new(
         auth_per_minute: u32,
         general_per_minute: u32,
+        file_mib_per_sec: u32,
         max_unauthenticated_push_per_address: usize,
     ) -> Arc<Self> {
-        let quota = |n: u32| Quota::per_minute(NonZeroU32::new(n.max(1)).expect("nonzero"));
+        let nonzero = |n: u32| NonZeroU32::new(n.max(1)).expect("nonzero");
+        let quota = |n: u32| Quota::per_minute(nonzero(n));
+        let file_chunks =
+            Quota::per_second(nonzero(file_mib_per_sec)).allow_burst(nonzero(FILE_CHUNK_BURST));
         Arc::new(RateLimits {
             auth: RateLimiter::keyed(quota(auth_per_minute)),
             general: RateLimiter::keyed(quota(general_per_minute)),
+            file_chunks: RateLimiter::keyed(file_chunks),
             max_pending_push: max_unauthenticated_push_per_address.max(1),
             pending_push: Mutex::default(),
         })
@@ -64,12 +75,32 @@ impl RateLimits {
         })
     }
 
+    /// Waits for `account`'s turn to upload a file chunk. Each account gets a
+    /// burst of a whole default-size file, then a steady rate, so one account
+    /// can't take the disk from everyone. Clients send one chunk after another
+    /// and don't retry a refusal, so a chunk waits rather than being refused,
+    /// unless its account is uploading in parallel far past its rate.
+    pub async fn pace_file_chunk(&self, account: Uuid) -> Result<(), ApiError> {
+        tokio::time::timeout(
+            MAX_FILE_CHUNK_WAIT,
+            self.file_chunks.until_key_ready(&account),
+        )
+        .await
+        .map_err(|_| ApiError::RateLimited)
+    }
+
     /// Drops state for idle clients; called periodically.
     pub fn prune(&self) {
         self.auth.retain_recent();
         self.general.retain_recent();
+        self.file_chunks.retain_recent();
     }
 }
+
+/// File chunks an account may upload at once: a 25 MiB file and some.
+const FILE_CHUNK_BURST: u32 = 32;
+/// The longest a chunk waits for its turn before it is refused.
+const MAX_FILE_CHUNK_WAIT: Duration = Duration::from_secs(10);
 
 /// What a throttled attempt was guessing, for its limit and its metric.
 #[derive(Clone, Copy)]
@@ -283,6 +314,32 @@ mod tests {
             bucket(ip("::ffff:203.0.113.7")),
             ip("203.0.113.7"),
             "mapped IPv4 is limited as IPv4"
+        );
+    }
+
+    #[tokio::test]
+    async fn file_chunks_wait_their_turn_per_account() {
+        let limits = RateLimits::new(1, 1, 50, 1);
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let start = std::time::Instant::now();
+        for _ in 0..FILE_CHUNK_BURST {
+            limits.pace_file_chunk(a).await.unwrap();
+        }
+        assert!(
+            start.elapsed() < Duration::from_millis(10),
+            "a whole file at once"
+        );
+        let start = std::time::Instant::now();
+        limits.pace_file_chunk(a).await.unwrap();
+        assert!(
+            start.elapsed() >= Duration::from_millis(10),
+            "then 50 a second"
+        );
+        let start = std::time::Instant::now();
+        limits.pace_file_chunk(b).await.unwrap();
+        assert!(
+            start.elapsed() < Duration::from_millis(10),
+            "each account on its own"
         );
     }
 }

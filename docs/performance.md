@@ -15,9 +15,15 @@ does:
 - syncs history 15 s after visits (about one a minute);
 - changes a bookmark about once an hour, and sends a tab to its other
   browser about every 2 hours;
-- syncs 1 s after the push channel says something changed.
+- sends its other browser a file about every 4 hours, 16 KiB to 25 MiB
+  spread evenly on a log scale (`--send-file-secs`, `--max-file-mib`): it
+  uploads the chunks one after another, then sends the command, beside its
+  other syncing;
+- syncs 1 s after the push channel says something changed;
+- answers what it is sent like the extension: a tab with a receipt; a file by
+  downloading its chunks, deleting it and sending a receipt.
 
-Every upload carries `If-Unmodified-Since`; a `412` leads to a pull and a
+Every upload carries `X-If-Unmodified-Since`; a `412` leads to a pull and a
 retry. Users start with 100 history records and 50 bookmarks, written
 straight into the database.
 
@@ -45,25 +51,59 @@ generator all ran on it.
 
 ### On SQLite (current)
 
-The server moved from Postgres to SQLite in October 2026. Measured with the
-current client (`lean`), on the machine above:
+Measured on 26 October 2026 with the current client (`lean`) and files on,
+on the machine above:
 
-| users | browsers | req/s | upload p99 | pull p99 | push p99 | server CPU | server memory |
-|---|---|---|---|---|---|---|---|
-| 5,000 | 10,000 | 450 | 14 ms | 2 ms | 14 ms | 0.25 cores | 103 MiB |
-| 20,000 | 40,000 | 1,887 | 238 ms | 2 ms | 238 ms | 1.2 cores | 435 MiB |
-| 30,000 | 60,000 | 2,763 | 30 ms | 2 ms | 30 ms | 1.6 cores | 545 MiB |
-| 35,000 | 70,000 | – | – | – | – | 1.9 cores | 1.7 GB |
+| users | browsers | req/s | upload p99 | pull p99 | push p99 | file delivered p99 | server CPU | server memory |
+|---|---|---|---|---|---|---|---|---|
+| 1,000 | 2,000 | 95 | 5 ms | 4 ms | 5 ms | 92 ms | 0.08 cores | 50 MiB |
+| 5,000 | 10,000 | 472 | 14 ms | 2 ms | 14 ms | 137 ms | 0.28 cores | 161 MiB |
+| 10,000 | 20,000 | 966 | 16 ms | 2 ms | 16 ms | 126 ms | 0.57 cores | 428 MiB |
+| 12,500 | 25,000 | 1,202 | 17 ms | 2 ms | 17 ms | 146 ms | 0.77 cores | 314 MiB |
+| 15,000 | 30,000 | 1,465 | 19 ms | 2 ms | 19 ms | 132 ms | 1.0 cores | 710 MiB |
+| 17,500 | 35,000 | 1,890 | 2.1 s | 5 ms | 2.1 s | 47 s | 1.4 cores | 935 MiB |
 
-The 5,000 and 20,000 rows are from before uploads were cut to four trips to
-the database (see point 2 below); the 30,000 row is after. At 35,000 users
-uploads queued for the writer until requests timed out, and the retries and
-reconnects that followed failed a third of requests. **The ceiling is between
-30,000 and 35,000 active users**, against just under 40,000 on Postgres.
+"File delivered" is from the sender starting its upload to the target having
+downloaded the whole file. **The ceiling is between 15,000 and 17,500 active
+users.** At 17,500, uploads and every other write queued for seconds; reads
+stayed fast.
 
-With every timer ten times faster (`--speed 10`), uploads saturated at about
-1,050 per second before that change and 1,350 per second after; pulls stayed
-under 2.5 ms p99 throughout.
+Server memory doesn't grow evenly with users, and the same stage measured
+twice differed by up to a third (10,000 users used 228–428 MiB). It rises
+steeply once writes start to queue, so read it as a range, not a rate.
+
+The limit isn't how many writes the database takes. With every timer ten
+times faster (`--speed 10`), so that 3,000 simulated users make the requests
+of 30,000 over 6,000 connections, uploads ran at about 1,320 per second with a
+p99 of 45 ms, against about 800 per second where the normal-speed test
+failed. What gives out first with real users grows with the number of open
+connections as well; what it is hasn't been pinned down.
+
+Earlier versions of this page put the ceiling at 30,000–35,000 users. Those
+runs had no files and no receipts; the same client without them still passes
+20,000 users (upload p99 21 ms) and wasn't measured further. A change on
+25 October (incremental auto-vacuum and a 4 MiB write-ahead log limit) had
+also lowered that to under 20,000; it was taken back out.
+
+### Files
+
+File chunks are files beside the database (see
+[architecture.md](architecture.md#server)), and only a note that each one
+arrived goes through the writer. Files sent at 10,000 users, ten times and
+fifty times as often as the default:
+
+| a file per browser every | chunks uploaded | file delivered p99 | upload p99 | push p99 |
+|---|---|---|---|---|
+| (no files) | – | – | 16 ms | 16 ms |
+| 4 hours (default) | 5 per second | 126 ms | 16 ms | 16 ms |
+| 24 minutes | 49 per second | 359 ms | 22 ms | 22 ms |
+| 5 minutes | 280 per second | 371 ms | 27 ms | 27 ms |
+
+When chunks were stored in the database, the last row took uploads to 10 s
+and push delivery to 14 s, and the server's memory to 2.6 GiB: every
+megabyte went through the one writer, ahead of everyone's syncing. Each
+account's chunks are also paced (`UBS_FILE_MIB_PER_SEC`, 4 by default, after
+32 at once), so one account can't take the disk from the rest.
 
 The sections below were measured on Postgres, with a pool of 20 database
 connections. Request patterns, memory per push channel and login costs carry
@@ -135,7 +175,7 @@ fetching the account keys, the device list and commands: 13 requests for one
 tab change across two browsers, even when there was nothing new. It changed
 in two steps.
 
-**`targeted`** (commit `aefe9d6`):
+**`targeted`** (early October 2026):
 
 - a local change syncs only its own collection and uploads first, pulling
   only if the upload gets a `412`; with nothing to upload, it makes no
@@ -157,7 +197,7 @@ in two steps.
   server restart doesn't bring every browser back in the same second.
 
 None of this changes what syncs, only when and how often requests go out.
-Uploads keep their `If-Unmodified-Since` check, and the engine still pulls
+Uploads keep their `X-If-Unmodified-Since` check, and the engine still pulls
 before uploading whenever its last pull didn't reach the end.
 
 Same users, same activity, normal speed:
@@ -197,34 +237,35 @@ It made 6,502 pulls instead of 68,458, and request p99 during the storm was
    | 10,000 | 1.3 GB | 97 MiB |
    | 20,000 | 2.6 GB | 181 MiB |
 
-   Latency was unchanged. At this rate 100,000 open channels need under 1 GB,
-   so memory no longer limits a server before the database does.
-2. **Writes, one at a time: about 1,350 uploads per second.** SQLite takes
-   one write at a time, so uploads, commands, device changes and the
-   occasional `last_seen` refresh all queue for one writer connection, while
-   reads run alongside on a pool of their own and stay fast. Each statement
-   is a trip to that connection's thread, and everything else waits for it,
-   so the trips, not CPU or disk, set the pace. Cutting an upload from 8–10
-   statements to four trips (begin, one read, every write in one batch,
-   commit) raised the ceiling by about 30%. Past it, uploads wait for the
-   writer and fail with `503` after 10 s.
+   Latency was unchanged. That is the push channels alone, measured on
+   Postgres; on SQLite the whole server, with the database's caches and any
+   requests waiting for the writer, uses the memory in the table above.
+2. **Writes, one at a time: about 1,320 uploads per second.** SQLite takes
+   one write at a time, so uploads, commands, device changes, the note that
+   each file chunk arrived and the occasional `last_seen` refresh all queue
+   for one writer connection, while reads run alongside on a pool of their own
+   and stay fast. Each statement is a trip to that connection's thread, and
+   everything else waits for it, so the trips, not CPU or disk, set the pace.
+   Cutting an upload from 8–10 statements to four trips (begin, one read,
+   every write in one batch, commit) raised the ceiling by about 30%. Past
+   it, uploads wait for the writer and fail with `503` after 10 s. With real
+   users, a server runs out before this (see above).
 
    On Postgres, the same point was about 8,000 commits per second, spread
    over a pool of connections.
 3. **Logins, at about 415/s.** This is Argon2 by design, and the server sheds
    the excess cleanly.
 
-An active user of the current extension makes about 0.09 requests per
-second, and one server handles 30,000 of them. The binding limit is the
-writer, mostly uploads. Idle browsers sync every 5 minutes, about a tenth of
-that load. Since the buffer fix, database throughput, not memory, is the
-binding limit.
+An active user of the current extension makes about 0.1 requests per
+second, and one server handles 15,000 of them. Idle browsers sync every
+15 minutes while their push channel is up, a small fraction of that load.
 
 ## Scaling past one server
 
-The server is one process that owns its database file, so it scales up, not
-out: faster CPUs and storage help the writer. Past that, split accounts
-across servers, which the storage layer (`store/`) is shaped for.
+A server is one process that owns its database file, so it scales up:
+faster CPUs and storage help the writer. Past that, accounts are split over
+several servers, each a cell with its own database, and moved between them
+(see [Cells](architecture.md#cells)).
 
 ## Running it
 
@@ -233,6 +274,7 @@ scripts/loadtest.sh ramp                          # 100 → 40,000 users, 60 s e
 scripts/loadtest.sh --speed 10 ramp --stages 1000,2500,5000 --hold 30
 scripts/loadtest.sh storm --users 10000
 scripts/loadtest.sh logins
+scripts/loadtest.sh ramp --stages 10000 --send-file-secs 288   # files 50x as often
 UBS_DB_READERS=16 scripts/loadtest.sh ...            # try another reader pool size
 ```
 

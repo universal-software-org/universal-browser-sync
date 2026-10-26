@@ -111,6 +111,7 @@ async fn main() -> anyhow::Result<()> {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", database.display()));
         }
+        let _ = std::fs::remove_dir_all(ubs_server::store::files_dir(&database));
         // Only if that left it empty: it may be a directory the caller named.
         let _ = std::fs::remove_dir(&dir);
     }

@@ -322,6 +322,8 @@ impl MoveStore for SqliteStore {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        // Files in transit don't move with the account.
+        self.forget_blob_files().await;
         // Sends open push channels to the new cell straight away.
         Ok(Committed {
             value: true,

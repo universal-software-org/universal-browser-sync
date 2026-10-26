@@ -103,7 +103,7 @@ outside `store/`, `bus/` and `error.rs`.
 | `collections` | Name and last-modified time per account and collection |
 | `records` | `(account, collection, id)` → ciphertext, timestamp, tombstone flag, optional expiry |
 | `commands` | Encrypted send-tab and send-file messages waiting for a target device |
-| `blobs`, `blob_chunks` | Encrypted files waiting for the device they were sent to, in 1 MiB chunks |
+| `blobs`, `blob_chunks` | Files waiting for the device they were sent to, and which of their 1 MiB chunks have arrived. The encrypted chunks themselves are files beside the database (`ubs.db-files/<blob>/<n>`), so they never pass through the writer connection; `blob_trash` lists deleted blobs whose files are still to be removed |
 | `pairing_channels` | Short-lived relay for adding a device (two minutes): public keys, both sides' sealed details, the hash of the join token and of the new device's self-made token |
 | `invites` | Hashed single-use sign-up codes |
 

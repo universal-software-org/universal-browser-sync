@@ -16,7 +16,7 @@ mod pairing;
 mod records;
 mod throttle;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -51,6 +51,8 @@ pub struct SqliteStore {
     /// Kept in memory: `store-serve` is the one process in front of the
     /// database, so every server sharing it counts here. A restart forgets them.
     throttle: Arc<rules::Throttle>,
+    /// Where the chunks of files in transit are kept: `<database>-files`.
+    files: Arc<Path>,
 }
 
 impl SqliteStore {
@@ -69,21 +71,20 @@ impl SqliteStore {
             .synchronous(SqliteSynchronous::Normal)
             .foreign_keys(true)
             .busy_timeout(BUSY_TIMEOUT);
-        // Space freed by deleted files and records goes back to the disk:
-        // `purge` returns free pages, and a checkpoint cuts the write-ahead
-        // log back to this size, instead of both staying at their largest.
-        let writer_options = options
-            .clone()
-            .create_if_missing(true)
-            .auto_vacuum(SqliteAutoVacuum::Incremental)
-            .pragma("journal_size_limit", JOURNAL_SIZE_LIMIT.to_string());
         let writer = SqlitePoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_secs(10))
-            .connect_with(writer_options)
+            // Freed pages are reused by later writes. Auto-vacuum would give
+            // them back to the disk, but costs every write enough to lower
+            // how many users a server holds; see `compact_on_start` instead.
+            .connect_with(
+                options
+                    .clone()
+                    .create_if_missing(true)
+                    .auto_vacuum(SqliteAutoVacuum::None),
+            )
             .await
             .with_context(|| format!("opening {}", path.display()))?;
-        enable_incremental_vacuum(&writer, path).await?;
         migrator()
             .run(&writer)
             .await
@@ -98,6 +99,7 @@ impl SqliteStore {
             writer,
             reader,
             throttle: Arc::default(),
+            files: files_dir(path).into(),
         };
         if store.start_sync_epoch(false).await? {
             tracing::info!(
@@ -105,6 +107,47 @@ impl SqliteStore {
             );
         }
         Ok(store)
+    }
+
+    /// Rewrites the database, before a server takes requests, when that is
+    /// worth it: when at least [`COMPACT_FREE_SHARE`] of the file is free pages
+    /// (after a large account left, say), or when it still uses auto-vacuum,
+    /// which only a rewrite turns off. `VACUUM` holds the writer for as long as
+    /// it takes and needs free disk the size of the database, so it runs only
+    /// while nothing waits on it: never beside a running server.
+    pub async fn compact_on_start(&self) -> anyhow::Result<()> {
+        let pragma = |name: &'static str| async move {
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!("PRAGMA {name}")))
+                .fetch_one(&self.writer)
+                .await
+        };
+        let (mode, pages, free) = (
+            pragma("auto_vacuum").await?,
+            pragma("page_count").await?,
+            pragma("freelist_count").await?,
+        );
+        if mode == 0 && (free as f64) < COMPACT_FREE_SHARE * pages as f64 {
+            return Ok(());
+        }
+        let page_size = pragma("page_size").await?;
+        let mib = |pages: i64| pages * page_size / (1024 * 1024);
+        tracing::info!(
+            size_mib = mib(pages),
+            free_mib = mib(free),
+            auto_vacuum = mode != 0,
+            "compacting the database before serving"
+        );
+        let start = std::time::Instant::now();
+        sqlx::query("VACUUM")
+            .execute(&self.writer)
+            .await
+            .context("compacting the database")?;
+        tracing::info!(
+            size_mib = mib(pragma("page_count").await?),
+            secs = start.elapsed().as_secs_f64(),
+            "compacted the database"
+        );
+        Ok(())
     }
 
     /// The writer connection, for tests that reach into the database.
@@ -144,26 +187,15 @@ impl SqliteStore {
     }
 }
 
-/// The size, in bytes, a checkpoint cuts the write-ahead log back to.
-const JOURNAL_SIZE_LIMIT: i64 = 4 << 20;
+/// The share of the database file that must be free pages for a server's
+/// start to compact it.
+pub const COMPACT_FREE_SHARE: f64 = 0.25;
 
-/// A database made without auto-vacuum only takes it up when rebuilt, which
-/// `VACUUM` does once; a new one has it from the start.
-async fn enable_incremental_vacuum(writer: &SqlitePool, path: &Path) -> anyhow::Result<()> {
-    let mode: i64 = sqlx::query_scalar("PRAGMA auto_vacuum")
-        .fetch_one(writer)
-        .await?;
-    if mode != 2 {
-        tracing::info!(
-            "rebuilding {} once so it can give space back",
-            path.display()
-        );
-        sqlx::query("VACUUM")
-            .execute(writer)
-            .await
-            .context("rebuilding the database")?;
-    }
-    Ok(())
+/// The directory beside the database at `path` that holds file chunks.
+pub fn files_dir(path: &Path) -> PathBuf {
+    let mut dir = path.as_os_str().to_owned();
+    dir.push("-files");
+    dir.into()
 }
 
 /// Fails with advice when this process can't create files in `dir`, which
@@ -339,49 +371,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deleted_data_gives_its_space_back() {
-        use crate::store::OpsStore;
-
-        let dir = std::env::temp_dir().join(format!("ubs-vacuum-{}", Uuid::new_v4()));
+    async fn a_start_compacts_a_mostly_empty_database_and_turns_auto_vacuum_off() {
+        let dir = std::env::temp_dir().join(format!("ubs-compact-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("ubs.db");
-        // A database from before auto-vacuum is rebuilt with it.
         let old = SqlitePoolOptions::new()
             .connect_with(
                 SqliteConnectOptions::new()
                     .filename(&path)
-                    .create_if_missing(true),
+                    .create_if_missing(true)
+                    .auto_vacuum(SqliteAutoVacuum::Incremental),
             )
             .await
             .unwrap();
-        sqlx::query("CREATE TABLE filler (data BLOB)")
-            .execute(&old)
-            .await
-            .unwrap();
-        assert_eq!(pragma(&old, "auto_vacuum").await, 0);
+        assert_eq!(pragma(&old, "auto_vacuum").await, 2);
         old.close().await;
 
         let store = SqliteStore::connect(&path, 1).await.unwrap();
         let pool = store.pool();
-        assert_eq!(pragma(pool, "auto_vacuum").await, 2);
-        let empty = pragma(pool, "page_count").await;
+        store.compact_on_start().await.unwrap();
+        assert_eq!(pragma(pool, "auto_vacuum").await, 0);
+
+        sqlx::query("CREATE TABLE filler (data BLOB)")
+            .execute(pool)
+            .await
+            .unwrap();
         for _ in 0..8 {
             sqlx::query("INSERT INTO filler VALUES (zeroblob(1048576))")
                 .execute(pool)
                 .await
                 .unwrap();
         }
+        let full = pragma(pool, "page_count").await;
+        // A little free space is left for later writes to reuse.
+        sqlx::query("DELETE FROM filler WHERE rowid = 1")
+            .execute(pool)
+            .await
+            .unwrap();
+        store.compact_on_start().await.unwrap();
+        assert_eq!(pragma(pool, "page_count").await, full);
+        // Most of it free, a start gives it back.
         sqlx::query("DELETE FROM filler")
             .execute(pool)
             .await
             .unwrap();
-        assert!(pragma(pool, "freelist_count").await > 0);
-        store.purge().await.unwrap();
+        store.compact_on_start().await.unwrap();
         assert_eq!(pragma(pool, "freelist_count").await, 0);
-        assert!(pragma(pool, "page_count").await <= empty + 2);
-        // The write-ahead log, which held all of it, is cut back too.
-        let wal = std::fs::metadata(dir.join("ubs.db-wal")).unwrap().len();
-        assert!(wal <= JOURNAL_SIZE_LIMIT as u64, "{wal}");
+        assert!(pragma(pool, "page_count").await < full / 4);
         store.close().await;
         std::fs::remove_dir_all(&dir).unwrap();
     }

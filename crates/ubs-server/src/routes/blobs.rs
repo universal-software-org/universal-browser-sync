@@ -65,6 +65,7 @@ pub async fn create(
         (status = 400, body = ErrorBody, description = "No such chunk, or the wrong length"),
         (status = 404, body = ErrorBody, description = "No such unfinished blob from this device"),
         (status = 409, body = ErrorBody, description = "`blob_complete`: every chunk has arrived"),
+        (status = 429, body = ErrorBody, description = "`rate_limited`: the account is uploading too fast; a chunk waits up to 10 s for its turn first"),
     ))]
 pub async fn put_chunk(
     State(state): State<AppState>,
@@ -80,6 +81,7 @@ pub async fn put_chunk(
     if !octets {
         return Err(ApiError::ExpectedOctetStream);
     }
+    state.limits.pace_file_chunk(auth.account_id).await?;
     let complete = state
         .store
         .put_blob_chunk(

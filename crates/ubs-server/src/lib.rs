@@ -57,6 +57,7 @@ impl AppState {
         let limits = limits::RateLimits::new(
             settings.limits.auth_requests_per_minute,
             settings.limits.requests_per_minute,
+            settings.limits.file_mib_per_sec,
             settings.limits.max_unauthenticated_push_per_address,
         );
         AppState {

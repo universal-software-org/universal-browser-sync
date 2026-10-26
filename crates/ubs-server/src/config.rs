@@ -52,6 +52,9 @@ pub struct Limits {
     pub auth_requests_per_minute: u32,
     /// Requests per minute per client IP to everything else.
     pub requests_per_minute: u32,
+    /// File chunks (1 MiB each) per second one account may upload, after a
+    /// burst of a whole default-size file. Faster uploads are slowed down.
+    pub file_mib_per_sec: u32,
     /// Failed logins, recoveries and password checks per login (or account) per
     /// minute, across every server sharing the store, before further attempts
     /// are refused until the minute is up.
@@ -101,6 +104,7 @@ impl Default for Limits {
             request_body_idle_timeout: std::time::Duration::from_secs(30),
             auth_requests_per_minute: 30,
             requests_per_minute: 1200,
+            file_mib_per_sec: 4,
             login_failures_per_minute: 10,
             invite_failures_per_minute: 60,
         }

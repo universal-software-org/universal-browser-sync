@@ -1,3 +1,17 @@
+//! Files sent between devices. The database keeps each blob's row and which of
+//! its chunks have arrived; the sealed chunks are files under
+//! `<database>-files/<blob id>/<n>`. A chunk then never goes through the one
+//! writer connection, where a megabyte at a time held up every other write,
+//! and deleting a file gives its space straight back to the disk.
+//!
+//! Deleting a blob's row, however it happens (its target, expiry, or its device
+//! or account going), puts its ID in `blob_trash` (a trigger), and
+//! [`SqliteStore::empty_blob_trash`] removes the files.
+
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
 use serde_bytes::ByteBuf;
 use uuid::Uuid;
 
@@ -5,6 +19,9 @@ use super::{LimitColumns, SqliteStore, limit_columns, limits_from_columns};
 use crate::error::{ApiError, ApiResult};
 use crate::routes::now_ms;
 use crate::store::{BlobLimits, BlobStore, DefaultLimits, NewBlob, rules};
+
+/// Trash emptied per pass.
+const TRASH_PER_PASS: i64 = 500;
 
 impl BlobStore for SqliteStore {
     async fn create_blob(
@@ -78,25 +95,22 @@ impl BlobStore for SqliteStore {
         limits: BlobLimits,
     ) -> ApiResult<bool> {
         let now = now_ms();
-        let mut tx = self.write_account(account_id).await?;
-        let blob: Option<(i64, i64, bool)> = sqlx::query_as(
-            "SELECT size, chunks, complete FROM blobs
+        // Checked before anything is written, without the writer.
+        let blob: Option<(i64, bool)> = sqlx::query_as(
+            "SELECT size, complete FROM blobs
              WHERE id = $1 AND account_id = $2 AND sender_device = $3 AND expires_at > $4",
         )
         .bind(blob_id)
         .bind(account_id)
         .bind(sender)
         .bind(now)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&self.reader)
         .await?;
-        let Some((size, chunks, complete)) = blob else {
+        let Some((size, complete)) = blob else {
             return Err(ApiError::NotFound);
         };
         if complete {
-            return Err(ApiError::Conflict(
-                "blob_complete",
-                "every chunk of this file has arrived".into(),
-            ));
+            return Err(blob_complete());
         }
         // The sealed length of each chunk follows from the size, so what is stored is what was charged.
         match ubs_proto::sealed_chunk_len(size as u64, index.into()) {
@@ -109,19 +123,45 @@ impl BlobStore for SqliteStore {
             Some(_) => {}
         }
         // A retried chunk replaces the first copy.
+        let dir = self.blob_dir(blob_id);
+        write_chunk(&dir, index, data).await?;
+
+        // Then noted in one short write. The blob may have gone meanwhile:
+        // its trash entry may already be emptied, so its files go here.
+        let mut tx = self.write_account(account_id).await?;
         sqlx::query(
-            "INSERT INTO blob_chunks (blob_id, n, data) VALUES ($1, $2, $3)
-             ON CONFLICT (blob_id, n) DO UPDATE SET data = excluded.data",
+            "INSERT INTO blob_chunks (blob_id, n)
+             SELECT $1, $2 WHERE EXISTS (
+                 SELECT 1 FROM blobs WHERE id = $1 AND account_id = $3 AND sender_device = $4
+                                       AND expires_at > $5 AND NOT complete)
+             ON CONFLICT DO NOTHING",
         )
         .bind(blob_id)
         .bind(i64::from(index))
-        .bind(data)
+        .bind(account_id)
+        .bind(sender)
+        .bind(now)
         .execute(&mut *tx)
         .await?;
-        let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM blob_chunks WHERE blob_id = $1")
-            .bind(blob_id)
-            .fetch_one(&mut *tx)
-            .await?;
+        let state: Option<(i64, bool, i64)> = sqlx::query_as(
+            "SELECT chunks, complete, (SELECT count(*) FROM blob_chunks WHERE blob_id = $1)
+             FROM blobs
+             WHERE id = $1 AND account_id = $2 AND sender_device = $3 AND expires_at > $4",
+        )
+        .bind(blob_id)
+        .bind(account_id)
+        .bind(sender)
+        .bind(now)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((chunks, complete, stored)) = state else {
+            drop(tx);
+            remove_blob_dir(&dir).await?;
+            return Err(ApiError::NotFound);
+        };
+        if complete {
+            return Err(blob_complete());
+        }
         let complete = stored == chunks;
         if complete {
             sqlx::query("UPDATE blobs SET complete = 1, expires_at = $2 WHERE id = $1")
@@ -140,8 +180,8 @@ impl BlobStore for SqliteStore {
         blob_id: Uuid,
         index: u32,
     ) -> ApiResult<Option<ByteBuf>> {
-        let data: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT c.data FROM blob_chunks c JOIN blobs b ON b.id = c.blob_id
+        let size: Option<i64> = sqlx::query_scalar(
+            "SELECT b.size FROM blobs b JOIN blob_chunks c ON c.blob_id = b.id
              WHERE b.id = $1 AND b.target_device = $2 AND b.complete AND b.expires_at > $3
                AND c.n = $4",
         )
@@ -151,7 +191,24 @@ impl BlobStore for SqliteStore {
         .bind(i64::from(index))
         .fetch_optional(&self.reader)
         .await?;
-        Ok(data.map(ByteBuf::from))
+        let Some(size) = size else {
+            return Ok(None);
+        };
+        let data = match tokio::fs::read(self.blob_dir(blob_id).join(index.to_string())).await {
+            Ok(data) => data,
+            // Gone with its blob since, or never restored with a backup.
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(anyhow::Error::from(e)
+                    .context("reading a file chunk")
+                    .into());
+            }
+        };
+        // Cut short by a crash: as good as missing.
+        if ubs_proto::sealed_chunk_len(size as u64, index.into()) != Some(data.len() as u64) {
+            return Ok(None);
+        }
+        Ok(Some(ByteBuf::from(data)))
     }
 
     async fn delete_blob(
@@ -171,11 +228,134 @@ impl BlobStore for SqliteStore {
         .bind(device_id)
         .fetch_optional(&mut *tx)
         .await?;
-        if let Some(cost) = cost {
-            refund(&mut tx, account_id, cost).await?;
-        }
+        let Some(cost) = cost else {
+            return Ok(false);
+        };
+        refund(&mut tx, account_id, cost).await?;
+        // Its files go now rather than at the next purge. Should that fail,
+        // the purge's sweep finds them without a blob.
+        sqlx::query("DELETE FROM blob_trash WHERE id = $1")
+            .bind(blob_id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
-        Ok(cost.is_some())
+        if let Err(e) = remove_blob_dir(&self.blob_dir(blob_id)).await {
+            tracing::warn!("removing a delivered file: {e}");
+        }
+        Ok(true)
+    }
+}
+
+impl SqliteStore {
+    fn blob_dir(&self, blob_id: Uuid) -> PathBuf {
+        self.files.join(blob_id.simple().to_string())
+    }
+
+    /// Removes the files of blobs whose rows were deleted. Returns how many.
+    pub(super) async fn empty_blob_trash(&self) -> ApiResult<u64> {
+        let mut removed = 0;
+        loop {
+            let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM blob_trash LIMIT $1")
+                .bind(TRASH_PER_PASS)
+                .fetch_all(&self.reader)
+                .await?;
+            if ids.is_empty() {
+                return Ok(removed);
+            }
+            for &id in &ids {
+                remove_blob_dir(&self.blob_dir(id)).await?;
+            }
+            let mut tx = self.write().await?;
+            for &id in &ids {
+                sqlx::query("DELETE FROM blob_trash WHERE id = $1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            removed += ids.len() as u64;
+        }
+    }
+
+    /// Empties the trash after a write that deleted a device's or an account's
+    /// files, so they don't wait for the purge. A failure leaves them for it.
+    pub(super) async fn forget_blob_files(&self) {
+        if let Err(e) = self.empty_blob_trash().await {
+            tracing::warn!("removing deleted files: {e}");
+        }
+    }
+
+    /// Removes blob directories that no blob names and that haven't changed
+    /// for `idle`: what a crash left between writing a chunk and noting it, or
+    /// between deleting a blob and removing its files. Returns how many.
+    pub(super) async fn sweep_blob_files(&self, idle: Duration) -> ApiResult<u64> {
+        let mut entries = match tokio::fs::read_dir(&self.files).await {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(anyhow::Error::from(e).context("listing file chunks").into()),
+        };
+        let mut removed = 0;
+        while let Some(entry) = entries.next_entry().await.map_err(anyhow::Error::from)? {
+            let Some(id) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| Uuid::try_parse(name).ok())
+            else {
+                continue;
+            };
+            let changed = entry.metadata().await.and_then(|m| m.modified());
+            let idle_for = changed
+                .ok()
+                .and_then(|at| SystemTime::now().duration_since(at).ok())
+                .unwrap_or_default();
+            if idle_for < idle {
+                continue;
+            }
+            let known: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM blobs WHERE id = $1)
+                     OR EXISTS (SELECT 1 FROM blob_trash WHERE id = $1)",
+            )
+            .bind(id)
+            .fetch_one(&self.reader)
+            .await?;
+            if !known {
+                remove_blob_dir(&entry.path()).await?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+}
+
+fn blob_complete() -> ApiError {
+    ApiError::Conflict(
+        "blob_complete",
+        "every chunk of this file has arrived".into(),
+    )
+}
+
+/// Writes chunk `index` whole or not at all: a reader never sees half of it.
+async fn write_chunk(dir: &Path, index: u32, data: &[u8]) -> ApiResult<()> {
+    let write = async {
+        tokio::fs::create_dir_all(dir).await?;
+        let part = dir.join(format!("{index}.{}.part", Uuid::new_v4().simple()));
+        tokio::fs::write(&part, data).await?;
+        tokio::fs::rename(&part, dir.join(index.to_string())).await
+    };
+    write.await.map_err(|e| {
+        anyhow::Error::from(e)
+            .context("writing a file chunk")
+            .into()
+    })
+}
+
+async fn remove_blob_dir(dir: &Path) -> ApiResult<()> {
+    match tokio::fs::remove_dir_all(dir).await {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(anyhow::Error::from(e)
+            .context(format!("removing {}", dir.display()))
+            .into()),
     }
 }
 

@@ -209,6 +209,9 @@ struct ServeArgs {
     auth_rate_per_min: u32,
     #[arg(long, env = "UBS_RATE_PER_MIN", default_value_t = 1200)]
     rate_per_min: u32,
+    /// MiB of files per second one account may upload; faster uploads are slowed down.
+    #[arg(long, env = "UBS_FILE_MIB_PER_SEC", default_value_t = 4)]
+    file_mib_per_sec: u32,
     /// Failed password checks per login per minute, across servers sharing a store, before it is locked for the rest of the minute.
     #[arg(long, env = "UBS_LOGIN_FAILURES_PER_MIN", default_value_t = 10)]
     login_failures_per_min: u32,
@@ -391,7 +394,7 @@ async fn serve_store(args: StoreServeArgs) -> anyhow::Result<()> {
         "UBS_STORE_TOKEN must be at least {} characters",
         store_serve::MIN_TOKEN_LEN
     );
-    let store = Store::connect(&args.database, args.db_readers).await?;
+    let store = Store::open_to_serve(&args.database, args.db_readers).await?;
     if let Some(dir) = args.backup_dir {
         let every = Duration::from_secs(args.backup_every_hours.max(1) * 3600);
         tracing::info!(dir = %dir.display(), hours = args.backup_every_hours, keep = args.backup_keep, "backing up");
@@ -438,7 +441,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     }
 
     let db = match args.store {
-        StoreKind::Sqlite => Store::connect(&args.database, args.db_readers).await?,
+        StoreKind::Sqlite => Store::open_to_serve(&args.database, args.db_readers).await?,
         StoreKind::Remote => {
             let url = args
                 .store_url
@@ -470,6 +473,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             },
             auth_requests_per_minute: args.auth_rate_per_min,
             requests_per_minute: args.rate_per_min,
+            file_mib_per_sec: args.file_mib_per_sec,
             login_failures_per_minute: args.login_failures_per_min,
             invite_failures_per_minute: args.invite_failures_per_min,
             ..Limits::default()
