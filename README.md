@@ -1,12 +1,46 @@
 # Universal Browser Sync
 
 End-to-end encrypted sync of **open tabs, history and bookmarks** between
-Firefox and Chrome, plus **send tab to device**. A browser extension does all
-encryption and merging; a Rust server stores only ciphertext.
+Firefox and Chrome, plus **sending tabs and files** to your other devices. A
+browser extension does all encryption and merging; a Rust server stores only
+ciphertext.
 
 - One account works across Firefox and Chrome.
 - The server never sees your passphrase, URLs, titles or bookmarks.
 - Self-host it with Docker, or run it as a multi-user hosted service.
+
+![Open tabs from your other devices, in the popup](store/screenshots/1-open-tabs.png)
+
+|                                                      |                                                            |                                                         |
+| ---------------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------- |
+| ![Send tabs and files](store/screenshots/2-send.png) | ![Pairing with a QR code](store/screenshots/3-pairing.png) | ![Firefox for Android](store/screenshots/4-android.png) |
+
+## Features
+
+| Feature                                          | Chrome                        | Firefox                        | Firefox for Android                   | `ubs` CLI                     |
+| ------------------------------------------------ | ----------------------------- | ------------------------------ | ------------------------------------- | ----------------------------- |
+| Sync open tabs                                   | ✅                            | ✅                             | ✅                                    | ⚠️ raw records (`get`, `put`) |
+| Sync history (90 days)                           | ✅ ¹                          | ✅                             | ❌ no history API                     | ⚠️ raw records                |
+| Sync bookmarks                                   | ✅                            | ✅                             | ❌ no bookmarks API                   | ⚠️ raw records                |
+| Browse the account's tabs, history and bookmarks | ✅                            | ✅                             | ✅                                    | ✅ `get`                      |
+| Send a tab                                       | ✅ popup, right-click         | ✅ popup, right-click          | ✅ popup                              | ✅ `send-tab`                 |
+| Receive a tab                                    | ✅ opens, with a notification | ✅ opens, with a notification  | ✅ when Firefox is open ²             | ⚠️ listed by `commands`       |
+| Send files                                       | ✅ popup                      | ✅ settings page ³             | ✅ settings page ³                    | ✅ `send-file`                |
+| Receive files                                    | ✅ to Downloads               | ✅ to Downloads                | ✅ wait under **Shared** for **Save** | ✅ `commands --save-to`       |
+| Delivery receipts (opened, saved, refused)       | ✅                            | ✅                             | ✅                                    | ⚠️ shown, not sent            |
+| Add a device by QR code                          | ✅ camera                     | ✅ camera or a photo           | ✅ a photo of the code                | ✅ `pair-offer`, `pair-join`  |
+| Instant delivery (push)                          | ✅                            | ⚠️ while the background runs ⁴ | ⚠️ when Firefox is open ²             | ⚠️ when run                   |
+
+✅ supported · ⚠️ partly, or with a catch · ❌ not available
+
+1. Chrome can't backdate visits: history from other devices shows as visited
+   when it synced. The real times are kept and reach Firefox correctly.
+2. Android pauses Firefox in the background, so a tab or file sent to the phone
+   arrives when Firefox is next open.
+3. Firefox's file picker closes the popup, so the popup's **Shared** tab opens
+   the settings page instead.
+4. Firefox can stop an idle extension background, which closes its push
+   connection; the five-minute background sync then catches up.
 
 ## Repository
 
@@ -33,31 +67,19 @@ encryption and merging; a Rust server stores only ciphertext.
    **Pair with a device** and scan (or type) the code that a signed-in browser
    shows under **Add a device**.
 
-What syncs, per device (each can be switched off in settings):
+Each device can switch open tabs, history and bookmarks off in its settings:
 
 - **Open tabs**: each device publishes its tabs. Private windows are never
   included. Switching it off removes this device's tabs from the server.
 - **History**: the last 90 days; on Firefox, as far back as the server keeps
   records (90 days unless it allows more). Deleting specific pages propagates;
-  "clear all history" stays local on purpose. Switching it off forgets this device's
-  sync state; switching it back on queues local history again.
+  "clear all history" stays local on purpose. Switching it off forgets this
+  device's sync state; switching it back on queues local history again.
 - **Bookmarks**: full two-way sync. Firefox's Bookmarks Menu appears in Chrome
   as a "Bookmarks Menu" folder under Other bookmarks. Switching it off forgets
   this device's sync state. Switching it back on matches the bookmarks you
   already have, including ones renamed or moved elsewhere meanwhile, instead
   of copying them; bookmarks deleted elsewhere meanwhile come back.
-- **Send tab**: from the popup or the right-click menu.
-- **Send files**: to a device that turned on **Receive files on this device**
-  in its settings, from the **Shared** tab. Files are encrypted on
-  the sending device and saved straight to the receiving browser's Downloads
-  folder, with a notification. They wait on the server for up to 7 days,
-  until the receiving browser is next online, and count against the
-  account's storage until then.
-- **Shared**: a list of the tabs and files this browser sent and received
-  (not your browsing history), kept in memory until the browser closes. Files
-  waiting to be saved on Android stay listed until saved or discarded. The
-  receiving device sends back an encrypted receipt, so a sent item shows when
-  it was opened, saved or refused.
 
 The popup and the settings page have view-only **Open tabs**, **History** and
 **Bookmarks** tabs. They show what is in your account, fetched when you open
@@ -67,11 +89,20 @@ newest first as you scroll. What they show is kept in memory only, forgotten
 on lock or restart; opening History or Bookmarks again fetches only what
 changed since. If the server can't be reached, they show the last copy.
 
+**Sending files** works to devices that turned on **Receive files on this
+device** in their settings. Files are encrypted on the sending device, at most
+25 MiB each unless the server allows more (up to 2 GiB). They wait on the
+server for up to 7 days, until the receiving browser is next online, and count
+against the account's storage until then.
+
+**Shared** lists the tabs and files this browser sent and received (not your
+browsing history), in memory until the browser closes; files waiting to be
+saved on Android stay listed until saved or discarded. The receiving device
+sends back an encrypted receipt, so a sent item shows when it was opened,
+saved or refused.
+
 ### Known limitations
 
-- **Chrome cannot backdate history visits.** A page visited on another device
-  appears in Chrome's history (and address-bar suggestions) at the time it
-  synced. The real visit times are kept and reach Firefox correctly.
 - **Bookmarklets** (`javascript:` bookmarks) stay on the device they were made
   on: syncing them would let one compromised device run code in the pages of
   all the others.
@@ -81,21 +112,9 @@ changed since. If the server can't be reached, they show the last copy.
 - Tombstones of deleted bookmarks are kept for 90 days. A device offline for
   longer re-reads all bookmarks when it returns and drops the ones that are
   gone, except those it edited while away, which it keeps.
-- **Firefox for Android** syncs open tabs and send tab only: it has no history
-  or bookmarks API for extensions. Use the popup to send a tab, as there is no
-  right-click menu. Android pauses the browser in the background, so a tab sent
-  to the phone arrives when the browser is next active. The Chrome build should
-  run the same way on Chromium-based Android browsers with extension support
-  (Brave, Vivaldi, Edge), but this is untested.
-- **Files** are limited to 25 MiB each unless the server allows more (at most
-  2 GiB), and go to the Downloads folder only. On Firefox, the popup's file
-  picker would close the popup, so its **Shared** tab opens the
-  settings page's instead. Firefox for Android can't save files from an
-  extension's background, so a received file waits under **Shared**,
-  which opens, with a **Save** button.
-- Firefox's handling of long-lived WebSockets in MV3 background scripts has
-  not been verified; if the push channel is suspended, the five-minute
-  background sync still catches up.
+- Received files go to the Downloads folder only.
+- The Chrome build should run the same way on Chromium-based Android browsers
+  with extension support (Brave, Vivaldi, Edge), but this is untested.
 
 ## Development
 
@@ -146,6 +165,18 @@ scripts/loadtest.sh logins                # passphrase logins at rising concurre
 
 Results and what limits a single server are in
 [docs/performance.md](docs/performance.md).
+
+## Publishing
+
+```sh
+cd extension
+npm run zip                 # .output/*-chrome.zip, *-firefox.zip and *-sources.zip (for Firefox's review)
+npm run store:screenshots   # store/screenshots/, from the real extension with sample data
+```
+
+Bump `version` in `extension/package.json` before each upload (WXT copies it into the manifest).
+Listing text, permission justifications and privacy answers are in [store/listing.md](store/listing.md); the
+privacy policy is [PRIVACY.md](PRIVACY.md).
 
 ## License
 

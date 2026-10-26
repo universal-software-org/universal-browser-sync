@@ -14,6 +14,7 @@
     "test": "vitest run",
     "postinstall": "wxt prepare",
     "test:e2e": "npm run -s wasm && wxt build --mode e2e && playwright test",
+    "store:screenshots": "npm run -s wasm && wxt build --mode e2e && UBS_STORE_SHOTS=1 playwright test e2e/store",
     "api:gen": "cargo run -q -p ubs-server -- openapi > src/api/openapi.json && openapi-typescript src/api/openapi.json -o src/api/schema.d.ts",
     "api:check": "npm run api:gen && git diff --exit-code -- src/api/openapi.json src/api/schema.d.ts",
     "pretest": "npm run -s wasm",
