@@ -4,7 +4,8 @@
 // with the native client through the real server.
 import { type BrowserContext, chromium, expect, test } from '@playwright/test';
 import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createReadStream, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -596,4 +597,155 @@ test('the sign-in form marks the server reachable or not', async () => {
   } finally {
     stub.close();
   }
+});
+
+/** Total resident memory (MiB) of this process's descendants whose command line matches `name`. */
+function residentMiB(name: RegExp): number {
+  const children = new Map<number, number[]>();
+  for (const entry of readdirSync('/proc')) {
+    const pid = Number(entry);
+    if (!pid) continue;
+    try {
+      const ppid = Number(/^PPid:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))![1]);
+      children.set(ppid, [...(children.get(ppid) ?? []), pid]);
+    } catch {
+      // Exited while listing.
+    }
+  }
+  let kib = 0;
+  const visit = (pid: number) => {
+    for (const child of children.get(pid) ?? []) {
+      try {
+        if (name.test(readFileSync(`/proc/${child}/cmdline`, 'utf8'))) {
+          kib += Number(/^VmRSS:\s+(\d+)/m.exec(readFileSync(`/proc/${child}/status`, 'utf8'))?.[1] ?? 0);
+        }
+      } catch {
+        // Exited while reading.
+      }
+      visit(child);
+    }
+  };
+  visit(process.pid);
+  return Math.round(kib / 1024);
+}
+
+/** Samples `residentMiB(name)` until stopped; returns the peak. */
+function peakMemory(name: RegExp): { stop(): number } {
+  let peak = residentMiB(name);
+  const timer = setInterval(() => (peak = Math.max(peak, residentMiB(name))), 500);
+  return {
+    stop() {
+      clearInterval(timer);
+      return Math.max(peak, residentMiB(name));
+    },
+  };
+}
+
+async function sha256(file: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
+  return hash.digest('hex');
+}
+
+// Opt-in: UBS_E2E_BIG_MIB=2048 npm run test:e2e -- -g 'large file'. Uploads are paced at
+// 4 MiB/s after the first 32 MiB, so 2 GiB takes about 8.5 minutes each way. Run it with
+// TMPDIR on a disk with room for the file four times over: the profile, its downloads and
+// the server's database all go there.
+test('a large file goes both ways between Chromium and a CLI device', async () => {
+  const mib = Number(process.env.UBS_E2E_BIG_MIB ?? 0);
+  test.skip(!mib, 'set UBS_E2E_BIG_MIB to run');
+  const bytes = mib * 1024 * 1024;
+  const transfer = (bytes / (4 * 1024 * 1024)) * 1000 + 120_000;
+  test.setTimeout(2 * transfer + 300_000);
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-big-${Date.now()}@example.com`;
+  const extensionUrl = await signUpInBrowser(server, login);
+  const resp = await fetch(`${process.env.UBS_E2E_ADMIN}/admin/v1/accounts/${encodeURIComponent(login)}/limits`, {
+    method: 'PUT',
+    headers: { authorization: `Bearer ${DEV_ADMIN_TOKEN}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ quota_bytes: bytes + 64 * 1024 * 1024, max_file_bytes: bytes }),
+  });
+  expect(resp.status).toBe(204);
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'login', '--server', server, '--login', login);
+  ubs(session, 'receive-files', 'true');
+  const cliDevice = ubs(session, 'device-id').trim();
+  const browserDevice = ubs(session, 'devices')
+    .split('\n')
+    .find((line) => line.includes('E2E Chromium'))!
+    .trim()
+    .split(/\s+/)[0]!;
+  const dir = mkdtempSync(path.join(tmpdir(), 'ubs-e2e-big-'));
+  const source = path.join(dir, 'big.bin');
+  execFileSync('head', ['-c', String(bytes), '/dev/urandom'], { stdio: ['ignore', openSync(source, 'w'), 'inherit'] });
+  const expected = await sha256(source);
+  const chromium = /chrom/i;
+  const idle = residentMiB(chromium);
+
+  // 1. CLI to browser: the extension stores each chunk in IndexedDB, then saves the joined file.
+  const options = await context.newPage();
+  await options.goto(`${extensionUrl}/options.html`);
+  await options.getByLabel('Receive files on this device').check();
+  await expect
+    .poll(() => ubs(session, 'devices'), { timeout: 10_000 })
+    .toMatch(new RegExp(`${browserDevice}.*receives files`));
+  let watch = peakMemory(chromium);
+  let started = Date.now();
+  const sending = ubsLive(session, 'send-file', browserDevice, source);
+  expect(await sending.exited).toBe(0);
+  const uploaded = Date.now() - started;
+  await expect
+    .poll(async () => (await options.evaluate(() => chrome.downloads.search({ state: 'complete' })))[0], {
+      timeout: transfer,
+      intervals: [2_000],
+    })
+    .toMatchObject({ fileSize: bytes });
+  const received = Date.now() - started - uploaded;
+  const receivePeak = watch.stop();
+  const [download] = await options.evaluate(() => chrome.downloads.search({ state: 'complete' }));
+  expect(await sha256(download!.filename)).toBe(expected);
+  rmSync(download!.filename);
+
+  // 2. Browser to CLI: the popup puts the file in the outbox, and the background uploads it
+  // with the popup closed, which an upload this long has to survive.
+  const popup = await context.newPage();
+  await popup.goto(`${extensionUrl}/popup.html`);
+  await popup.getByRole('tab', { name: 'Shared' }).click({ timeout: 15_000 });
+  await expect(popup.locator('.send button')).toHaveCount(1);
+  watch = peakMemory(chromium);
+  started = Date.now();
+  await popup.locator('input[type=file]').setInputFiles(source);
+  await popup.getByRole('button', { name: 'Send 1 file' }).click();
+  // The popup copies the file into the outbox before the background takes over; closing it
+  // sooner loses the send.
+  await expect(popup.getByRole('button', { name: 'Send 1 file' })).toHaveCount(0, { timeout: 300_000 });
+  const handedOver = Date.now() - started;
+  await popup.close();
+  const popupAgain = async () => {
+    const page = await context.newPage();
+    await page.goto(`${extensionUrl}/popup.html`);
+    await page.getByRole('tab', { name: 'Shared' }).click({ timeout: 15_000 });
+    const sent = await page.getByText(/^File, .* · sent to /).count();
+    const failed = await page.getByText(/failed|Couldn’t/i).allTextContents();
+    await page.close();
+    if (failed.length) throw new Error(`upload failed: ${failed.join('; ')}`);
+    return sent;
+  };
+  await expect.poll(popupAgain, { timeout: transfer, intervals: [15_000] }).toBe(1);
+  const sent = Date.now() - started;
+  const sendPeak = watch.stop();
+  const out = mkdtempSync(path.join(tmpdir(), 'ubs-e2e-big-out-'));
+  expect(ubs(session, 'commands', '--ack', '--save-to', out)).toContain(`\t${bytes} bytes`);
+  expect(await sha256(path.join(out, 'big.bin'))).toBe(expected);
+  expect(cliDevice).not.toBe(browserDevice);
+
+  console.log(
+    [
+      `${mib} MiB file, Chromium at rest ${idle} MiB`,
+      `CLI to browser: upload ${Math.round(uploaded / 1000)} s, then delivered in ${Math.round(received / 1000)} s; Chromium peak ${receivePeak} MiB`,
+      `browser to CLI: ${Math.round(sent / 1000)} s, the popup handing over after ${Math.round(handedOver / 1000)} s; Chromium peak ${sendPeak} MiB`,
+    ].join('\n'),
+  );
+  rmSync(dir, { recursive: true });
+  rmSync(out, { recursive: true });
 });
