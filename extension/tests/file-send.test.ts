@@ -51,6 +51,7 @@ async function sending(size: number) {
   const handlers = controller.handlers();
   const internals = controller as unknown as { uploads: Promise<void> };
   return {
+    controller,
     other,
     id: id!,
     handlers,
@@ -63,6 +64,42 @@ async function sending(size: number) {
     settle: () => internals.uploads,
   };
 }
+
+describe('handing files over from a page', () => {
+  it('sends what reached the outbox when the page lets go, and fails what didn’t', async () => {
+    const t = await sending(10);
+    const missing = crypto.randomUUID();
+    const controller = t.controller;
+    await controller.announceFiles({
+      deviceId: t.other.deviceId,
+      files: [
+        { id: t.id, name: 'file.bin', size: 10, type: '' },
+        { id: missing, name: 'lost.bin', size: 5, type: '' },
+      ],
+    });
+    // Listed at once, before anything is uploaded.
+    expect((await shareHistoryItem.getValue()).map((e) => [e.id, e.status])).toEqual([
+      [missing, 'waiting'],
+      [t.id, 'waiting'],
+    ]);
+    await controller.handOverFiles([t.id, missing]);
+    await t.settle();
+    expect(await t.entry()).toMatchObject({ status: 'sent' });
+    expect((await shareHistoryItem.getValue()).find((e) => e.id === missing)).toMatchObject({
+      status: 'failed',
+      noFile: true,
+    });
+  });
+
+  it('refuses files for a device that doesn’t take them', async () => {
+    const t = await sending(10);
+    await devicesItem.setValue([]);
+    await expect(
+      t.controller.announceFiles({ deviceId: t.other.deviceId, files: [{ id: t.id, name: 'x', size: 1, type: '' }] }),
+    ).rejects.toThrow('doesn’t accept files');
+    expect(await shareHistoryItem.getValue()).toEqual([]);
+  });
+});
 
 describe('cancelling a file send', () => {
   it('deletes a sent file the other device hasn’t fetched from the server', async () => {

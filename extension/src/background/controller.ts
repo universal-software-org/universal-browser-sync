@@ -15,7 +15,7 @@ import {
   saveUploadState,
   uploadState,
 } from '@/lib/file-store';
-import type { Handlers } from '@/lib/messages';
+import type { AnnouncedFiles, Handlers } from '@/lib/messages';
 import { isAndroid } from '@/lib/platform';
 import {
   type ShareEntry,
@@ -403,8 +403,7 @@ export class Controller {
       },
       sendFiles: async ({ deviceId, fileIds }) => {
         await this.account.requireUnlocked();
-        const device = (await devicesItem.getValue()).find((d) => d.id === deviceId && !d.current);
-        if (!device?.receivesFiles) throw new Error(`${device?.name ?? 'That device'} doesn’t accept files`);
+        const device = await this.fileTarget(deviceId);
         const entries = await Promise.all(fileIds.map((id) => outboxEntry(id)));
         const queued: string[] = [];
         for (const e of entries) {
@@ -542,7 +541,7 @@ export class Controller {
       }
       const entry = await outboxEntry(id);
       if (!transfer || !entry) {
-        await this.history.update(id, { status: 'failed', error: 'The file is gone; choose it again' });
+        await this.history.update(id, { status: 'failed', error: 'The file is gone; choose it again', noFile: true });
         continue;
       }
       await this.history.update(id, { status: 'sending', sentBytes: 0, error: undefined });
@@ -587,6 +586,48 @@ export class Controller {
         );
       }
     }
+  }
+
+  /** The device `deviceId`, if files can go to it. */
+  private async fileTarget(deviceId: string): Promise<DeviceInfo> {
+    const device = (await devicesItem.getValue()).find((d) => d.id === deviceId && !d.current);
+    if (!device?.receivesFiles) throw new Error(`${device?.name ?? 'That device'} doesn’t accept files`);
+    return device;
+  }
+
+  /** Lists the files a page is about to put in the outbox to send (see `listenForHandovers`). */
+  async announceFiles({ deviceId, files }: AnnouncedFiles): Promise<void> {
+    await this.account.requireUnlocked();
+    const device = await this.fileTarget(deviceId);
+    for (const f of files) {
+      await this.history.add({
+        id: f.id,
+        direction: 'sent',
+        kind: 'file',
+        title: f.name,
+        size: f.size,
+        mime: f.type,
+        deviceId,
+        deviceName: device.name,
+        at: Date.now(),
+        status: 'waiting',
+        sentBytes: 0,
+      });
+    }
+  }
+
+  /** Sends the announced files that reached the outbox, once their page let go; the rest never will. */
+  async handOverFiles(ids: string[]): Promise<void> {
+    const queued: string[] = [];
+    for (const id of ids) {
+      if (await outboxEntry(id)) queued.push(id);
+      else {
+        const error = 'The page closed before it was handed over; choose it again';
+        await this.history.update(id, { status: 'failed', error, noFile: true });
+      }
+    }
+    // Kept running after the page closes; the history says how it goes.
+    if (queued.length > 0) this.uploads = this.uploads.then(() => this.uploadFiles(queued));
   }
 
   /** Carries on the sends queued after failing for passing reasons, now that a sync got through. */

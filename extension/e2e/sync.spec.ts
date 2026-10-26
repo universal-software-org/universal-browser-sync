@@ -525,6 +525,27 @@ test('files go both ways between Chromium and a CLI device, only to devices that
   expect(ubs(session, 'commands', '--ack', '--save-to', dir)).toContain('second-thoughts.txt');
   expect(() => readFileSync(path.join(dir, 'second-thoughts.txt'))).toThrow();
   expect(ubs(session, 'commands', '--ack', '--save-to', dir)).not.toContain('second-thoughts.txt');
+
+  // 6. A page that closes after announcing a file but before copying it: listed as not sent,
+  // with nothing to retry, rather than lost without a word.
+  const closing = await context.newPage();
+  await closing.goto(`${extensionUrl}/popup.html`);
+  await closing.evaluate(
+    (deviceId) =>
+      new Promise((resolve) => {
+        const port = chrome.runtime.connect({ name: 'file-handover' });
+        port.onMessage.addListener(resolve);
+        port.postMessage({
+          deviceId,
+          files: [{ id: crypto.randomUUID(), name: 'never-copied.txt', size: 3, type: 'text/plain' }],
+        });
+      }),
+    cliDevice,
+  );
+  await closing.close();
+  const lost = popup.locator('.share-list li', { hasText: 'never-copied.txt' });
+  await expect(lost.getByText(/not sent \(The page closed before it was handed over; choose it again\)/)).toBeVisible();
+  await expect(lost.getByRole('button', { name: 'Retry' })).toHaveCount(0);
 });
 
 test('pairing: Chromium shows a code, the CLI joins with its link', async () => {

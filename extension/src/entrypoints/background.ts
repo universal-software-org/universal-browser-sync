@@ -2,13 +2,17 @@ import { browser } from 'wxt/browser';
 
 import { type BrowserName } from '@/background/account';
 import { Controller } from '@/background/controller';
-import { listen } from '@/lib/messages';
+import { listen, listenForHandovers } from '@/lib/messages';
 
 export default defineBackground(() => {
   const browserName: BrowserName =
     import.meta.env.BROWSER === 'firefox' ? 'firefox' : import.meta.env.BROWSER === 'chrome' ? 'chrome' : 'other';
   const controller = new Controller(browserName);
   listen(controller.handlers());
+  listenForHandovers({
+    announce: (announced) => controller.announceFiles(announced),
+    handOver: (ids) => controller.handOverFiles(ids),
+  });
   controller.start();
 
   browser.runtime.onInstalled.addListener(({ reason }) => {

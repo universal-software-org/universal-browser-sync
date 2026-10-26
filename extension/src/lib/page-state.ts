@@ -120,6 +120,8 @@ export interface ShareEntry {
   changed: number;
   /** Plaintext bytes uploaded so far, while sending a file. */
   sentBytes?: number;
+  /** A sent file no longer kept to send, so Retry can't: it has to be chosen again. */
+  noFile?: boolean;
   /** A sent file queued to carry on by itself: how many tries it has had. */
   tries?: number;
   error?: string;

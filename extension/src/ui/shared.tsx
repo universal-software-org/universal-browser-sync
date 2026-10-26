@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { browser } from 'wxt/browser';
 
 import { addToOutbox, inboxFile } from '@/lib/file-store';
-import { send } from '@/lib/messages';
+import { handOverFiles, send } from '@/lib/messages';
 import { type ShareEntry, type ShareStatus, accountLimitsItem, devicesItem, shareHistoryItem } from '@/lib/page-state';
 import { useAsync, useBusy, useStorageItem } from '@/ui/hooks';
 import { PageLink } from '@/ui/page-link';
@@ -74,8 +74,9 @@ function SendFiles() {
   const sendAll = () =>
     run(async () => {
       if (!target) throw new Error('Choose a device to send to');
-      const fileIds = await addToOutbox(sendable);
-      await send('sendFiles', { deviceId: target, fileIds });
+      const ids = sendable.map(() => crypto.randomUUID());
+      const files = sendable.map((f, i) => ({ id: ids[i]!, name: f.name, size: f.size, type: f.type }));
+      await handOverFiles({ deviceId: target, files }, () => addToOutbox(sendable, ids));
       setFiles([]);
       usage.reload();
     });
@@ -214,7 +215,7 @@ function Row({ entry: e, now }: { entry: ShareEntry; now: number }) {
       </div>
       <div class="share-status">
         <span class={failed ? 'error' : 'muted'}>{`${kind} · ${statusText(e)}`}</span>
-        {e.direction === 'sent' && e.kind === 'file' && e.status === 'failed' && (
+        {e.direction === 'sent' && e.kind === 'file' && e.status === 'failed' && !e.noFile && (
           <button
             class="link"
             onClick={() => void run(() => send('sendFiles', { deviceId: e.deviceId, fileIds: [e.id] }).then(() => {}))}
@@ -222,7 +223,7 @@ function Row({ entry: e, now }: { entry: ShareEntry; now: number }) {
             Retry
           </button>
         )}
-        {e.direction === 'sent' && e.kind === 'file' && CANCELLABLE.includes(e.status) && (
+        {e.direction === 'sent' && e.kind === 'file' && CANCELLABLE.includes(e.status) && !e.noFile && (
           <button class="link" onClick={() => void run(() => send('cancelFileSend', { id: e.id }).then(() => {}))}>
             Cancel
           </button>

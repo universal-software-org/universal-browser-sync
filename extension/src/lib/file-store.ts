@@ -44,14 +44,12 @@ function db(): Promise<IDBPDatabase<FilesSchema>> {
   return opened;
 }
 
-/** Puts files in the outbox; returns their IDs, in order. */
-export async function addToOutbox(files: File[]): Promise<string[]> {
+/** Puts files in the outbox, all or none, under `ids` if given; returns their IDs, in order. */
+export async function addToOutbox(files: File[], ids = files.map(() => crypto.randomUUID())): Promise<string[]> {
   const d = await db();
   const tx = d.transaction('outbox', 'readwrite');
-  const ids = files.map((file) => {
-    const id = crypto.randomUUID();
-    void tx.store.put({ id, file, name: file.name, type: file.type, added: Date.now() });
-    return id;
+  files.forEach((file, i) => {
+    void tx.store.put({ id: ids[i]!, file, name: file.name, type: file.type, added: Date.now() });
   });
   await tx.done;
   return ids;
