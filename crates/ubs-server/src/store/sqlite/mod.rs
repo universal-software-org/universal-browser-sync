@@ -22,7 +22,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use sqlx::sqlite::{
-    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
+    SqliteAutoVacuum, SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions,
+    SqliteSynchronous,
 };
 use sqlx::{Sqlite, Transaction};
 use uuid::Uuid;
@@ -68,12 +69,21 @@ impl SqliteStore {
             .synchronous(SqliteSynchronous::Normal)
             .foreign_keys(true)
             .busy_timeout(BUSY_TIMEOUT);
+        // Space freed by deleted files and records goes back to the disk:
+        // `purge` returns free pages, and a checkpoint cuts the write-ahead
+        // log back to this size, instead of both staying at their largest.
+        let writer_options = options
+            .clone()
+            .create_if_missing(true)
+            .auto_vacuum(SqliteAutoVacuum::Incremental)
+            .pragma("journal_size_limit", JOURNAL_SIZE_LIMIT.to_string());
         let writer = SqlitePoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_secs(10))
-            .connect_with(options.clone().create_if_missing(true))
+            .connect_with(writer_options)
             .await
             .with_context(|| format!("opening {}", path.display()))?;
+        enable_incremental_vacuum(&writer, path).await?;
         migrator()
             .run(&writer)
             .await
@@ -132,6 +142,28 @@ impl SqliteStore {
         }
         Ok(tx)
     }
+}
+
+/// The size, in bytes, a checkpoint cuts the write-ahead log back to.
+const JOURNAL_SIZE_LIMIT: i64 = 4 << 20;
+
+/// A database made without auto-vacuum only takes it up when rebuilt, which
+/// `VACUUM` does once; a new one has it from the start.
+async fn enable_incremental_vacuum(writer: &SqlitePool, path: &Path) -> anyhow::Result<()> {
+    let mode: i64 = sqlx::query_scalar("PRAGMA auto_vacuum")
+        .fetch_one(writer)
+        .await?;
+    if mode != 2 {
+        tracing::info!(
+            "rebuilding {} once so it can give space back",
+            path.display()
+        );
+        sqlx::query("VACUUM")
+            .execute(writer)
+            .await
+            .context("rebuilding the database")?;
+    }
+    Ok(())
 }
 
 /// Fails with advice when this process can't create files in `dir`, which
@@ -297,5 +329,60 @@ mod tests {
         assert!(err.contains("--user 99:100"), "{err}");
         assert!(err.contains("uid "), "{err}");
         check_writable(&std::env::temp_dir()).unwrap();
+    }
+
+    async fn pragma(pool: &SqlitePool, name: &str) -> i64 {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("PRAGMA {name}")))
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn deleted_data_gives_its_space_back() {
+        use crate::store::OpsStore;
+
+        let dir = std::env::temp_dir().join(format!("ubs-vacuum-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ubs.db");
+        // A database from before auto-vacuum is rebuilt with it.
+        let old = SqlitePoolOptions::new()
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE filler (data BLOB)")
+            .execute(&old)
+            .await
+            .unwrap();
+        assert_eq!(pragma(&old, "auto_vacuum").await, 0);
+        old.close().await;
+
+        let store = SqliteStore::connect(&path, 1).await.unwrap();
+        let pool = store.pool();
+        assert_eq!(pragma(pool, "auto_vacuum").await, 2);
+        let empty = pragma(pool, "page_count").await;
+        for _ in 0..8 {
+            sqlx::query("INSERT INTO filler VALUES (zeroblob(1048576))")
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        sqlx::query("DELETE FROM filler")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert!(pragma(pool, "freelist_count").await > 0);
+        store.purge().await.unwrap();
+        assert_eq!(pragma(pool, "freelist_count").await, 0);
+        assert!(pragma(pool, "page_count").await <= empty + 2);
+        // The write-ahead log, which held all of it, is cut back too.
+        let wal = std::fs::metadata(dir.join("ubs.db-wal")).unwrap().len();
+        assert!(wal <= JOURNAL_SIZE_LIMIT as u64, "{wal}");
+        store.close().await;
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -80,33 +80,33 @@ backups are in the `backups` folder beside it.
 
 ## Configuration
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `UBS_STORE` | `sqlite` | Where accounts are kept: `sqlite` (`UBS_DATABASE`) or `remote`, a storage service at `UBS_STORE_URL` that several servers can share (see [A remote store](architecture.md#a-remote-store)). Self-hosting needs `sqlite`. |
-| `UBS_STORE_URL`, `UBS_STORE_TOKEN` | none | With `UBS_STORE=remote`: the storage service (e.g. `http://store:8090`, from `ubs-server store-serve`) and its token. Backups are then the service's job. |
-| `UBS_DATABASE` | `/data/ubs.db` | The SQLite database file, created if missing. Its directory must be writable: SQLite keeps a write-ahead log beside it. Migrations run on start. |
-| `UBS_SERVER_SECRET` | (required) | At least 32 random characters. Keep it stable: it keys the fake salts that stop login enumeration. |
-| `UBS_BIND` | `0.0.0.0:8080` | API listen address. |
-| `UBS_CELL_ID` | `c1` | Which cell this server is, `c1` to `c1023`. Leave it alone unless several servers sit behind a router; every device token starts with it. |
-| `UBS_REGISTRATION` | `open` (`invite` with compose) | `open`, `invite` (needs a code) or `closed` (existing accounts only). With `open`, a taken login is reported at sign-up, so account existence can't be hidden. The extension asks for an invite code only when the server is invite-only. |
-| `UBS_INVITE_CODES` | none | Reusable invite codes, comma-separated, accepted besides single-use ones when `UBS_REGISTRATION=invite`. At least 12 characters each; see [Invite codes](#invite-codes). |
-| `UBS_INVITE_FAILURES_PER_MIN` | `60` | Wrong invite codes per minute across the whole server (every server sharing a remote store), from any address. Past it, sign-ups wait for the rest of the minute. |
-| `UBS_QUOTA_MIB` | `100` | Default storage per account. |
-| `UBS_DENY_COLLECTIONS` | none | Collections accounts may not grow unless set per account, comma-separated (e.g. `history`). What they already hold can still be read and deleted. |
-| `UBS_MAX_FILE_MIB` | `25` | The largest file a device may send to another unless set per account, up to `2048`. `0` turns sending files off. Files waiting to be fetched count against the quota, for at most 7 days. |
-| `UBS_RETENTION_DAYS` | `90` | The longest a record is kept unless set per account. It is also how far back Firefox syncs history (Chrome stays at 90 days). |
-| `UBS_TRUST_PROXY` | off | Take client IPs from `X-Forwarded-For`. Turn on only behind a proxy that sets it (compose does), and never with the app port reachable directly: clients could then pick their own rate-limit key. |
-| `UBS_AUTH_RATE_PER_MIN` | `30` | Per-IP limit on sign-up, login, recovery and joining a pairing. |
-| `UBS_RATE_PER_MIN` | `1200` | Per-IP limit on everything else. IPv6 clients are limited per /64. |
-| `UBS_LOGIN_FAILURES_PER_MIN` | `10` | Failed passphrase or recovery checks per login per minute, counted across every server sharing a remote store; further attempts are refused until the minute is up, from any address. |
-| `UBS_METRICS_BIND` | off | Address for Prometheus `/metrics`. Keep it private. |
-| `UBS_ADMIN_BIND` | off | Address for the admin API, which moves accounts between servers (see [Moving an account](#moving-an-account)). Keep it private. |
-| `UBS_ADMIN_TOKEN` | none | At least 32 characters; the admin API's bearer token. Required with `UBS_ADMIN_BIND`. |
-| `UBS_DB_READERS` | `8` | Connections reading the database at once. Writes go one at a time through a connection of their own. |
-| `UBS_BACKUP_DIR` | none (`/data/backups` in the image) | Back up the database here; unset, no backups. See [Backups](#backups). |
-| `UBS_BACKUP_EVERY_HOURS` | `24` | How often. One is taken at start unless the newest is younger than this. |
-| `UBS_BACKUP_KEEP` | `14` | Backups kept; older ones are deleted. |
-| `UBS_LOG_JSON` | off | JSON log lines. Logs never contain payloads. |
+| Variable                           | Default                             | Meaning                                                                                                                                                                                                                                                                                                                                               |
+| ---------------------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `UBS_STORE`                        | `sqlite`                            | Where accounts are kept: `sqlite` (`UBS_DATABASE`) or `remote`, a storage service at `UBS_STORE_URL` that several servers can share (see [A remote store](architecture.md#a-remote-store)). Self-hosting needs `sqlite`.                                                                                                                              |
+| `UBS_STORE_URL`, `UBS_STORE_TOKEN` | none                                | With `UBS_STORE=remote`: the storage service (e.g. `http://store:8090`, from `ubs-server store-serve`) and its token. Backups are then the service's job.                                                                                                                                                                                             |
+| `UBS_DATABASE`                     | `/data/ubs.db`                      | The SQLite database file, created if missing. Its directory must be writable: SQLite keeps a write-ahead log beside it. Migrations run on start. Both files shrink again at the hourly cleanup after files and records are deleted; the first start of a database made before that rebuilds it once, which needs free space the size of the database. |
+| `UBS_SERVER_SECRET`                | (required)                          | At least 32 random characters. Keep it stable: it keys the fake salts that stop login enumeration.                                                                                                                                                                                                                                                    |
+| `UBS_BIND`                         | `0.0.0.0:8080`                      | API listen address.                                                                                                                                                                                                                                                                                                                                   |
+| `UBS_CELL_ID`                      | `c1`                                | Which cell this server is, `c1` to `c1023`. Leave it alone unless several servers sit behind a router; every device token starts with it.                                                                                                                                                                                                             |
+| `UBS_REGISTRATION`                 | `open` (`invite` with compose)      | `open`, `invite` (needs a code) or `closed` (existing accounts only). With `open`, a taken login is reported at sign-up, so account existence can't be hidden. The extension asks for an invite code only when the server is invite-only.                                                                                                             |
+| `UBS_INVITE_CODES`                 | none                                | Reusable invite codes, comma-separated, accepted besides single-use ones when `UBS_REGISTRATION=invite`. At least 12 characters each; see [Invite codes](#invite-codes).                                                                                                                                                                              |
+| `UBS_INVITE_FAILURES_PER_MIN`      | `60`                                | Wrong invite codes per minute across the whole server (every server sharing a remote store), from any address. Past it, sign-ups wait for the rest of the minute.                                                                                                                                                                                     |
+| `UBS_QUOTA_MIB`                    | `100`                               | Default storage per account.                                                                                                                                                                                                                                                                                                                          |
+| `UBS_DENY_COLLECTIONS`             | none                                | Collections accounts may not grow unless set per account, comma-separated (e.g. `history`). What they already hold can still be read and deleted.                                                                                                                                                                                                     |
+| `UBS_MAX_FILE_MIB`                 | `25`                                | The largest file a device may send to another unless set per account, up to `2048`. `0` turns sending files off. Files waiting to be fetched count against the quota, for at most 7 days.                                                                                                                                                             |
+| `UBS_RETENTION_DAYS`               | `90`                                | The longest a record is kept unless set per account. It is also how far back Firefox syncs history (Chrome stays at 90 days).                                                                                                                                                                                                                         |
+| `UBS_TRUST_PROXY`                  | off                                 | Take client IPs from `X-Forwarded-For`. Turn on only behind a proxy that sets it (compose does), and never with the app port reachable directly: clients could then pick their own rate-limit key.                                                                                                                                                    |
+| `UBS_AUTH_RATE_PER_MIN`            | `30`                                | Per-IP limit on sign-up, login, recovery and joining a pairing.                                                                                                                                                                                                                                                                                       |
+| `UBS_RATE_PER_MIN`                 | `1200`                              | Per-IP limit on everything else. IPv6 clients are limited per /64.                                                                                                                                                                                                                                                                                    |
+| `UBS_LOGIN_FAILURES_PER_MIN`       | `10`                                | Failed passphrase or recovery checks per login per minute, counted across every server sharing a remote store; further attempts are refused until the minute is up, from any address.                                                                                                                                                                 |
+| `UBS_METRICS_BIND`                 | off                                 | Address for Prometheus `/metrics`. Keep it private.                                                                                                                                                                                                                                                                                                   |
+| `UBS_ADMIN_BIND`                   | off                                 | Address for the admin API, which moves accounts between servers (see [Moving an account](#moving-an-account)). Keep it private.                                                                                                                                                                                                                       |
+| `UBS_ADMIN_TOKEN`                  | none                                | At least 32 characters; the admin API's bearer token. Required with `UBS_ADMIN_BIND`.                                                                                                                                                                                                                                                                 |
+| `UBS_DB_READERS`                   | `8`                                 | Connections reading the database at once. Writes go one at a time through a connection of their own.                                                                                                                                                                                                                                                  |
+| `UBS_BACKUP_DIR`                   | none (`/data/backups` in the image) | Back up the database here; unset, no backups. See [Backups](#backups).                                                                                                                                                                                                                                                                                |
+| `UBS_BACKUP_EVERY_HOURS`           | `24`                                | How often. One is taken at start unless the newest is younger than this.                                                                                                                                                                                                                                                                              |
+| `UBS_BACKUP_KEEP`                  | `14`                                | Backups kept; older ones are deleted.                                                                                                                                                                                                                                                                                                                 |
+| `UBS_LOG_JSON`                     | off                                 | JSON log lines. Logs never contain payloads.                                                                                                                                                                                                                                                                                                          |
 
 ## Administration
 
@@ -172,6 +172,7 @@ without the dashes. There are two kinds:
   use `admin generate-invite-code`.
 
 Short codes are safe for two reasons:
+
 - **Guessing is capped across the whole server.** Wrong codes are capped
   (`UBS_INVITE_FAILURES_PER_MIN`), not just per address, so spreading guesses
   over many machines doesn't help. At the default cap, 30 days of guessing
@@ -224,7 +225,7 @@ up to date.
 
 A restore puts back the state at the time of the backup, and devices that
 synced after it hold changes the server lost. To find them, devices watch
-their account's *sync epoch*, which changes on every restore. The server's
+their account's _sync epoch_, which changes on every restore. The server's
 backups are marked as backups, and a server started on one gives every account
 a new epoch. For anything else (a copy of `ubs.db`, a disk snapshot), start new
 epochs yourself before starting the server again:
@@ -250,6 +251,7 @@ anyway:
 ## Exposure and abuse
 
 The server limits what each client can cost it:
+
 - per-address request rates, with IPv6 limited per /64;
 - caps on concurrent passphrase hashing, on wrong passphrases per login and
   on wrong invite codes server-wide;
@@ -288,7 +290,7 @@ How many users one server holds, what runs out first and what to tune is in
   default to `UBS_QUOTA_MIB`, `UBS_DENY_COLLECTIONS`, `UBS_RETENTION_DAYS` and
   `UBS_MAX_FILE_MIB`, and can be set per account with `admin set-limits` or
   the admin API's `PUT /admin/v1/accounts/{login}/limits` (`{"quota_bytes": …,
-  "denied_collections": […], "retention_days": …, "max_file_bytes": …}`;
+"denied_collections": […], "retention_days": …, "max_file_bytes": …}`;
   `null` resets a field, a field left out stays).
 - **Rate limits** are per client address and kept in memory. Behind a load
   balancer or CDN, set `UBS_TRUST_PROXY` and make sure it overwrites (not

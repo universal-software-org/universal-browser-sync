@@ -137,6 +137,15 @@ impl OpsStore for SqliteStore {
             .bind(now - MOVED_TOKEN_DAYS * 24 * 3600 * 1000)
             .execute(&self.writer)
             .await?;
+        // Gives the pages freed since the last purge back to the disk, then
+        // empties the write-ahead log, which a large upload left as large. A
+        // reader still using the log only leaves it for the next time.
+        sqlx::query("PRAGMA incremental_vacuum")
+            .execute(&self.writer)
+            .await?;
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&self.writer)
+            .await?;
         Ok(report)
     }
 
