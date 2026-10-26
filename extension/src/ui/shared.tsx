@@ -1,4 +1,4 @@
-// The Sent & received tab: send files to a device that accepts them (see `sync/files.ts`), and
+// The Shared tab: send files to a device that accepts them (see `sync/files.ts`), and
 // what this device sent and received, tabs and files, with where each has got to. Receipts from
 // the other device move sent items on (see `sync/share-history.ts`).
 //
@@ -30,7 +30,7 @@ export function Shared() {
       {history.length > 0 && (
         <div>
           <button class="link" onClick={() => void run(() => send('clearShareHistory', {}).then(() => {}))}>
-            Clear history
+            Clear this list
           </button>
         </div>
       )}
@@ -95,7 +95,7 @@ function SendFiles() {
           e.currentTarget.value = '';
         }}
       />
-      <div class="row">
+      <div class="share-status">
         <button onClick={() => input.current?.click()}>Choose files…</button>
         <span class="muted">{`Up to ${formatSize(maxFileBytes)} each`}</span>
       </div>
@@ -149,21 +149,28 @@ function HistoryList(props: { title: string; entries: ShareEntry[]; empty: strin
   );
 }
 
+/**
+ * Two lines: the title, cut short with an ellipsis, and when; then what it is and where it got
+ * to, with any actions after it, wrapping as a whole on narrow screens.
+ */
 function Row({ entry: e, now }: { entry: ShareEntry; now: number }) {
   const { error, run } = useBusy();
   const failed = e.status === 'failed' || e.status === 'refused' || e.status === 'unsaved';
+  const kind = e.kind === 'tab' ? 'Tab' : e.size !== undefined ? `File, ${formatSize(e.size)}` : 'File';
   return (
     <li>
-      {e.kind === 'tab' && e.url ? (
-        <PageLink url={e.url} title={e.title} />
-      ) : (
-        <span class="page-title" title={e.title}>
-          {e.title}
-          {e.size !== undefined && <span class="muted">{` · ${formatSize(e.size)}`}</span>}
-        </span>
-      )}
-      <span class={failed ? 'error' : 'muted'}>{`${statusText(e)} · ${timeAgo(e.changed, now)}`}</span>
-      <div class="row-actions">
+      <div class="share-head">
+        {e.kind === 'tab' && e.url ? (
+          <PageLink url={e.url} title={e.title} />
+        ) : (
+          <span class="page-title" title={e.title}>
+            {e.title}
+          </span>
+        )}
+        <span class="muted share-time">{timeAgo(e.changed, now)}</span>
+      </div>
+      <div class="share-status">
+        <span class={failed ? 'error' : 'muted'}>{`${kind} · ${statusText(e)}`}</span>
         {e.direction === 'sent' && e.kind === 'file' && e.status === 'failed' && (
           <button
             class="link"
@@ -231,39 +238,38 @@ function SaveFile({ entry }: { entry: ShareEntry }) {
 function statusText(e: ShareEntry): string {
   const name = e.deviceName;
   if (e.direction === 'received') {
-    const from = `From ${name}`;
     switch (e.status) {
       case 'opened':
-        return `${from} · opened`;
+        return `from ${name}, opened`;
       case 'received':
-        return `${from} · tap Save to keep it`;
+        return `from ${name}, waiting to be saved`;
       case 'saved':
-        return `${from} · saved to Downloads`;
+        return `from ${name}, saved to Downloads`;
       case 'refused':
-        return `${from} · refused: receiving files is off`;
+        return `from ${name}, refused: receiving files was off`;
       default:
-        return `${from} · couldn’t be saved`;
+        return `from ${name}, couldn’t be saved`;
     }
   }
   switch (e.status) {
     case 'queued':
-      return `Offline, will send to ${name}`;
+      return `offline, will send to ${name}`;
     case 'waiting':
-      return `Waiting to send to ${name}`;
+      return `waiting to send to ${name}`;
     case 'sending':
-      return `Sending to ${name} · ${e.size ? Math.floor(((e.sentBytes ?? 0) / e.size) * 100) : 0}%`;
+      return `sending to ${name}, ${e.size ? Math.floor(((e.sentBytes ?? 0) / e.size) * 100) : 0}%`;
     case 'failed':
-      return e.error ?? 'Failed';
+      return e.error ? `not sent (${e.error})` : 'not sent';
     case 'sent':
-      return `Sent to ${name}`;
+      return `sent to ${name}`;
     case 'opened':
-      return `Opened on ${name}`;
+      return `opened on ${name}`;
     case 'received':
-      return `Received by ${name}, not saved yet`;
+      return `received by ${name}, not saved yet`;
     case 'saved':
-      return `Saved on ${name}`;
+      return `saved on ${name}`;
     case 'refused':
-      return `${name} isn’t accepting files`;
+      return `refused: ${name} isn’t accepting files`;
     case 'unsaved':
       return `${name} couldn’t save it`;
   }

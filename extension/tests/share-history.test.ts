@@ -20,7 +20,8 @@ const sentTab = (id: string, at: number): Omit<ShareEntry, 'changed'> => ({
 
 function history(now = { t: 1_000_000_000 }) {
   const store = memoryItem<ShareEntry[]>([]);
-  return { store, now, h: new ShareHistory(store, () => now.t) };
+  const waiting = memoryItem<ShareEntry[]>([]);
+  return { store, waiting, now, h: new ShareHistory(store, waiting, () => now.t) };
 }
 
 describe('ShareHistory', () => {
@@ -82,6 +83,29 @@ describe('ShareHistory', () => {
     expect(ids).toContain('uploading');
     expect(ids).toContain('unsaved');
     expect(ids).not.toContain('old');
+  });
+
+  it('keeps files waiting to be saved apart, and brings them back after a restart', async () => {
+    const { h, waiting } = history();
+    await h.add(sentTab('t', 1));
+    await h.add({ ...sentTab('f', 2), direction: 'received', kind: 'file', status: 'received', chunks: 1 });
+    expect((await waiting.getValue()).map((e) => e.id)).toEqual(['f']);
+
+    // The browser restarted: the in-memory list is empty, the waiting file is still on disk.
+    const restarted = new ShareHistory(memoryItem<ShareEntry[]>([]), waiting);
+    // An edit right after start-up doesn't wipe the waiting file before it is restored.
+    const restoring = restarted.restore();
+    await restarted.add(sentTab('new', Date.now()));
+    await restoring;
+    expect((await restarted.list()).map((e) => e.id)).toEqual(['new', 'f']);
+    await restarted.remove((e) => e.id !== 'new');
+    expect((await restarted.list()).map((e) => e.id)).toEqual(['f']);
+    await restarted.restore();
+    expect(await restarted.list()).toHaveLength(1);
+
+    // Once saved and cleaned up, it isn't kept any more.
+    await restarted.update('f', { chunks: undefined });
+    expect(await waiting.getValue()).toEqual([]);
   });
 
   it('removes what doesn’t pass, returning it', async () => {

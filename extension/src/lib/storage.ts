@@ -17,6 +17,7 @@ import {
   lastSyncItem,
   receiveFilesItem,
   shareHistoryItem,
+  waitingFilesItem,
 } from './page-state';
 
 import type { Cursor } from '@/sync/engine';
@@ -34,6 +35,7 @@ export {
   receiveFilesItem,
   shareHistoryItem,
   signOutNoticeItem,
+  waitingFilesItem,
 } from './page-state';
 
 /** base64 account key while unlocked. */
@@ -118,6 +120,7 @@ export async function clearAccountData(): Promise<void> {
     staySignedInItem,
     receiveFilesItem,
     shareHistoryItem,
+    waitingFilesItem,
     pendingFilesItem,
   ]);
   await clearPersistedKey();

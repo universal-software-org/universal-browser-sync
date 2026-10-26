@@ -1,6 +1,10 @@
 // What this device sent and received: tabs and files, with where each has got to. Receipts from
 // the other device (see `commands.ts`) move a sent entry on, so the sender sees a tab opened or a
 // file saved. Only the background writes it; edits run one at a time, so none is lost.
+//
+// The list lives in memory until the browser closes. Received files waiting to be saved are the
+// exception: their entries are also kept in `waiting`, on disk like the files, and `restore` puts
+// them back after a restart.
 import type { ShareEntry, ShareStatus } from '@/lib/page-state';
 
 import type { ReceiptStatus } from './commands';
@@ -46,8 +50,20 @@ export class ShareHistory {
 
   constructor(
     private readonly store: Item<ShareEntry[]>,
+    private readonly waiting: Item<ShareEntry[]>,
     private readonly now: () => number = Date.now,
   ) {}
+
+  /**
+   * Brings back files still waiting to be saved that the list lost, as when the browser restarted.
+   * Call it first: it reads `waiting` in turn with the edits, before any of them rewrites it.
+   */
+  restore(): Promise<void> {
+    return this.edit(async (list) => {
+      const waiting = (await this.waiting.getValue()).filter((w) => !list.some((e) => e.id === w.id));
+      return [...list, ...waiting].sort((a, b) => b.at - a.at);
+    });
+  }
 
   list(): Promise<ShareEntry[]> {
     return this.store.getValue();
@@ -92,9 +108,11 @@ export class ShareHistory {
     return removed;
   }
 
-  private edit(change: (list: ShareEntry[]) => ShareEntry[]): Promise<void> {
+  private edit(change: (list: ShareEntry[]) => ShareEntry[] | Promise<ShareEntry[]>): Promise<void> {
     const run = this.edits.then(async () => {
-      await this.store.setValue(this.prune(change(await this.store.getValue())));
+      const list = this.prune(await change(await this.store.getValue()));
+      await this.store.setValue(list);
+      await this.waiting.setValue(list.filter((e) => e.chunks !== undefined));
     });
     // A failed edit doesn't stop the ones after it.
     this.edits = run.catch(() => undefined);

@@ -332,7 +332,7 @@ test('the options page shows the account bookmarks and history', async () => {
   await expect(rows).toHaveCount(pages);
   await expect(rows.last()).toContainText('Page 0');
 
-  // The tab order (Sent & received joins once the device list, with the CLI, has loaded), and open
+  // The tab order (Shared joins once the device list, with the CLI, has loaded), and open
   // tabs shown as in the popup (none from other devices here).
   await expect(options.getByRole('tab')).toContainText(['Options', 'Open tabs', 'History', 'Bookmarks', 'About']);
   await options.getByRole('tab', { name: 'Open tabs' }).click();
@@ -467,12 +467,12 @@ test('files go both ways between Chromium and a CLI device, only to devices that
   const [download] = await options.evaluate(() => chrome.downloads.search({ state: 'complete' }));
   expect(readFileSync(download!.filename).equals(data)).toBe(true);
 
-  // 3. The popup's Sent & received tab lists the file it received, and offers sending files once
+  // 3. The popup's Shared tab lists the file it received, and offers sending files once
   // another device accepts them, listing only that one.
   const popup = await context.newPage();
   await popup.goto(`${extensionUrl}/popup.html`);
-  await popup.getByRole('tab', { name: 'Sent & received' }).click({ timeout: 15_000 });
-  await expect(popup.getByText(/^From .* · saved to Downloads/)).toBeVisible();
+  await popup.getByRole('tab', { name: 'Shared' }).click({ timeout: 15_000 });
+  await expect(popup.getByText(/^File, .* · from .*, saved to Downloads$/)).toBeVisible();
   await expect(popup.getByText('Send files to')).toHaveCount(0);
   ubs(session, 'receive-files', 'true');
   await popup.getByRole('button', { name: 'Sync now' }).click();
@@ -487,7 +487,7 @@ test('files go both ways between Chromium and a CLI device, only to devices that
     buffer: data,
   });
   await popup.getByRole('button', { name: 'Send 1 file' }).click();
-  await expect(popup.getByText(/^Sent to /)).toBeVisible({ timeout: 20_000 });
+  await expect(popup.getByText(/^File, .* · sent to /)).toBeVisible({ timeout: 20_000 });
   const inbox = ubs(session, 'commands', '--ack', '--save-to', dir);
   expect(inbox).toContain(`E2E Chromium\tfile\tfrom-browser.bin\t${data.length} bytes`);
   expect(readFileSync(path.join(dir, 'from-browser.bin')).equals(data)).toBe(true);

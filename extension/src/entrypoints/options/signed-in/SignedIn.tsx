@@ -61,7 +61,7 @@ export function SignedIn(props: { status: SignedInStatus; onStatus: (status: Sig
           about={<About />}
           unlocked={unlocked}
           // The open tab lives in the URL hash, not in storage, so it survives reloads. A new hash
-          // from outside (the background showing Sent & received) starts over on that tab.
+          // from outside (the background showing Shared) starts over on that tab.
           key={hash}
           initial={hash}
           onSelect={(view) => history.replaceState(null, '', view === 'options' ? location.pathname : `#${view}`)}

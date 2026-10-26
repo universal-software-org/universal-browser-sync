@@ -2,7 +2,7 @@
 //
 // On Android the extension doesn't save it: Firefox for Android's downloads API is missing or
 // doesn't save what the background hands it, so the file stays in the inbox and the settings
-// page's Sent & received tab (`ui/shared.tsx`) offers it with a Save link, which Firefox
+// page's Shared tab (`ui/shared.tsx`) offers it with a Save link, which Firefox
 // downloads like any page's.
 //
 // `downloads.download` needs a URL. Firefox's background page can make an object URL of the
@@ -28,7 +28,7 @@ export async function canReceiveFiles(): Promise<boolean> {
   return canDownload() || (await isAndroid());
 }
 
-/** Shows the settings page's Sent & received tab, where received files are saved on Android. */
+/** Shows the settings page's Shared tab, where received files are saved on Android. */
 export async function showSharedPage(): Promise<void> {
   const page = browser.runtime.getURL('/options.html');
   const url = `${page}#shared`;

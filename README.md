@@ -10,16 +10,16 @@ encryption and merging; a Rust server stores only ciphertext.
 
 ## Repository
 
-| Path | What |
-|---|---|
-| `crates/ubs-crypto` | Key derivation, record encryption, device pairing (pure Rust) |
-| `crates/ubs-wasm` | The same crypto compiled to WebAssembly for the extension |
-| `crates/ubs-proto` | Wire types shared by server and clients |
-| `crates/ubs-server` | The sync server (axum + SQLite) |
-| `crates/ubs-cli` | Rust client library and the `ubs` command-line client |
-| `extension/` | The browser extension (WXT, TypeScript, Manifest V3) |
-| `deploy/` | Dockerfile and Unraid template for self-hosting (`docker-compose.yml` is at the repo root) |
-| `docs/` | [Architecture](docs/architecture.md), [self-hosting](docs/self-hosting.md), [protocol](docs/protocol.md), [cryptography](docs/crypto.md), [security audit](docs/security-audit.md) |
+| Path                | What                                                                                                                                                                               |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `crates/ubs-crypto` | Key derivation, record encryption, device pairing (pure Rust)                                                                                                                      |
+| `crates/ubs-wasm`   | The same crypto compiled to WebAssembly for the extension                                                                                                                          |
+| `crates/ubs-proto`  | Wire types shared by server and clients                                                                                                                                            |
+| `crates/ubs-server` | The sync server (axum + SQLite)                                                                                                                                                    |
+| `crates/ubs-cli`    | Rust client library and the `ubs` command-line client                                                                                                                              |
+| `extension/`        | The browser extension (WXT, TypeScript, Manifest V3)                                                                                                                               |
+| `deploy/`           | Dockerfile and Unraid template for self-hosting (`docker-compose.yml` is at the repo root)                                                                                         |
+| `docs/`             | [Architecture](docs/architecture.md), [self-hosting](docs/self-hosting.md), [protocol](docs/protocol.md), [cryptography](docs/crypto.md), [security audit](docs/security-audit.md) |
 
 ## Using it
 
@@ -48,14 +48,16 @@ What syncs, per device (each can be switched off in settings):
   of copying them; bookmarks deleted elsewhere meanwhile come back.
 - **Send tab**: from the popup or the right-click menu.
 - **Send files**: to a device that turned on **Receive files on this device**
-  in its settings, from the **Sent & received** tab. Files are encrypted on
+  in its settings, from the **Shared** tab. Files are encrypted on
   the sending device and saved straight to the receiving browser's Downloads
   folder, with a notification. They wait on the server for up to 7 days,
   until the receiving browser is next online, and count against the
   account's storage until then.
-- **Sent & received**: what this browser sent and received, tabs and files,
-  for 30 days. The receiving device sends back an encrypted receipt, so a
-  sent item shows when it was opened, saved or refused.
+- **Shared**: a list of the tabs and files this browser sent and received
+  (not your browsing history), kept in memory until the browser closes. Files
+  waiting to be saved on Android stay listed until saved or discarded. The
+  receiving device sends back an encrypted receipt, so a sent item shows when
+  it was opened, saved or refused.
 
 The popup and the settings page have view-only **Open tabs**, **History** and
 **Bookmarks** tabs. They show what is in your account, fetched when you open
@@ -87,9 +89,9 @@ changed since. If the server can't be reached, they show the last copy.
   (Brave, Vivaldi, Edge), but this is untested.
 - **Files** are limited to 25 MiB each unless the server allows more (at most
   2 GiB), and go to the Downloads folder only. On Firefox, the popup's file
-  picker would close the popup, so its **Sent & received** tab opens the
+  picker would close the popup, so its **Shared** tab opens the
   settings page's instead. Firefox for Android can't save files from an
-  extension's background, so a received file waits under **Sent & received**,
+  extension's background, so a received file waits under **Shared**,
   which opens, with a **Save** button.
 - Firefox's handling of long-lived WebSockets in MV3 background scripts has
   not been verified; if the push channel is suspended, the five-minute

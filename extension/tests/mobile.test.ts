@@ -62,7 +62,7 @@ describe('on a mobile browser', () => {
     expect(tabs).toEqual([expect.objectContaining({ active: true })]);
   });
 
-  it('keeps a received file to save from Sent & received, and tells the sender', async () => {
+  it('keeps a received file to save from Shared, and tells the sender', async () => {
     const login = uniqueLogin();
     const controller = new Controller('firefox');
     await controller.account.signup({ serverUrl: serverUrl(), login, passphrase: PASSPHRASE, deviceName: 'Phone' });

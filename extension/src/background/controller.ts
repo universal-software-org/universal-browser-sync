@@ -10,7 +10,7 @@ import { coalesce } from '@/lib/coalesce';
 import { outboxEntry, removeFromOutbox, removeInboxFile } from '@/lib/file-store';
 import type { Handlers } from '@/lib/messages';
 import { isAndroid } from '@/lib/platform';
-import { type ShareEntry, receiveFilesItem, shareHistoryItem } from '@/lib/page-state';
+import { type ShareEntry, receiveFilesItem, shareHistoryItem, waitingFilesItem } from '@/lib/page-state';
 import {
   accountItem,
   collectionSettingsItem,
@@ -70,7 +70,7 @@ export class Controller {
   /** Files being sent, one after another. */
   private uploads: Promise<void> = Promise.resolve();
   /** What this device sent and received. */
-  private readonly history = new ShareHistory(shareHistoryItem);
+  private readonly history = new ShareHistory(shareHistoryItem, waitingFilesItem);
   private offer: OfferFlow | undefined;
   private joining:
     { flow: JoinFlow; serverUrl: string; deviceName: string; replaceLocal: boolean; accepted: boolean } | undefined;
@@ -87,6 +87,7 @@ export class Controller {
   }
 
   start(): void {
+    void this.history.restore().catch((err: unknown) => console.warn('[ubs] could not restore waiting files', err));
     this.syncer.start({
       afterSync: () => this.afterSync(),
       afterPartialSync: () => this.afterPartialSync(),

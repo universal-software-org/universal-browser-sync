@@ -1,5 +1,5 @@
 // View-only Open tabs | History | Bookmarks tabs, shared by the popup and the settings page, and
-// a Sent & received tab: tabs and files sent between this device and the others.
+// a Shared tab: tabs and files sent between this device and the others.
 //
 // The view-only three are the account's copy, fetched on demand by the background (see
 // background/browse.ts), so they show other devices' data even where this browser doesn't sync
@@ -39,17 +39,17 @@ export interface DataViewsProps {
 
 /** The tab bar and its panels. Each panel loads the first time it opens and stays loaded. */
 export function DataViews(props: DataViewsProps) {
-  // Sent & received shows while there is another device to send to or receive from.
+  // Shared shows while there is another device to send to or receive from.
   const devices = useStorageItem(devicesItem) ?? [];
   const canShare = props.unlocked && devices.some((d) => !d.current);
   const labels: Partial<Record<View, string>> = {
     ...(props.options && { options: 'Options' }),
     ...DATA_LABELS,
-    ...(canShare && { shared: 'Sent & received' }),
+    ...(canShare && { shared: 'Shared' }),
     ...(props.about && { about: 'About' }),
   };
   const views = Object.keys(labels) as View[];
-  // Kept while hidden (Sent & received, until the device list loads), and shown again if it comes back.
+  // Kept while hidden (Shared, until the device list loads), and shown again if it comes back.
   const [chosen, setView] = useState<View>(() => (props.initial as View | null) ?? views[0]!);
   const shown = (v: View) => Object.hasOwn(labels, v) && !props.elsewhere?.[v];
   const view = shown(chosen) ? chosen : views[0]!;

@@ -110,5 +110,14 @@ export interface ShareEntry {
   error?: string;
 }
 
-/** Newest first. Written only by the background (`sync/share-history.ts`). */
-export const shareHistoryItem = storage.defineItem<ShareEntry[]>('local:shareHistory', { fallback: [] });
+/**
+ * Newest first. In session storage, so the list lasts until the browser closes and never reaches
+ * the disk. Written only by the background (`sync/share-history.ts`).
+ */
+export const shareHistoryItem = storage.defineItem<ShareEntry[]>('session:shareHistory', { fallback: [] });
+
+/**
+ * The entries of received files waiting in the inbox to be saved (Android), kept on disk like the
+ * files themselves, so a browser restart doesn't lose a file before it is saved.
+ */
+export const waitingFilesItem = storage.defineItem<ShareEntry[]>('local:waitingFiles', { fallback: [] });
