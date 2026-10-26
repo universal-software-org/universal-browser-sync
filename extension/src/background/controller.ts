@@ -17,7 +17,13 @@ import {
 } from '@/lib/file-store';
 import type { Handlers } from '@/lib/messages';
 import { isAndroid } from '@/lib/platform';
-import { type ShareEntry, receiveFilesItem, shareHistoryItem, waitingFilesItem } from '@/lib/page-state';
+import {
+  type ShareEntry,
+  type ShareStatus,
+  receiveFilesItem,
+  shareHistoryItem,
+  waitingFilesItem,
+} from '@/lib/page-state';
 import {
   accountItem,
   collectionSettingsItem,
@@ -57,6 +63,8 @@ const FILE_NOTIFICATION_PREFIX = 'ubs-file:';
 const CHANGE_DEBOUNCE_MS = 1_000;
 /** A received file saved from the page keeps its inbox copy this long, in case Firefox is still reading it. */
 const SAVED_FILE_KEPT_MS = 10 * 60 * 1000;
+/** Sent files the other device hasn't got yet, which can still be cancelled. */
+const CANCELLABLE = new Set<ShareStatus>(['queued', 'waiting', 'sending', 'failed', 'sent']);
 /** Tries a send cut off for passing reasons gets to carry on by itself before it waits for Retry. */
 const MAX_FILE_SEND_TRIES = 5;
 /** How long a page may take between putting files in the outbox and asking for them to be sent. */
@@ -80,6 +88,8 @@ export class Controller {
   private changed: Set<string> | undefined;
   /** Files being sent, one after another. */
   private uploads: Promise<void> = Promise.resolve();
+  /** Sends cancelled while `uploadFiles` may be at them: it stops, and leaves their history alone. */
+  private readonly cancelled = new Set<string>();
   /** What this device sent and received. */
   private readonly history = new ShareHistory(shareHistoryItem, waitingFilesItem);
   private offer: OfferFlow | undefined;
@@ -444,6 +454,28 @@ export class Controller {
         );
         return {};
       },
+      cancelFileSend: async ({ id }) => {
+        const entry = await this.history.find(id);
+        if (entry?.direction !== 'sent' || entry.kind !== 'file' || !CANCELLABLE.has(entry.status)) return {};
+        // First, so an upload under way neither carries on nor reports failing when its blob goes.
+        if (entry.status === 'waiting' || entry.status === 'sending') this.cancelled.add(id);
+        const blobId = entry.blobId ?? (await uploadState(id))?.blobId;
+        if (blobId) {
+          try {
+            const { client } = await this.account.requireUnlocked();
+            await client.deleteBlob(blobId);
+          } catch (err) {
+            // Gone already: fetched by the other device (its receipt is on the way), or expired.
+            if (!(err instanceof ApiError && err.status === 404)) {
+              this.cancelled.delete(id);
+              throw err;
+            }
+          }
+        }
+        await removeFromOutbox([id]);
+        await this.history.update(id, { status: 'cancelled', error: undefined, tries: undefined });
+        return {};
+      },
       discardReceivedFile: async ({ id }) => {
         const entry = await this.history.find(id);
         if (entry?.direction !== 'received' || entry.chunks === undefined) return {};
@@ -503,8 +535,11 @@ export class Controller {
   private async uploadFiles(ids: string[]): Promise<void> {
     for (const id of ids) {
       const transfer = await this.history.find(id);
-      // Asked twice (a sync's resume and a Retry): the first run sent it.
-      if (transfer && transfer.status !== 'waiting') continue;
+      // Asked twice (a sync's resume and a Retry): the first run sent it. Or cancelled meanwhile.
+      if (transfer && transfer.status !== 'waiting') {
+        this.cancelled.delete(id);
+        continue;
+      }
       const entry = await outboxEntry(id);
       if (!transfer || !entry) {
         await this.history.update(id, { status: 'failed', error: 'The file is gone; choose it again' });
@@ -520,12 +555,28 @@ export class Controller {
         // A send tried before carries on where it got to.
         const commandId = await sendFile(client, key, sender, transfer.deviceId, file, {
           resume: await uploadState(id),
-          saveState: (state) => saveUploadState(id, state),
+          saveState: (state) => {
+            if (this.cancelled.has(id)) throw new Error('Cancelled');
+            return saveUploadState(id, state);
+          },
           onProgress: (sentBytes) => this.history.update(id, { sentBytes }),
         });
+        const blobId = (await uploadState(id))?.blobId;
         await removeFromOutbox([id]);
-        await this.history.update(id, { status: 'sent', sentBytes: entry.file.size, commandId, tries: undefined });
+        if (this.cancelled.delete(id)) {
+          // Cancelled while its command went: the file goes, and the other device drops the command.
+          if (blobId) await client.deleteBlob(blobId).catch(() => {});
+          continue;
+        }
+        await this.history.update(id, {
+          status: 'sent',
+          sentBytes: entry.file.size,
+          commandId,
+          blobId,
+          tries: undefined,
+        });
       } catch (err) {
+        if (this.cancelled.delete(id)) continue;
         const error = await this.uploadError(err);
         const tries = (transfer.tries ?? 0) + 1;
         // Offline, locked or the server failing: carried on after a later sync (`resumeFileSends`).

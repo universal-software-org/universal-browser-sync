@@ -512,6 +512,19 @@ test('files go both ways between Chromium and a CLI device, only to devices that
   expect(inbox).toContain(`E2E Chromium\tfile\tfrom-browser.bin\t${data.length} bytes`);
   expect(readFileSync(path.join(dir, 'from-browser.bin')).equals(data)).toBe(true);
   expect(cliDevice).not.toBe(browserDevice);
+
+  // 5. One cancelled before the CLI fetches it is deleted from the server; the CLI skips it.
+  await popup
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'second-thoughts.txt', mimeType: 'text/plain', buffer: Buffer.from('oops') });
+  await popup.getByRole('button', { name: 'Send 1 file' }).click();
+  const row = popup.locator('.share-list li', { hasText: 'second-thoughts.txt' });
+  await expect(row.getByText(/sent to /)).toBeVisible({ timeout: 20_000 });
+  await row.getByRole('button', { name: 'Cancel' }).click();
+  await expect(row.getByText(/cancelled before .* got it/)).toBeVisible();
+  expect(ubs(session, 'commands', '--ack', '--save-to', dir)).toContain('second-thoughts.txt');
+  expect(() => readFileSync(path.join(dir, 'second-thoughts.txt'))).toThrow();
+  expect(ubs(session, 'commands', '--ack', '--save-to', dir)).not.toContain('second-thoughts.txt');
 });
 
 test('pairing: Chromium shows a code, the CLI joins with its link', async () => {

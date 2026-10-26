@@ -73,12 +73,23 @@ export const receiveFilesItem = storage.defineItem<boolean>('local:receiveFiles'
 /**
  * Where a tab or file sent from or to this device has got to. Sent: `queued` (offline) or
  * `waiting`, `sending`, then `sent` or `failed`; a receipt from the other device moves it on to
- * `opened`, `received`, `saved`, `refused` or `unsaved` (it couldn't save it). Received: tabs are
+ * `opened`, `received`, `saved`, `refused` or `unsaved` (it couldn't save it). A file can be
+ * `cancelled` until then, which deletes it from the server. Received: tabs are
  * `opened`; files `saved`, `received` (waiting in the inbox for the user to save, on Android),
  * `refused` (receiving was off) or `unsaved`.
  */
 export type ShareStatus =
-  'queued' | 'waiting' | 'sending' | 'sent' | 'failed' | 'opened' | 'received' | 'saved' | 'refused' | 'unsaved';
+  | 'queued'
+  | 'waiting'
+  | 'sending'
+  | 'sent'
+  | 'failed'
+  | 'cancelled'
+  | 'opened'
+  | 'received'
+  | 'saved'
+  | 'refused'
+  | 'unsaved';
 
 /** A tab or file sent from or to this device. */
 export interface ShareEntry {
@@ -86,6 +97,8 @@ export interface ShareEntry {
   id: string;
   /** The command's ID, which receipts refer to; a file has one once uploaded. */
   commandId?: string;
+  /** A sent file's blob on the server, once uploaded, so it can be cancelled. */
+  blobId?: string;
   direction: 'sent' | 'received';
   kind: 'tab' | 'file';
   /** The tab's title, or the file's name. */

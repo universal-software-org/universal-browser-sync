@@ -6,6 +6,8 @@ import { addToOutbox, uploadState } from '@/lib/file-store';
 import { devicesItem, shareHistoryItem } from '@/lib/storage';
 import { FILE_CHUNK_LEN, chunkRetry } from '@/sync/files';
 
+import { ApiError } from '@/api/client';
+
 import { PASSPHRASE, addDevice, serverUrl, setLimits, uniqueLogin } from './helpers';
 
 beforeAll(() => {
@@ -17,7 +19,7 @@ afterEach(() => {
 });
 
 /** The chunk indices `fetch` was asked to upload, failing those `fail` says to as offline. */
-function watchUploads(fail: (index: number) => boolean) {
+function watchUploads(fail: (index: number) => boolean | Promise<boolean>) {
   const put: number[] = [];
   const real = globalThis.fetch;
   vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
@@ -26,12 +28,88 @@ function watchUploads(fail: (index: number) => boolean) {
     if (chunk && (init?.method ?? (input instanceof Request ? input.method : 'GET')) === 'PUT') {
       const index = Number(chunk[1]);
       put.push(index);
-      if (fail(index)) return Promise.reject(new TypeError('Failed to fetch'));
+      return Promise.resolve(fail(index)).then((offline) =>
+        offline ? Promise.reject(new TypeError('Failed to fetch')) : real(input, init),
+      );
     }
     return real(input, init);
   });
   return put;
 }
+
+/** A signed-in controller with another device that takes files, and a file of `size` in its outbox. */
+async function sending(size: number) {
+  const login = uniqueLogin();
+  const controller = new Controller('firefox');
+  await controller.account.signup({ serverUrl: serverUrl(), login, passphrase: PASSPHRASE, deviceName: 'Laptop' });
+  await setLimits(login, { max_file_bytes: 4 * FILE_CHUNK_LEN });
+  const other = await addDevice({ login });
+  await devicesItem.setValue([
+    { id: other.deviceId, name: 'Phone', browser: 'firefox', receivesFiles: true, last_seen: 0, current: false },
+  ]);
+  const [id] = await addToOutbox([new File([new Uint8Array(size).fill(7)], 'file.bin')]);
+  const handlers = controller.handlers();
+  const internals = controller as unknown as { uploads: Promise<void> };
+  return {
+    other,
+    id: id!,
+    handlers,
+    used: async () => (await other.client.usage()).used_bytes,
+    entry: async () => (await shareHistoryItem.getValue()).find((e) => e.id === id)!,
+    send: async () => {
+      await handlers.sendFiles({ type: 'sendFiles', deviceId: other.deviceId, fileIds: [id!] });
+      await internals.uploads;
+    },
+    settle: () => internals.uploads,
+  };
+}
+
+describe('cancelling a file send', () => {
+  it('deletes a sent file the other device hasn’t fetched from the server', async () => {
+    const t = await sending(10);
+    const before = await t.used();
+    await t.send();
+    const { blobId } = await t.entry();
+    expect(blobId).toBeDefined();
+    expect(await t.used()).toBeGreaterThan(before);
+
+    await t.handlers.cancelFileSend({ type: 'cancelFileSend', id: t.id });
+    expect(await t.entry()).toMatchObject({ status: 'cancelled' });
+    expect(await t.used()).toBe(before);
+    const read = await t.other.client.getBlobChunk(blobId!, 0).catch((e: unknown) => e);
+    expect(read).toBeInstanceOf(ApiError);
+    expect((read as ApiError).status).toBe(404);
+  });
+
+  it('stops an upload under way, and deletes what it uploaded', async () => {
+    const t = await sending(3 * FILE_CHUNK_LEN);
+    const before = await t.used();
+    let cancelling: Promise<unknown> | undefined;
+    const put = watchUploads(async (i) => {
+      if (i === 1) cancelling ??= t.handlers.cancelFileSend({ type: 'cancelFileSend', id: t.id });
+      return false;
+    });
+    await t.send();
+    await cancelling;
+    await t.settle();
+    expect(put).toEqual([0, 1]);
+    expect(await t.entry()).toMatchObject({ status: 'cancelled' });
+    expect(await uploadState(t.id)).toBeUndefined();
+    expect(await t.used()).toBe(before);
+  });
+
+  it('cancels a send queued after the network failed, and its unfinished upload', async () => {
+    const t = await sending(2 * FILE_CHUNK_LEN);
+    const before = await t.used();
+    watchUploads((i) => i === 1);
+    await t.send();
+    expect(await t.entry()).toMatchObject({ status: 'queued' });
+    expect(await t.used()).toBeGreaterThan(before);
+    await t.handlers.cancelFileSend({ type: 'cancelFileSend', id: t.id });
+    expect(await t.entry()).toMatchObject({ status: 'cancelled' });
+    expect(await t.used()).toBe(before);
+  });
+});
 
 describe('sending a file from the background', () => {
   it('carries on a send cut off by the network where it got to, after a sync, then waits for Retry', async () => {

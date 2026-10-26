@@ -99,6 +99,8 @@ interface Protocol {
   fileSaved: { req: { id: string }; res: object };
   /** Forgets a received file waiting to be saved, unsaved. */
   discardReceivedFile: { req: { id: string }; res: object };
+  /** Stops sending a file, or deletes one sent but not yet received from the server. */
+  cancelFileSend: { req: { id: string }; res: object };
   /** Other devices' open tabs, fetched fresh each time. Any of these views may come back stale, with `error`. */
   browseTabs: { req: object; res: TabsView };
   /** The account's bookmarks, kept in the background's memory; each call fetches only what changed. */

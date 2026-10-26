@@ -382,13 +382,24 @@ async fn main() -> anyhow::Result<()> {
                             let part = dir.join(format!(".{}.part", name.to_string_lossy()));
                             let mut out =
                                 tokio::io::BufWriter::new(tokio::fs::File::create(&part).await?);
-                            if let Err(e) = s.receive_file(&file, &mut out).await {
-                                drop(out);
-                                let _ = tokio::fs::remove_file(&part).await;
-                                return Err(e.into());
+                            match s.receive_file(&file, &mut out).await {
+                                Ok(()) => {
+                                    out.into_inner().sync_all().await?;
+                                    tokio::fs::rename(&part, dir.join(name)).await?;
+                                }
+                                // Cancelled by the sender, or expired: nothing to save, and
+                                // acknowledging the command is all that is left.
+                                Err(e) if e.status() == Some(reqwest::StatusCode::NOT_FOUND) => {
+                                    drop(out);
+                                    let _ = tokio::fs::remove_file(&part).await;
+                                    eprintln!("{}: gone from the server, not saved", file.name);
+                                }
+                                Err(e) => {
+                                    drop(out);
+                                    let _ = tokio::fs::remove_file(&part).await;
+                                    return Err(e.into());
+                                }
                             }
-                            out.into_inner().sync_all().await?;
-                            tokio::fs::rename(&part, dir.join(name)).await?;
                         }
                     }
                     Ok(DeviceCommand::Receipt(receipt)) => println!(

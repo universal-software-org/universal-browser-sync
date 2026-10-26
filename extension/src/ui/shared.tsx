@@ -9,7 +9,7 @@ import { browser } from 'wxt/browser';
 
 import { addToOutbox, inboxFile } from '@/lib/file-store';
 import { send } from '@/lib/messages';
-import { type ShareEntry, accountLimitsItem, devicesItem, shareHistoryItem } from '@/lib/page-state';
+import { type ShareEntry, type ShareStatus, accountLimitsItem, devicesItem, shareHistoryItem } from '@/lib/page-state';
 import { useAsync, useBusy, useStorageItem } from '@/ui/hooks';
 import { PageLink } from '@/ui/page-link';
 import { fileLimit, formatSize } from '@/ui/size';
@@ -222,6 +222,11 @@ function Row({ entry: e, now }: { entry: ShareEntry; now: number }) {
             Retry
           </button>
         )}
+        {e.direction === 'sent' && e.kind === 'file' && CANCELLABLE.includes(e.status) && (
+          <button class="link" onClick={() => void run(() => send('cancelFileSend', { id: e.id }).then(() => {}))}>
+            Cancel
+          </button>
+        )}
         {e.direction === 'received' && e.chunks !== undefined && <SaveFile entry={e} />}
         {e.direction === 'received' && e.chunks !== undefined && e.status === 'received' && (
           <button class="link" onClick={() => void run(() => send('discardReceivedFile', { id: e.id }).then(() => {}))}>
@@ -278,6 +283,9 @@ function SaveFile({ entry }: { entry: ShareEntry }) {
   );
 }
 
+/** Sent files the other device hasn't got yet: cancelling deletes them from the server. */
+const CANCELLABLE: ShareStatus[] = ['queued', 'waiting', 'sending', 'failed', 'sent'];
+
 function statusText(e: ShareEntry): string {
   const name = e.deviceName;
   if (e.direction === 'received') {
@@ -306,6 +314,8 @@ function statusText(e: ShareEntry): string {
       return `sending to ${name}, ${e.size ? Math.floor(((e.sentBytes ?? 0) / e.size) * 100) : 0}%`;
     case 'failed':
       return e.error ? `not sent (${e.error})` : 'not sent';
+    case 'cancelled':
+      return `cancelled before ${name} got it`;
     case 'sent':
       return `sent to ${name}`;
     case 'opened':

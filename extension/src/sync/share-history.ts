@@ -29,6 +29,8 @@ const RANK: Record<ShareStatus, number> = {
   waiting: 0,
   sending: 1,
   failed: 1,
+  // A receipt still moves it on: the other device got it first.
+  cancelled: 1,
   sent: 2,
   received: 3,
   opened: 4,

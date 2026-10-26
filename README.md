@@ -101,7 +101,8 @@ against the account's storage until then.
 browsing history), in memory until the browser closes; files waiting to be
 saved on Android stay listed until saved or discarded. The receiving device
 sends back an encrypted receipt, so a sent item shows when it was opened,
-saved or refused.
+saved or refused. A file the other device hasn't fetched yet can be
+cancelled, which deletes it from the server.
 
 ### Known limitations
 
