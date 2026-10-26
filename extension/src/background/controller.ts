@@ -213,6 +213,9 @@ export class Controller {
         return devicesItem.getValue();
       },
       renameDevice: async ({ deviceId, name }) => {
+        // Renaming another device rewrites all its details from the device list: fetch it fresh,
+        // or a stale copy could switch off receiving files it turned on meanwhile.
+        await this.refreshDevices();
         await this.account.renameDevice(deviceId, name);
         await this.refreshDevices();
         // Other devices list this one by the name in its tabs snapshot.

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { AccountManager } from '@/background/account';
+import { Controller } from '@/background/controller';
 import { AccountKey, PairingCode } from '@/crypto';
 import {
   UNNAMED_DEVICE,
@@ -91,6 +92,33 @@ describe('device details', () => {
     expect(openDevices(key, await client.devices()).find((d) => d.id === other.deviceId)).toMatchObject({
       name: 'Old phone',
       browser: 'chrome',
+      receivesFiles: true,
+    });
+  });
+
+  it('keeps another device’s files setting when renaming it from a stale device list', async () => {
+    const controller = new Controller('chrome');
+    await controller.account.signup({
+      serverUrl: serverUrl(),
+      login: uniqueLogin(),
+      passphrase: PASSPHRASE,
+      deviceName: 'Mine',
+    });
+    const { account: state, key, client } = await controller.account.requireUnlocked();
+    const other = await addDevice({ login: state.login });
+    await client.setDeviceMeta(
+      other.deviceId,
+      sealDeviceMeta(key, other.deviceId, { name: 'Phone', browser: 'firefox', files: false }),
+    );
+    await devicesItem.setValue(openDevices(key, await client.devices()));
+    // The phone turns receiving on after this device last fetched the list.
+    await client.setDeviceMeta(
+      other.deviceId,
+      sealDeviceMeta(key, other.deviceId, { name: 'Phone', browser: 'firefox', files: true }),
+    );
+    await controller.handlers().renameDevice({ type: 'renameDevice', deviceId: other.deviceId, name: 'Old phone' });
+    expect(openDevices(key, await client.devices()).find((d) => d.id === other.deviceId)).toMatchObject({
+      name: 'Old phone',
       receivesFiles: true,
     });
   });
