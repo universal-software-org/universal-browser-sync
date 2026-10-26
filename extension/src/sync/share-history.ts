@@ -55,13 +55,21 @@ export class ShareHistory {
   ) {}
 
   /**
-   * Brings back files still waiting to be saved that the list lost, as when the browser restarted.
-   * Call it first: it reads `waiting` in turn with the edits, before any of them rewrites it.
+   * Brings back files still waiting to be saved that the list lost, as when the browser restarted,
+   * and marks failed the files whose sending the last background stopped in the middle of, so
+   * they can be sent again. Call it first, as the background starts: it reads `waiting` in turn
+   * with the edits, before any of them rewrites it, and no file is being sent yet.
    */
   restore(): Promise<void> {
     return this.edit(async (list) => {
       const waiting = (await this.waiting.getValue()).filter((w) => !list.some((e) => e.id === w.id));
-      return [...list, ...waiting].sort((a, b) => b.at - a.at);
+      return [...list, ...waiting]
+        .map((e) =>
+          e.direction === 'sent' && e.kind === 'file' && (e.status === 'waiting' || e.status === 'sending')
+            ? { ...e, status: 'failed' as const, error: 'stopped before it finished', changed: this.now() }
+            : e,
+        )
+        .sort((a, b) => b.at - a.at);
     });
   }
 

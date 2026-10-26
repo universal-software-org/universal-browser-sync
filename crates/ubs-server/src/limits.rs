@@ -79,9 +79,10 @@ impl RateLimits {
 
     /// Waits for `account`'s turn to upload a file chunk. Each account gets a
     /// burst of a whole default-size file, then a steady rate, so one account
-    /// can't take the disk from everyone. Clients send one chunk after another
-    /// and don't retry a refusal, so a chunk waits rather than being refused,
-    /// unless its account is uploading in parallel far past its rate. Without a
+    /// can't take the disk from everyone. Clients send one chunk after another,
+    /// so a chunk waits rather than being refused, unless its account is
+    /// uploading in parallel far past its rate; a refused chunk is tried again
+    /// a few times before its file fails. Without a
     /// rate, every chunk goes at once.
     pub async fn pace_file_chunk(&self, account: Uuid) -> Result<(), ApiError> {
         let Some(file_chunks) = &self.file_chunks else {

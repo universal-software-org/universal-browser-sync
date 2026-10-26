@@ -25,6 +25,31 @@ export const FILE_CHUNK_LEN = 1024 * 1024;
 /** A file that fails this often to save, for reasons other than the network, is dropped. */
 export const MAX_SAVE_ATTEMPTS = 5;
 
+/**
+ * Waits before each further try of a chunk that failed on the way: the network, a server error or
+ * the server asking it to slow down. With these, a chunk gets 15 s to get through before its file
+ * fails. Tests shorten them.
+ */
+export const chunkRetry = { delaysMs: [1000, 2000, 4000, 8000] };
+
+/** Worth trying again: the network, the server or something in front of it failing for now. */
+function isPassing(err: unknown): boolean {
+  return isNetworkError(err) || (err instanceof ApiError && (err.status === 429 || err.status >= 500));
+}
+
+/** Runs `attempt` (one chunk's request), trying again while it fails for passing reasons. */
+async function retryChunk<T>(attempt: (again: boolean) => Promise<T>): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await attempt(i > 0);
+    } catch (err) {
+      const delay = chunkRetry.delaysMs[i];
+      if (delay === undefined || !isPassing(err)) throw err;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
 /** How many chunks a file of `size` bytes is sealed in. An empty file is one empty chunk. */
 export function chunkCount(size: number): number {
   return Math.max(1, Math.ceil(size / FILE_CHUNK_LEN));
@@ -47,7 +72,8 @@ export interface OutgoingFile {
 /**
  * Uploads `file` for `targetDevice` and sends that device the command naming it, resolving with
  * the command's ID, which receipts refer to. `onProgress` gets the plaintext bytes uploaded so far
- * after each chunk. If anything fails after the blob was made, the blob is deleted again (best
+ * after each chunk. A chunk that fails on the way is tried again a few times (`chunkRetry`); if
+ * anything fails for good after the blob was made, the blob is deleted again (best
  * effort), so it doesn't hold storage for nothing.
  */
 export async function sendFile(
@@ -68,7 +94,15 @@ export async function sendFile(
     for (let i = 0; i < chunks; i++) {
       const start = i * FILE_CHUNK_LEN;
       const plain = new Uint8Array(await file.blob.slice(start, start + FILE_CHUNK_LEN).arrayBuffer());
-      await api.putBlobChunk(blob.id, i, fileKey.sealChunk(blob.id, i, i === chunks - 1, plain));
+      const sealed = fileKey.sealChunk(blob.id, i, i === chunks - 1, plain);
+      await retryChunk(async (again) => {
+        try {
+          await api.putBlobChunk(blob.id, i, sealed);
+        } catch (err) {
+          // The last chunk arrived, but its answer didn't.
+          if (!(again && err instanceof ApiError && err.code === 'blob_complete')) throw err;
+        }
+      });
       await onProgress(Math.min(size, start + FILE_CHUNK_LEN));
     }
     const command: FileCommand = {
@@ -204,7 +238,7 @@ export class FileReceiver {
       try {
         let received = 0;
         for (let i = 0; i < chunks; i++) {
-          const sealed = await this.deps.api.getBlobChunk(command.blobId, i);
+          const sealed = await retryChunk(() => this.deps.api.getBlobChunk(command.blobId, i));
           const plain = fileKey.openChunk(command.blobId, i, i === chunks - 1, sealed);
           received += plain.length;
           await putInboxChunk(command.id, i, plain);

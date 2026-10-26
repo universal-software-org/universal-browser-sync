@@ -10,6 +10,7 @@ use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use ubs_crypto::pairing::{PairingChannel, PairingCode, PairingKeypair, Role};
 use ubs_crypto::{
@@ -24,6 +25,15 @@ pub const CBOR: &str = "application/cbor";
 /// turned away together don't all come back together.
 const BUSY_ATTEMPTS: u32 = 10;
 pub const IF_UNMODIFIED_SINCE: &str = "X-If-Unmodified-Since";
+/// Waits before each further try of a file chunk that failed on the way: the
+/// network, a server error or the server asking it to slow down. A chunk gets
+/// 15 s to get through before its file fails.
+const CHUNK_RETRY_DELAYS: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -64,6 +74,18 @@ impl ClientError {
         match self {
             ClientError::Api { status, .. } => Some(*status),
             _ => None,
+        }
+    }
+
+    /// Worth trying again: the network, the server or something in front of it
+    /// failing for now.
+    fn is_passing(&self) -> bool {
+        match self {
+            ClientError::Http(_) => true,
+            ClientError::Api { status, .. } => {
+                *status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
+            }
+            _ => false,
         }
     }
 
@@ -389,18 +411,33 @@ impl Client {
         .await
     }
 
-    /// Uploads a sealed chunk; true once it was the last one missing.
+    /// Uploads a sealed chunk, trying again a few times if it fails on the way;
+    /// true once it was the last one missing.
     pub async fn put_blob_chunk(&self, id: &str, index: u32, sealed: Vec<u8>) -> Result<bool> {
-        let req = self
-            .request(Method::PUT, &format!("/blobs/{id}/chunks/{index}"))
-            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-            .body(sealed);
-        Ok(Self::send(req).await?.status() == StatusCode::CREATED)
+        retry_chunk(&CHUNK_RETRY_DELAYS, |again| {
+            let req = self
+                .request(Method::PUT, &format!("/blobs/{id}/chunks/{index}"))
+                .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+                .body(sealed.clone());
+            async move {
+                match Self::send(req).await {
+                    Ok(resp) => Ok(resp.status() == StatusCode::CREATED),
+                    // The last chunk arrived, but its answer didn't.
+                    Err(e) if again && e.code() == Some("blob_complete") => Ok(true),
+                    Err(e) => Err(e),
+                }
+            }
+        })
+        .await
     }
 
+    /// Downloads a sealed chunk, trying again a few times if it fails on the way.
     pub async fn get_blob_chunk(&self, id: &str, index: u32) -> Result<Vec<u8>> {
-        let req = self.request(Method::GET, &format!("/blobs/{id}/chunks/{index}"));
-        Ok(Self::send(req).await?.bytes().await?.to_vec())
+        retry_chunk(&CHUNK_RETRY_DELAYS, |_| {
+            let req = self.request(Method::GET, &format!("/blobs/{id}/chunks/{index}"));
+            async move { Ok(Self::send(req).await?.bytes().await?.to_vec()) }
+        })
+        .await
     }
 
     pub async fn delete_blob(&self, id: &str) -> Result<()> {
@@ -1266,9 +1303,76 @@ impl JoinedPairing {
     }
 }
 
+/// Runs `attempt` (one chunk's request; told whether it is a retry), trying
+/// again after each of `delays` while it fails for passing reasons.
+async fn retry_chunk<T, F, Fut>(delays: &[Duration], mut attempt: F) -> Result<T>
+where
+    F: FnMut(bool) -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut waits = delays.iter();
+    let mut again = false;
+    loop {
+        match attempt(again).await {
+            Err(e) if e.is_passing() => match waits.next() {
+                Some(wait) => tokio::time::sleep(*wait).await,
+                None => return Err(e),
+            },
+            done => return done,
+        }
+        again = true;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn api(status: StatusCode) -> ClientError {
+        ClientError::Api {
+            status,
+            error: String::new(),
+            message: String::new(),
+            cell: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn chunks_are_tried_again_only_while_failing_for_now() {
+        let delays = [Duration::ZERO; 2];
+        let tries = std::cell::Cell::new(0);
+        let failing = |status| {
+            let tries = &tries;
+            move |again: bool| {
+                assert_eq!(again, tries.get() > 0);
+                tries.set(tries.get() + 1);
+                async move { Err::<(), _>(api(status)) }
+            }
+        };
+        for (status, expected) in [
+            (StatusCode::BAD_GATEWAY, 3),
+            (StatusCode::TOO_MANY_REQUESTS, 3),
+            (StatusCode::PAYLOAD_TOO_LARGE, 1),
+        ] {
+            tries.set(0);
+            assert!(retry_chunk(&delays, failing(status)).await.is_err());
+            assert_eq!(tries.get(), expected, "{status}");
+        }
+
+        tries.set(0);
+        let healed = retry_chunk(&delays, |_| {
+            tries.set(tries.get() + 1);
+            let n = tries.get();
+            async move {
+                if n < 3 {
+                    Err(api(StatusCode::SERVICE_UNAVAILABLE))
+                } else {
+                    Ok(n)
+                }
+            }
+        });
+        assert_eq!(healed.await.unwrap(), 3);
+    }
 
     #[test]
     fn reads_a_receipt_as_the_extension_writes_it() {

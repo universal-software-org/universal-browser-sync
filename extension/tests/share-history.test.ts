@@ -108,6 +108,27 @@ describe('ShareHistory', () => {
     expect(await waiting.getValue()).toEqual([]);
   });
 
+  it('marks failed the files the last background was still sending, so they can be retried', async () => {
+    const { store, waiting, now, h } = history();
+    const file = { ...sentTab('x', 1), kind: 'file' as const, size: 10 };
+    await h.add({ ...file, id: 'sending', status: 'sending', sentBytes: 5 });
+    await h.add({ ...file, id: 'waiting', status: 'waiting' });
+    await h.add({ ...file, id: 'sent', status: 'sent' });
+    await h.add({ ...sentTab('tab', 1), status: 'queued' });
+    now.t += 1000;
+
+    const restarted = new ShareHistory(store, waiting, () => now.t);
+    await restarted.restore();
+    const status = Object.fromEntries((await restarted.list()).map((e) => [e.id, [e.status, e.error]]));
+    expect(status).toEqual({
+      sending: ['failed', 'stopped before it finished'],
+      waiting: ['failed', 'stopped before it finished'],
+      sent: ['sent', undefined],
+      tab: ['queued', undefined],
+    });
+    expect((await restarted.find('sending'))!.changed).toBe(now.t);
+  });
+
   it('removes what doesn’t pass, returning it', async () => {
     const { h } = history();
     await h.add(sentTab('a', 1));

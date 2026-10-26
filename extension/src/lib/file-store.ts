@@ -14,6 +14,8 @@ export interface OutboxEntry {
   file: Blob;
   name: string;
   type: string;
+  /** When a page put it there (ms). */
+  added: number;
 }
 
 interface FilesSchema extends DBSchema {
@@ -40,7 +42,7 @@ export async function addToOutbox(files: File[]): Promise<string[]> {
   const tx = d.transaction('outbox', 'readwrite');
   const ids = files.map((file) => {
     const id = crypto.randomUUID();
-    void tx.store.put({ id, file, name: file.name, type: file.type });
+    void tx.store.put({ id, file, name: file.name, type: file.type, added: Date.now() });
     return id;
   });
   await tx.done;
@@ -49,6 +51,24 @@ export async function addToOutbox(files: File[]): Promise<string[]> {
 
 export async function outboxEntry(id: string): Promise<OutboxEntry | undefined> {
   return (await db()).get('outbox', id);
+}
+
+/**
+ * Removes outbox files put there before `before` that `keep` doesn't want, as when the browser
+ * closed with them unsent and their history went; resolves with how many.
+ */
+export async function pruneOutbox(before: number, keep: (id: string) => boolean): Promise<number> {
+  const tx = (await db()).transaction('outbox', 'readwrite');
+  let removed = 0;
+  for (let cursor = await tx.store.openCursor(); cursor; cursor = await cursor.continue()) {
+    const { id, added } = cursor.value;
+    if (!keep(id) && !(added >= before)) {
+      await cursor.delete();
+      removed += 1;
+    }
+  }
+  await tx.done;
+  return removed;
 }
 
 export async function removeFromOutbox(ids: string[]): Promise<void> {

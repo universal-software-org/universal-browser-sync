@@ -7,7 +7,7 @@ import { ApiError, isNetworkError, pushUrl } from '@/api/client';
 import { isSyncableUrl } from '@/collections/tabs';
 import { type DeviceInfo, UNNAMED_DEVICE, openDevices } from '@/lib/device-meta';
 import { coalesce } from '@/lib/coalesce';
-import { outboxEntry, removeFromOutbox, removeInboxFile } from '@/lib/file-store';
+import { outboxEntry, pruneOutbox, removeFromOutbox, removeInboxFile } from '@/lib/file-store';
 import type { Handlers } from '@/lib/messages';
 import { isAndroid } from '@/lib/platform';
 import { type ShareEntry, receiveFilesItem, shareHistoryItem, waitingFilesItem } from '@/lib/page-state';
@@ -50,6 +50,8 @@ const FILE_NOTIFICATION_PREFIX = 'ubs-file:';
 const CHANGE_DEBOUNCE_MS = 1_000;
 /** A received file saved from the page keeps its inbox copy this long, in case Firefox is still reading it. */
 const SAVED_FILE_KEPT_MS = 10 * 60 * 1000;
+/** How long a page may take between putting files in the outbox and asking for them to be sent. */
+const OUTBOX_HANDOVER_MS = 10 * 60 * 1000;
 /**
  * After a lost connection, the catch-up sync waits up to this long, so a server
  * restart doesn't bring every browser back in the same second.
@@ -87,7 +89,10 @@ export class Controller {
   }
 
   start(): void {
-    void this.history.restore().catch((err: unknown) => console.warn('[ubs] could not restore waiting files', err));
+    void this.history
+      .restore()
+      .then(() => this.pruneOutbox())
+      .catch((err: unknown) => console.warn('[ubs] could not restore waiting files', err));
     this.syncer.start({
       afterSync: () => this.afterSync(),
       afterPartialSync: () => this.afterPartialSync(),
@@ -465,6 +470,15 @@ export class Controller {
       await removeInboxFile(e.id);
       await this.history.update(e.id, { chunks: undefined });
     }
+  }
+
+  /**
+   * Files in the outbox nothing will send: their history went with the browser, or the page that
+   * chose them closed before handing them over. The newest are left for a page still handing over.
+   */
+  private async pruneOutbox(): Promise<void> {
+    const listed = new Set((await this.history.list()).map((e) => e.id));
+    await pruneOutbox(Date.now() - OUTBOX_HANDOVER_MS, (id) => listed.has(id));
   }
 
   private async uploadFiles(ids: string[]): Promise<void> {

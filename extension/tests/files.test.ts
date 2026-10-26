@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 import { ApiError } from '@/api/client';
-import { inboxFile } from '@/lib/file-store';
+import { addToOutbox, inboxFile, outboxEntry, pruneOutbox } from '@/lib/file-store';
 import type { PendingFile } from '@/lib/storage';
 import { CommandProcessor, type FileCommand } from '@/sync/commands';
 import {
@@ -9,6 +9,7 @@ import {
   FileReceiver,
   type FileApi,
   MAX_SAVE_ATTEMPTS,
+  chunkRetry,
   sanitizeFilename,
   sendFile,
 } from '@/sync/files';
@@ -82,7 +83,21 @@ function watched(device: TestDevice) {
   return { api, fetched, setOnline: (v: boolean) => (online = v) };
 }
 
+/** Fails each call `failures` times first: offline, then with a server error, by turns. */
+function flaky<A extends unknown[], T>(call: (...args: A) => Promise<T>, failures: number) {
+  let failed = 0;
+  return (...args: A): Promise<T> => {
+    if (failed >= failures) return call(...args);
+    failed += 1;
+    return Promise.reject(failed % 2 ? new TypeError('Failed to fetch') : new ApiError(503, 'busy', ''));
+  };
+}
+
 describe('sending files through the real server', () => {
+  beforeAll(() => {
+    chunkRetry.delaysMs = [0, 0, 0, 0];
+  });
+
   it('delivers a file of several chunks, and deletes it from the server once saved', async () => {
     const a = await signupDevice();
     const b = await addDevice(a);
@@ -194,6 +209,63 @@ describe('sending files through the real server', () => {
     expect(await r.pending.getValue()).toEqual([]);
   });
 
+  it('tries a chunk again when the network or server fails on the way, both ways', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    await setLimits(a.login, { max_file_bytes: 4 * FILE_CHUNK_LEN });
+    const data = bytes(2 * FILE_CHUNK_LEN + 5);
+    const up = watched(a).api;
+    up.putBlobChunk = flaky(up.putBlobChunk, chunkRetry.delaysMs.length);
+    await sendFile(up, a.key, sender(a), b.deviceId, outgoing(data));
+
+    const down = watched(b).api;
+    down.getBlobChunk = flaky(down.getBlobChunk, 3);
+    const r = receiver(b, { api: down });
+    await r.commands.process();
+    expect(await r.files.process()).toEqual({ saved: 1, dropped: 0, waiting: 0 });
+    expect(r.saved[0]!.data).toEqual(data);
+  });
+
+  it('counts the last chunk sent when only its answer was lost', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    const { api } = watched(a);
+    let lost = false;
+    api.putBlobChunk = async (id, i, sealed) => {
+      const done = await a.client.putBlobChunk(id, i, sealed);
+      if (!lost) {
+        lost = true;
+        throw new TypeError('Failed to fetch');
+      }
+      return done;
+    };
+    await sendFile(api, a.key, sender(a), b.deviceId, outgoing(bytes(10)));
+    const r = receiver(b);
+    await r.commands.process();
+    expect(await r.files.process()).toEqual({ saved: 1, dropped: 0, waiting: 0 });
+  });
+
+  it('gives up on a chunk that keeps failing, or fails for good, and deletes the blob', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    for (const [failure, tries] of [
+      [new TypeError('Failed to fetch'), chunkRetry.delaysMs.length + 1],
+      [new ApiError(413, 'too_large', 'too large'), 1],
+    ] as const) {
+      const { api } = watched(a);
+      let blobId = '';
+      let tried = 0;
+      api.putBlobChunk = (id) => {
+        blobId = id;
+        tried += 1;
+        return Promise.reject(failure);
+      };
+      await expect(sendFile(api, a.key, sender(a), b.deviceId, outgoing(bytes(10)))).rejects.toBe(failure);
+      expect(tried).toBe(tries);
+      expect(await b.client.getBlobChunk(blobId, 0).catch((e: unknown) => (e as ApiError).status)).toBe(404);
+    }
+  });
+
   it('deletes the blob when sending the command fails', async () => {
     const a = await signupDevice();
     const b = await addDevice(a);
@@ -208,6 +280,20 @@ describe('sending files through the real server', () => {
     api.sendCommand = () => Promise.reject(new Error('refused'));
     await expect(sendFile(api, a.key, sender(a), b.deviceId, outgoing(bytes(10)))).rejects.toThrow('refused');
     expect(await b.client.getBlobChunk(blobId, 0).catch((e: unknown) => (e as ApiError).status)).toBe(404);
+  });
+});
+
+describe('the outbox', () => {
+  it('prunes only files nothing wants that are older than the hand-over', async () => {
+    const file = (name: string) => new File(['x'], name);
+    const [kept, old] = await addToOutbox([file('kept'), file('old')]);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const [fresh] = await addToOutbox([file('fresh')]);
+    // `fresh` was put there at the cut-off, so it stays, even unwanted.
+    expect(await pruneOutbox((await outboxEntry(fresh!))!.added, (id) => id === kept)).toBe(1);
+    expect(await outboxEntry(kept!)).toBeDefined();
+    expect(await outboxEntry(old!)).toBeUndefined();
+    expect(await outboxEntry(fresh!)).toBeDefined();
   });
 });
 
