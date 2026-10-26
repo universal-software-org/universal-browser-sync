@@ -62,6 +62,7 @@ async fn main() -> anyhow::Result<()> {
         limits: Limits {
             auth_requests_per_minute: 100_000,
             requests_per_minute: 1_000_000,
+            file_chunk_requests_per_minute: 1_000_000,
             // Load tests connect tens of thousands of browsers from one address.
             max_unauthenticated_push_per_address: 1_000_000,
             // The load test paces files as a shared server would.

@@ -209,6 +209,9 @@ struct ServeArgs {
     auth_rate_per_min: u32,
     #[arg(long, env = "UBS_RATE_PER_MIN", default_value_t = 1200)]
     rate_per_min: u32,
+    /// File chunks (1 MiB each) per minute per client IP, counted apart from UBS_RATE_PER_MIN.
+    #[arg(long, env = "UBS_FILE_CHUNKS_PER_MIN", default_value_t = 12_000)]
+    file_chunks_per_min: u32,
     /// MiB of files per second one account may upload, after a first 32; faster uploads
     /// are slowed down. 0 doesn't pace them.
     #[arg(long, env = "UBS_FILE_MIB_PER_SEC", default_value_t = 0)]
@@ -490,6 +493,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             },
             auth_requests_per_minute: args.auth_rate_per_min,
             requests_per_minute: args.rate_per_min,
+            file_chunk_requests_per_minute: args.file_chunks_per_min,
             file_mib_per_sec: args.file_mib_per_sec,
             login_failures_per_minute: args.login_failures_per_min,
             invite_failures_per_minute: args.invite_failures_per_min,

@@ -303,6 +303,7 @@ scenarios!(
     send_while_revoking,
     version_handshake,
     rate_limits,
+    file_chunks_have_their_own_rate_limit,
     push_connection_cap,
     purge,
     health_metrics_admin,
@@ -841,6 +842,57 @@ async fn rate_limits(dbs: &Databases) {
         .await
         .unwrap();
     assert_eq!(spoofed.status().as_u16(), 429);
+}
+
+/// A file is a request a MiB: its chunks count against their own per-address
+/// allowance, so sending one leaves syncing's alone, and the other way round.
+async fn file_chunks_have_their_own_rate_limit(dbs: &Databases) {
+    let limits = Limits {
+        requests_per_minute: 25,
+        file_chunk_requests_per_minute: 70,
+        ..test_limits()
+    };
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
+    let login = "chunk-rate@example.com";
+    let a = srv.signup(login).await;
+    let b = srv.login(login).await;
+    // 30 chunks up and 30 down: more than the general allowance on their own.
+    let data = vec![7u8; 30 * ubs_proto::FILE_CHUNK_LEN as usize];
+    a.send_file(
+        &b.device_id,
+        "big.bin",
+        "",
+        data.len() as u64,
+        &data[..],
+        "laptop",
+    )
+    .await
+    .unwrap();
+    let file = match &b.receive_commands().await.unwrap()[..] {
+        [(_, Ok(ubs_client::DeviceCommand::File(file)))] => file.clone(),
+        other => panic!("expected one file command, got {other:?}"),
+    };
+    let mut received = Vec::new();
+    b.receive_file(&file, &mut received).await.unwrap();
+    assert!(received == data);
+
+    // Past the chunks' allowance, chunks are refused, and nothing else is.
+    let chunk = format!("{}/v1/blobs/{}/chunks/0", srv.url, uuid::Uuid::new_v4());
+    let mut refused = false;
+    for _ in 0..200 {
+        let resp = reqwest::Client::new()
+            .get(&chunk)
+            .bearer_auth(&b.device_token)
+            .send()
+            .await
+            .unwrap();
+        if resp.status().as_u16() == 429 {
+            refused = true;
+            break;
+        }
+    }
+    assert!(refused, "chunks past their allowance weren't refused");
+    a.client.usage().await.unwrap();
 }
 
 async fn push_connection_cap(dbs: &Databases) {

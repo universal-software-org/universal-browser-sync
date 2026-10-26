@@ -50,8 +50,10 @@ pub struct Limits {
     pub request_body_idle_timeout: std::time::Duration,
     /// Requests per minute per client IP to sign-up, login, recovery and pairing creation.
     pub auth_requests_per_minute: u32,
-    /// Requests per minute per client IP to everything else.
+    /// Requests per minute per client IP to everything else...
     pub requests_per_minute: u32,
+    /// ...but file chunks, which have their own allowance: a request a MiB.
+    pub file_chunk_requests_per_minute: u32,
     /// File chunks (1 MiB each) per second one account may upload, after a
     /// burst of 32. Faster uploads are slowed down; 0 doesn't pace them.
     pub file_mib_per_sec: u32,
@@ -105,6 +107,7 @@ impl Default for Limits {
             request_body_idle_timeout: std::time::Duration::from_secs(30),
             auth_requests_per_minute: 30,
             requests_per_minute: 1200,
+            file_chunk_requests_per_minute: 12_000,
             file_mib_per_sec: 0,
             login_failures_per_minute: 10,
             invite_failures_per_minute: 60,

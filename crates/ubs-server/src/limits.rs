@@ -34,6 +34,9 @@ use crate::store::{Store, ThrottleStore};
 pub struct RateLimits {
     auth: DefaultKeyedRateLimiter<IpAddr>,
     general: DefaultKeyedRateLimiter<IpAddr>,
+    /// File chunks, apart from `general`: a file is a request a MiB, far more
+    /// than syncing makes, and must not use up an address's allowance for that.
+    chunks: DefaultKeyedRateLimiter<IpAddr>,
     /// None when uploads aren't paced (`file_mib_per_sec` 0).
     file_chunks: Option<DefaultKeyedRateLimiter<Uuid>>,
     max_pending_push: usize,
@@ -45,6 +48,7 @@ impl RateLimits {
     pub fn new(
         auth_per_minute: u32,
         general_per_minute: u32,
+        chunks_per_minute: u32,
         file_mib_per_sec: u32,
         max_unauthenticated_push_per_address: usize,
     ) -> Arc<Self> {
@@ -56,6 +60,7 @@ impl RateLimits {
         Arc::new(RateLimits {
             auth: RateLimiter::keyed(quota(auth_per_minute)),
             general: RateLimiter::keyed(quota(general_per_minute)),
+            chunks: RateLimiter::keyed(quota(chunks_per_minute)),
             file_chunks,
             max_pending_push: max_unauthenticated_push_per_address.max(1),
             pending_push: Mutex::default(),
@@ -97,6 +102,7 @@ impl RateLimits {
     pub fn prune(&self) {
         self.auth.retain_recent();
         self.general.retain_recent();
+        self.chunks.retain_recent();
         if let Some(file_chunks) = &self.file_chunks {
             file_chunks.retain_recent();
         }
@@ -214,6 +220,15 @@ fn is_sensitive(method: &Method, path: &str) -> bool {
             .is_some_and(|rest| rest.ends_with("/join")))
 }
 
+/// Uploading or downloading one chunk of a file: `/v1/blobs/{id}/chunks/{n}`.
+fn is_file_chunk(method: &Method, path: &str) -> bool {
+    (method == Method::PUT || method == Method::GET)
+        && path.strip_prefix("/v1/blobs/").is_some_and(|rest| {
+            rest.split_once("/chunks/")
+                .is_some_and(|(id, n)| !id.contains('/') && !n.is_empty() && !n.contains('/'))
+        })
+}
+
 /// The address a client is limited as. An IPv6 user typically controls a whole
 /// /64, so limiting single addresses would let them rotate past any limit.
 fn bucket(ip: IpAddr) -> IpAddr {
@@ -278,6 +293,8 @@ pub async fn rate_limit(State(state): State<AppState>, mut req: Request, next: N
     }
     let (limiter, ip) = if is_sensitive(req.method(), req.uri().path()) {
         (&state.limits.auth, coarse_bucket(ip))
+    } else if is_file_chunk(req.method(), req.uri().path()) {
+        (&state.limits.chunks, bucket(ip))
     } else {
         (&state.limits.general, bucket(ip))
     };
@@ -325,7 +342,7 @@ mod tests {
 
     #[tokio::test]
     async fn file_chunks_wait_their_turn_per_account() {
-        let limits = RateLimits::new(1, 1, 50, 1);
+        let limits = RateLimits::new(1, 1, 1, 50, 1);
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
         let start = std::time::Instant::now();
         for _ in 0..FILE_CHUNK_BURST {
@@ -349,9 +366,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn file_chunks_are_told_apart() {
+        let chunk = "/v1/blobs/0b0c/chunks/3";
+        assert!(is_file_chunk(&Method::PUT, chunk));
+        assert!(is_file_chunk(&Method::GET, chunk));
+        assert!(!is_file_chunk(&Method::DELETE, chunk));
+        for path in [
+            "/v1/blobs/0b0c",
+            "/v1/blobs/0b0c/chunks/",
+            "/v1/blobs/0b0c/chunks/3/more",
+            "/v1/blobs/a/b/chunks/3",
+            "/v1/devices/x/blobs",
+        ] {
+            assert!(!is_file_chunk(&Method::PUT, path), "{path}");
+        }
+    }
+
     #[tokio::test]
     async fn file_chunks_go_at_once_without_a_rate() {
-        let limits = RateLimits::new(1, 1, 0, 1);
+        let limits = RateLimits::new(1, 1, 1, 0, 1);
         let a = Uuid::new_v4();
         let start = std::time::Instant::now();
         for _ in 0..FILE_CHUNK_BURST * 4 {
