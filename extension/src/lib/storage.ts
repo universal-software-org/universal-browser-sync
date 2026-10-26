@@ -17,6 +17,7 @@ import {
   fileTransfersItem,
   lastSyncItem,
   receiveFilesItem,
+  receivedFilesItem,
 } from './page-state';
 
 import type { Cursor } from '@/sync/engine';
@@ -33,6 +34,7 @@ export {
   fileTransfersItem,
   lastSyncItem,
   receiveFilesItem,
+  receivedFilesItem,
   signOutNoticeItem,
 } from './page-state';
 
@@ -117,6 +119,7 @@ export async function clearAccountData(): Promise<void> {
     persistedKeyItem,
     staySignedInItem,
     receiveFilesItem,
+    receivedFilesItem,
     pendingFilesItem,
     fileTransfersItem,
   ]);

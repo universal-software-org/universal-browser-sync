@@ -85,7 +85,9 @@ changed since. If the server can't be reached, they show the last copy.
 - **Files** are limited to 25 MiB each unless the server allows more (at most
   2 GiB), and go to the Downloads folder only. On Firefox, the popup's file
   picker would close the popup, so **Choose files…** opens the settings
-  page's Files tab instead.
+  page's Files tab instead. Firefox for Android can't save files from an
+  extension's background, so a received file opens a **Received files** page
+  instead, with a **Save** button for each file.
 - Firefox's handling of long-lived WebSockets in MV3 background scripts has
   not been verified; if the push channel is suspended, the five-minute
   background sync still catches up.

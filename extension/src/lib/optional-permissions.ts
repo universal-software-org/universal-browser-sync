@@ -4,6 +4,8 @@
 // cannot click a prompt; there `contains` is simply always true.)
 import { browser } from 'wxt/browser';
 
+import { isAndroid } from './platform';
+
 export type OptionalPermission = 'history' | 'bookmarks';
 
 export const OPTIONAL_PERMISSIONS: readonly OptionalPermission[] = ['history', 'bookmarks'];
@@ -23,11 +25,5 @@ export async function hasPermission(name: OptionalPermission): Promise<boolean> 
  */
 export async function availableCollections(): Promise<Set<OptionalPermission>> {
   const present = OPTIONAL_PERMISSIONS.filter((name) => browser[name] !== undefined);
-  let android = false;
-  try {
-    android = (await browser.runtime.getPlatformInfo()).os === 'android';
-  } catch {
-    // Unknown platform: offer everything, as on desktop.
-  }
-  return new Set(android ? present : OPTIONAL_PERMISSIONS);
+  return new Set((await isAndroid()) ? present : OPTIONAL_PERMISSIONS);
 }

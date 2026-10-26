@@ -5,6 +5,7 @@ import { browser } from 'wxt/browser';
 import { type SignedInStatus, send } from '@/lib/messages';
 import { historyWindowMs } from '@/collections/history';
 import { accountLimitsItem, lastSyncItem, receiveFilesItem } from '@/lib/page-state';
+import { isAndroid } from '@/lib/platform';
 import type { CollectionSettings } from '@/lib/storage';
 import { Form } from '@/ui/components';
 import { errorMessage, useAsync, useBusy, useStorageItem } from '@/ui/hooks';
@@ -150,6 +151,7 @@ export function ReceiveFiles() {
   // Unknown until the limits are first fetched (the Usage section asks).
   const known = (limits?.fetchedAt ?? 0) > 0;
   const off = known && maxFileBytes <= 0;
+  const android = useAsync(isAndroid).value ?? false;
 
   const toggle = async (box: HTMLInputElement) => {
     const on = box.checked;
@@ -157,13 +159,14 @@ export function ReceiveFiles() {
     setBusy(true);
     setClicked(on);
     try {
-      // permissions.request must be the first await, inside the click's user gesture.
-      if (on && !(await browser.permissions.request({ permissions: ['downloads'] }))) {
+      // permissions.request must be the first await, inside the click's user gesture. On Android
+      // files are saved from a page instead, which needs no permission.
+      if (on && !android && !(await browser.permissions.request({ permissions: ['downloads'] }))) {
         throw new Error('Permission to save downloads was denied');
       }
       await send('setReceiveFiles', { enabled: on });
       // Given back when turned off; development builds list it as required, so that is refused.
-      if (!on) await browser.permissions.remove({ permissions: ['downloads'] }).catch(() => false);
+      if (!on && !android) await browser.permissions.remove({ permissions: ['downloads'] }).catch(() => false);
     } catch (err) {
       box.checked = !on;
       setError(errorMessage(err));
@@ -190,8 +193,9 @@ export function ReceiveFiles() {
       ) : (
         <div class="muted">
           {`Your other devices can send files${maxFileBytes > 0 ? ` up to ${formatSize(maxFileBytes)}` : ''} here. `}
-          They're saved to your Downloads folder as soon as they arrive, so only turn this on if you trust all your
-          signed-in devices.
+          {android
+            ? "Each one opens in a page where you save it, so you choose what's kept."
+            : "They're saved to your Downloads folder as soon as they arrive, so only turn this on if you trust all your signed-in devices."}
         </div>
       )}
       <div class="error" role="alert">

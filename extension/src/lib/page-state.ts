@@ -70,6 +70,26 @@ export const devicesItem = storage.defineItem<DeviceInfo[]>('local:devices', { f
 /** This device lets the account's other devices send it files, saved straight to Downloads. */
 export const receiveFilesItem = storage.defineItem<boolean>('local:receiveFiles', { fallback: false });
 
+/**
+ * A received file waiting in the inbox (see `lib/file-store.ts`) for the user to save it, where
+ * the extension can't save to Downloads itself (Firefox for Android has no downloads API).
+ */
+export interface ReceivedFile {
+  /** The file command's ID, which keys its chunks in the inbox. */
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  chunks: number;
+  senderName: string;
+  /** When it arrived (ms). */
+  at: number;
+  /** The Save link was tapped; it is forgotten the next time the page opens. */
+  saved?: true;
+}
+
+export const receivedFilesItem = storage.defineItem<ReceivedFile[]>('local:receivedFiles', { fallback: [] });
+
 /** A file this device is sending, or sent this browser session. */
 export interface FileTransfer {
   /** The file's entry in the outbox (see `lib/file-store.ts`), kept until it is sent. */

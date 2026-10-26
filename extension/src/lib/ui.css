@@ -120,7 +120,8 @@ input {
   border-radius: 6px;
   padding: 6px 8px;
 }
-button {
+button,
+a.button {
   font: inherit;
   cursor: pointer;
   border-radius: 6px;
@@ -133,7 +134,9 @@ button.danger {
   border-color: var(--error);
   color: var(--error);
 }
-button.primary {
+button.primary,
+a.button.primary {
+  text-decoration: none;
   background: var(--accent);
   border-color: var(--accent);
   color: var(--on-accent);

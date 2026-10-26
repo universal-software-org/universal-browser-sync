@@ -142,9 +142,10 @@ export class FileReceiver {
       enabled(): Promise<boolean>;
       /**
        * Saves the file whose decrypted chunks are in the inbox under `command.id`, resolving once
-       * it is on disk (the chunks are removed after).
+       * it is on disk (the chunks are removed after). `kept`: the chunks stay in the inbox for a
+       * page to save, where the extension can't save files itself.
        */
-      save(command: FileCommand, chunks: number): Promise<void>;
+      save(command: FileCommand, chunks: number): Promise<void | 'kept'>;
     },
   ) {}
 
@@ -197,9 +198,9 @@ export class FileReceiver {
       } finally {
         fileKey.free();
       }
-      await this.deps.save(command, chunks);
+      const kept = (await this.deps.save(command, chunks)) === 'kept';
       await this.deps.api.deleteBlob(command.blobId).catch(() => {});
-      await removeInboxFile(command.id);
+      if (!kept) await removeInboxFile(command.id);
       await this.remove(entry);
       return 'saved';
     } catch (err) {

@@ -9,6 +9,7 @@ import { type DeviceInfo, UNNAMED_DEVICE, openDevices } from '@/lib/device-meta'
 import { coalesce } from '@/lib/coalesce';
 import { outboxEntry, removeFromOutbox } from '@/lib/file-store';
 import type { Handlers } from '@/lib/messages';
+import { isAndroid } from '@/lib/platform';
 import { type FileTransfer, fileTransfersItem, receiveFilesItem } from '@/lib/page-state';
 import {
   accountItem,
@@ -28,7 +29,7 @@ import { AccountManager, type BrowserName, NotUnlockedError } from './account';
 import { BrowseCache } from './browse';
 import { JoinFlow, OfferFlow } from './pairing';
 import { PushChannel } from './push';
-import { canDownload, saveReceivedFile } from './downloads';
+import { canReceiveFiles, offerReceivedFile, saveReceivedFile } from './downloads';
 import { checkServer } from './server';
 import { Syncer } from './sync';
 import { wipeLocalData } from './wipe';
@@ -347,7 +348,7 @@ export class Controller {
         return outcome === 'queued' ? { queued: true } : {};
       },
       setReceiveFiles: async ({ enabled }) => {
-        if (enabled && !canDownload()) throw new Error('This browser doesn’t let extensions save files');
+        if (enabled && !(await canReceiveFiles())) throw new Error('This browser doesn’t let extensions save files');
         await this.setReceiveFiles(enabled);
         return {};
       },
@@ -502,12 +503,16 @@ export class Controller {
       key,
       deviceId: account.deviceId,
       pending: pendingFilesItem,
-      enabled: async () => canDownload() && (await receiveFilesItem.getValue()),
+      enabled: async () => (await canReceiveFiles()) && (await receiveFilesItem.getValue()),
       save: (command, chunks) => this.saveReceivedFile(command, chunks),
     });
   }
 
-  private async saveReceivedFile(command: FileCommand, chunks: number): Promise<void> {
+  private async saveReceivedFile(command: FileCommand, chunks: number): Promise<void | 'kept'> {
+    if (await isAndroid()) {
+      await offerReceivedFile(command, chunks);
+      return 'kept';
+    }
     const downloadId = await saveReceivedFile(command, chunks);
     await browser.notifications
       ?.create(`${FILE_NOTIFICATION_PREFIX}${downloadId}`, {

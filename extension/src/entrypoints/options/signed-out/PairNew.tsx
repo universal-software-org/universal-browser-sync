@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { browser } from 'wxt/browser';
 
 import { send } from '@/lib/messages';
 import { parsePairingLink } from '@/lib/pairing-link';
+import { isAndroid } from '@/lib/platform';
 import { readQrFromImage, scanQr } from '@/lib/qr-scan';
 import { Form } from '@/ui/components';
 import { errorMessage, useBusy, usePoll } from '@/ui/hooks';
@@ -65,10 +65,7 @@ function PairForm({ onOffer }: { onOffer: (login: string, from: string) => void 
   };
 
   useEffect(() => {
-    browser.runtime.getPlatformInfo().then(
-      (info) => info.os === 'android' && setPhotoOnly(true),
-      () => undefined,
-    );
+    void isAndroid().then((android) => android && setPhotoOnly(true));
   }, []);
 
   const scanned = (text: string) => {

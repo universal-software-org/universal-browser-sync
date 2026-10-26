@@ -4,9 +4,11 @@ import { fakeBrowser } from 'wxt/testing/fake-browser';
 
 import { Controller } from '@/background/controller';
 import { wipeLocalData } from '@/background/wipe';
+import { inboxFile } from '@/lib/file-store';
 import { availableCollections } from '@/lib/optional-permissions';
-import { accountItem } from '@/lib/storage';
+import { accountItem, receivedFilesItem } from '@/lib/storage';
 import { sendTab } from '@/sync/commands';
+import { sendFile } from '@/sync/files';
 
 import { PASSPHRASE, addDevice, serverUrl, uniqueLogin } from './helpers';
 
@@ -58,6 +60,31 @@ describe('on a mobile browser', () => {
     await controller.processCommands();
     const tabs = await fakeBrowser.tabs.query({ url: 'https://example.com/sent' });
     expect(tabs).toEqual([expect.objectContaining({ active: true })]);
+  });
+
+  it('keeps a received file for the received page to save, and shows the page', async () => {
+    const login = uniqueLogin();
+    const controller = new Controller('firefox');
+    await controller.account.signup({ serverUrl: serverUrl(), login, passphrase: PASSPHRASE, deviceName: 'Phone' });
+    const other = await addDevice({ login });
+    const { deviceId } = (await accountItem.getValue())!;
+    asMobile();
+    await controller.handlers().setReceiveFiles({ type: 'setReceiveFiles', enabled: true });
+    const data = new TextEncoder().encode('hello phone');
+    await sendFile(other.client, other.key, { deviceId: other.deviceId, deviceName: 'Desktop' }, deviceId, {
+      blob: new Blob([data]),
+      name: 'notes.txt',
+      type: 'text/plain',
+    });
+
+    await controller.processCommands();
+    await controller.receiveFiles();
+    const [received] = await receivedFilesItem.getValue();
+    expect(received).toMatchObject({ name: 'notes.txt', size: data.length, chunks: 1, senderName: 'Desktop' });
+    const file = await inboxFile(received!.id, 1, 'text/plain');
+    expect(new Uint8Array(await file!.arrayBuffer())).toEqual(data);
+    const page = await fakeBrowser.tabs.query({ url: fakeBrowser.runtime.getURL('/received.html') });
+    expect(page).toEqual([expect.objectContaining({ active: true })]);
   });
 
   it('has nothing to wipe without bookmarks and history', async () => {

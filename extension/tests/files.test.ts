@@ -30,7 +30,10 @@ const outgoing = (data: Uint8Array, name = 'report.pdf') => ({
 });
 
 /** A receiving device: commands go to its file inbox, and saving records each file's bytes. */
-function receiver(device: TestDevice, opts: { enabled?: boolean; api?: FileApi; failSave?: boolean } = {}) {
+function receiver(
+  device: TestDevice,
+  opts: { enabled?: boolean; api?: FileApi; failSave?: boolean; keep?: boolean } = {},
+) {
   const pending = memoryItem<PendingFile[]>([]);
   const saved: { command: FileCommand; data: Uint8Array }[] = [];
   const files = new FileReceiver({
@@ -43,6 +46,7 @@ function receiver(device: TestDevice, opts: { enabled?: boolean; api?: FileApi; 
       if (opts.failSave) throw new Error('disk full');
       const file = await inboxFile(command.id, chunks, command.mime);
       saved.push({ command, data: new Uint8Array(await file!.arrayBuffer()) });
+      if (opts.keep) return 'kept';
     },
   });
   const commands = new CommandProcessor({
@@ -99,6 +103,21 @@ describe('sending files through the real server', () => {
     const blobId = r.saved[0]!.command.blobId;
     expect(await b.client.getBlobChunk(blobId, 0).catch((e: unknown) => (e as ApiError).status)).toBe(404);
     expect(await inboxFile(r.saved[0]!.command.id, 3, '')).toBeNull();
+  });
+
+  it('leaves a file it keeps in the inbox, for a page to save, and still deletes it from the server', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    const data = bytes(1000);
+    await sendFile(a.client, a.key, sender(a), b.deviceId, outgoing(data));
+    const r = receiver(b, { keep: true });
+    await r.commands.process();
+    expect(await r.files.process()).toEqual({ saved: 1, dropped: 0, waiting: 0 });
+    expect(await r.pending.getValue()).toEqual([]);
+    const { id, blobId } = r.saved[0]!.command;
+    expect(await b.client.getBlobChunk(blobId, 0).catch((e: unknown) => (e as ApiError).status)).toBe(404);
+    const kept = await inboxFile(id, 1, '');
+    expect(new Uint8Array(await kept!.arrayBuffer())).toEqual(data);
   });
 
   it('sends an empty file', async () => {
