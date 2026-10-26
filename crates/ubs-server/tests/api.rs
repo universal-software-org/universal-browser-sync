@@ -1784,9 +1784,16 @@ async fn files(dbs: &Databases) {
     let data: Vec<u8> = (0..2 * ubs_proto::FILE_CHUNK_LEN as usize + 123)
         .map(|i| (i % 251) as u8)
         .collect();
-    a.send_file(&b.device_id, "photo.jpg", "image/jpeg", &data, "laptop")
-        .await
-        .unwrap();
+    a.send_file(
+        &b.device_id,
+        "photo.jpg",
+        "image/jpeg",
+        data.len() as u64,
+        &data[..],
+        "laptop",
+    )
+    .await
+    .unwrap();
     assert!(
         used_bytes(&srv.db, login).await > before + data.len() as i64,
         "the waiting file counts against the quota"
@@ -1830,7 +1837,9 @@ async fn files(dbs: &Databases) {
             .code(),
         Some("not_found")
     );
-    assert_eq!(b.receive_file(&file).await.unwrap(), data);
+    let mut received = Vec::new();
+    b.receive_file(&file, &mut received).await.unwrap();
+    assert_eq!(received, data);
     assert_eq!(
         used_bytes(&srv.db, login).await,
         before,
@@ -1848,14 +1857,34 @@ async fn files(dbs: &Databases) {
     );
 
     // An empty file is one empty chunk.
-    a.send_file(&b.device_id, "empty.txt", "text/plain", &[], "laptop")
-        .await
-        .unwrap();
+    a.send_file(
+        &b.device_id,
+        "empty.txt",
+        "text/plain",
+        0,
+        &[][..],
+        "laptop",
+    )
+    .await
+    .unwrap();
     let inbox = b.receive_commands().await.unwrap();
     let Some((_, Ok(ubs_client::DeviceCommand::File(empty)))) = inbox.last() else {
         panic!("no empty file arrived");
     };
-    assert_eq!(b.receive_file(empty).await.unwrap(), Vec::<u8>::new());
+    let mut received = Vec::new();
+    b.receive_file(empty, &mut received).await.unwrap();
+    assert!(received.is_empty());
+
+    // A file that turns out shorter than its size fails, and its upload is deleted.
+    let before = used_bytes(&srv.db, login).await;
+    let short = vec![1u8; ubs_proto::FILE_CHUNK_LEN as usize + 10];
+    let size = 2 * ubs_proto::FILE_CHUNK_LEN;
+    let sent = a
+        .send_file(&b.device_id, "short.bin", "", size, &short[..], "laptop")
+        .await;
+    assert!(matches!(sent, Err(ubs_client::ClientError::Io(_))));
+    assert_eq!(used_bytes(&srv.db, login).await, before);
+    assert!(blob_dirs().is_empty());
 
     // Unfinished uploads expire within the hour, and purging gives their storage back.
     let half = a.client.create_blob(&b.device_id, 2_000_000).await.unwrap();

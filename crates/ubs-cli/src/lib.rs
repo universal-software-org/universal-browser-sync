@@ -10,6 +10,7 @@ use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use ubs_crypto::pairing::{PairingChannel, PairingCode, PairingKeypair, Role};
 use ubs_crypto::{
     AccountKey, FileKey, KdfParams as CryptoKdf, LoginKeys, RecoveryKey, derive_login_keys,
@@ -40,6 +41,9 @@ pub enum ClientError {
     Cbor(String),
     #[error(transparent)]
     Crypto(#[from] ubs_crypto::Error),
+    /// Reading a file to send, or writing one received.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
     #[error("protocol violation: {0}")]
     Protocol(&'static str),
     /// Checked locally, before anything was sent.
@@ -818,43 +822,73 @@ impl Session {
         self.client.send_command(target_device, payload).await
     }
 
-    /// Seals `data` in chunks under a new key, uploads it for `target_device`, and
-    /// sends that device a command naming it.
+    /// Seals `size` bytes from `data` in chunks under a new key, uploads them for
+    /// `target_device`, and sends that device a command naming the file. Chunks
+    /// are read one at a time, so the file is never all in memory. If anything
+    /// fails, the upload is deleted rather than left to expire.
     pub async fn send_file(
         &self,
         target_device: &str,
         name: &str,
         mime: &str,
-        data: &[u8],
+        size: u64,
+        mut data: impl AsyncRead + Unpin,
         sender_name: &str,
     ) -> Result<CommandCreated> {
         let key = FileKey::generate();
-        let blob = self
-            .client
-            .create_blob(target_device, data.len() as u64)
-            .await?;
-        let chunks: Vec<&[u8]> = if data.is_empty() {
-            vec![&[]]
-        } else {
-            data.chunks(FILE_CHUNK_LEN as usize).collect()
-        };
-        if chunks.len() as u64 != blob.chunks {
+        let blob = self.client.create_blob(target_device, size).await?;
+        let sent = self
+            .upload_file(
+                &key,
+                &blob,
+                target_device,
+                name,
+                mime,
+                size,
+                &mut data,
+                sender_name,
+            )
+            .await;
+        if sent.is_err() {
+            let _ = self.client.delete_blob(&blob.id).await;
+        }
+        sent
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn upload_file(
+        &self,
+        key: &FileKey,
+        blob: &BlobCreated,
+        target_device: &str,
+        name: &str,
+        mime: &str,
+        size: u64,
+        data: &mut (impl AsyncRead + Unpin),
+        sender_name: &str,
+    ) -> Result<CommandCreated> {
+        let chunks = file_chunk_count(size);
+        if chunks != blob.chunks {
             return Err(ClientError::Protocol(
                 "the server counts chunks differently",
             ));
         }
-        for (index, chunk) in chunks.iter().enumerate() {
-            let last = index + 1 == chunks.len();
+        let mut chunk = Vec::with_capacity(FILE_CHUNK_LEN as usize);
+        for index in 0..chunks {
+            let len = (size - index * FILE_CHUNK_LEN).min(FILE_CHUNK_LEN) as usize;
+            chunk.resize(len, 0);
+            data.read_exact(&mut chunk).await?;
+            let last = index + 1 == chunks;
             let index =
                 u32::try_from(index).map_err(|_| ClientError::Protocol("too many chunks"))?;
-            let sealed = key.seal_chunk(&blob.id, index, last, chunk);
+            let sealed = key.seal_chunk(&blob.id, index, last, &chunk);
             self.client.put_blob_chunk(&blob.id, index, sealed).await?;
         }
         let command = DeviceCommand::File(SentFile {
             id: uuid::Uuid::new_v4().to_string(),
-            blob_id: blob.id,
+            blob_id: blob.id.clone(),
             name: name.into(),
-            size: data.len() as u64,
+            size,
             mime: mime.into(),
             key: STANDARD.encode(key.as_bytes()),
             sender_device_id: self.device_id.clone(),
@@ -864,29 +898,41 @@ impl Session {
         self.send_command(target_device, &command).await
     }
 
-    /// Downloads and opens a file sent to this device, then deletes it from the server.
-    pub async fn receive_file(&self, file: &SentFile) -> Result<Vec<u8>> {
+    /// Downloads and opens a file sent to this device into `out`, one chunk at
+    /// a time, then deletes it from the server. On an error, `out` may hold
+    /// part of the file.
+    pub async fn receive_file(
+        &self,
+        file: &SentFile,
+        mut out: impl AsyncWrite + Unpin,
+    ) -> Result<()> {
         let key = FileKey::from_slice(
             &STANDARD
                 .decode(&file.key)
                 .map_err(|_| ClientError::Protocol("bad file key"))?,
         )?;
         let chunks = file_chunk_count(file.size);
-        let mut data = Vec::with_capacity(file.size as usize);
+        let mut written = 0u64;
         for index in 0..chunks {
             let index =
                 u32::try_from(index).map_err(|_| ClientError::Protocol("too many chunks"))?;
             let sealed = self.client.get_blob_chunk(&file.blob_id, index).await?;
             let last = u64::from(index) + 1 == chunks;
-            data.extend(key.open_chunk(&file.blob_id, index, last, &sealed)?);
+            let plain = key.open_chunk(&file.blob_id, index, last, &sealed)?;
+            written += plain.len() as u64;
+            if written > file.size {
+                break;
+            }
+            out.write_all(&plain).await?;
         }
-        if data.len() as u64 != file.size {
+        if written != file.size {
             return Err(ClientError::Protocol(
                 "the file is not the size it was sent as",
             ));
         }
+        out.flush().await?;
         self.client.delete_blob(&file.blob_id).await?;
-        Ok(data)
+        Ok(())
     }
 
     /// Fetches this device's commands and decrypts each one. Commands encrypted

@@ -342,10 +342,12 @@ async fn main() -> anyhow::Result<()> {
                 .context("not a file")?
                 .to_string_lossy()
                 .into_owned();
-            let data = std::fs::read(&path)?;
+            let file = tokio::fs::File::open(&path).await?;
+            let size = file.metadata().await?.len();
+            let reader = tokio::io::BufReader::new(file);
             println!(
                 "{}",
-                s.send_file(&device, &name, &mime, &data, "ubs-cli")
+                s.send_file(&device, &name, &mime, size, reader, "ubs-cli")
                     .await?
                     .id
             );
@@ -372,12 +374,21 @@ async fn main() -> anyhow::Result<()> {
                             command.id, file.sender_name, file.name, file.size
                         );
                         if let Some(dir) = &save_to {
-                            let data = s.receive_file(&file).await?;
                             // Only the last path component: the name comes from another device.
                             let name = std::path::Path::new(&file.name)
                                 .file_name()
                                 .context("the file has no usable name")?;
-                            std::fs::write(dir.join(name), data)?;
+                            // Written beside its final name, which it takes only once whole.
+                            let part = dir.join(format!(".{}.part", name.to_string_lossy()));
+                            let mut out =
+                                tokio::io::BufWriter::new(tokio::fs::File::create(&part).await?);
+                            if let Err(e) = s.receive_file(&file, &mut out).await {
+                                drop(out);
+                                let _ = tokio::fs::remove_file(&part).await;
+                                return Err(e.into());
+                            }
+                            out.into_inner().sync_all().await?;
+                            tokio::fs::rename(&part, dir.join(name)).await?;
                         }
                     }
                     Ok(DeviceCommand::Receipt(receipt)) => println!(

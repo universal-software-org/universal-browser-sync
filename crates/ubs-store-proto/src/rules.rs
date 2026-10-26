@@ -54,8 +54,9 @@ impl AccountLimits {
     }
 }
 
-/// The largest `max_file_bytes` a server or account may have. Receivers build the whole file
-/// before saving it, and 2 GiB stays clear of 32-bit sizes in browsers' download code.
+/// The largest `max_file_bytes` a server or account may have: a cap chosen to stay clear of
+/// 32-bit sizes in browsers' download code, not a limit of the protocol or the server, which
+/// keep one chunk in memory at a time. The server and CLI are tested at 2 GiB.
 pub const MAX_FILE_BYTES_CEILING: i64 = 2 * 1024 * 1024 * 1024;
 
 /// What a file of `size` bytes charges against the quota while it waits: its sealed chunks,
