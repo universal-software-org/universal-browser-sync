@@ -1,7 +1,23 @@
+import { resolve } from 'node:path';
 import { defineConfig } from 'wxt';
 
 export default defineConfig({
   srcDir: 'src',
+  // Firefox reviewers rebuild from the sources zip, and the WebAssembly comes from the
+  // Rust workspace beside this folder: zip from the repository root, so the zip holds
+  // `crates/`, the workspace manifest and lock file, and `extension/`. Built output is
+  // left out, so what is reviewed is what gets built.
+  zip: {
+    sourcesRoot: resolve(import.meta.dirname, '..'),
+    includeSources: ['Cargo.toml', 'Cargo.lock', 'LICENSE*', 'NOTICE', 'crates/**', 'extension/**'],
+    excludeSources: [
+      '**/target/**',
+      'extension/src/wasm/**',
+      'extension/public/ubs_wasm_bg.wasm',
+      'extension/test-results/**',
+      'extension/playwright-report/**',
+    ],
+  },
   // The pages are Preact components; Vite's Oxc transform compiles their JSX.
   vite: () => ({ oxc: { jsx: { runtime: 'automatic', importSource: 'preact' } } }),
   manifest: ({ mode, browser }) => ({
