@@ -38,7 +38,7 @@ pub enum ClientModel {
     /// then the account keys, device list and commands are fetched. Push
     /// `Changed` syncs everything; a reconnect fetches commands twice.
     Full,
-    /// The extension at `aefe9d6`. A local change syncs only its collection and uploads first, pulling
+    /// The extension in early October 2026. A local change syncs only its collection and uploads first, pulling
     /// only on a 412; push `Changed` pulls only the named collections; the
     /// account keys, device list and commands are fetched on full syncs only.
     Targeted,
@@ -69,6 +69,10 @@ pub struct Behaviour {
     pub history_visit: f64,
     pub bookmark_change: f64,
     pub send_tab: f64,
+    /// Mean seconds between files a device sends; 0 sends none.
+    pub send_file: f64,
+    /// File sizes are spread evenly on a log scale from `MIN_FILE` to this.
+    pub max_file_bytes: u64,
 }
 
 impl Behaviour {
@@ -76,6 +80,19 @@ impl Behaviour {
         Duration::from_secs_f64(secs / self.speed)
     }
 }
+
+/// The smallest file sent: a screenshot or a short document.
+const MIN_FILE: u64 = 16 * 1024;
+
+/// The first byte of a command's payload says what it stands for. The server
+/// can't read payloads, so the simulation keeps what it needs in them.
+const TAB: u8 = b'T';
+const FILE: u8 = b'F';
+const RECEIPT: u8 = b'R';
+/// Payload lengths close to the extension's sealed commands.
+const TAB_COMMAND_LEN: usize = 200;
+const FILE_COMMAND_LEN: usize = 400;
+const RECEIPT_COMMAND_LEN: usize = 250;
 
 /// State every device shares.
 pub struct Shared {
@@ -89,6 +106,10 @@ pub struct Shared {
     pub stop: watch::Receiver<bool>,
     /// Bumped to make every device drop and reopen its push channel at once.
     pub storm: watch::Receiver<u64>,
+    /// Commands carry when their file started uploading, as time since this.
+    epoch: Instant,
+    /// Random bytes as long as the largest sealed chunk; every chunk is a prefix.
+    chunk: Vec<u8>,
 }
 
 impl Shared {
@@ -97,6 +118,12 @@ impl Shared {
         stop: watch::Receiver<bool>,
         storm: watch::Receiver<u64>,
     ) -> Self {
+        let mut rng = Rng::new();
+        let len = (ubs_proto::FILE_CHUNK_LEN + ubs_proto::FILE_CHUNK_OVERHEAD) as usize;
+        let chunk = (0..len.div_ceil(8))
+            .flat_map(|_| rng.next_f64().to_bits().to_le_bytes())
+            .take(len)
+            .collect();
         Shared {
             stats: Stats::default(),
             behaviour,
@@ -105,6 +132,8 @@ impl Shared {
             storm_recovered: AtomicUsize::new(0),
             stop,
             storm,
+            epoch: Instant::now(),
+            chunk,
         }
     }
 
@@ -173,6 +202,149 @@ impl Rng {
     fn exp(&mut self, mean: Duration) -> Duration {
         mean.mul_f64(-(1.0 - self.next_f64()).ln())
     }
+
+    /// A size spread evenly on a log scale over `min..=max`, so most files
+    /// are small and a few are near the limit.
+    fn log_uniform(&mut self, min: u64, max: u64) -> u64 {
+        let (lo, hi) = ((min as f64).ln(), (max.max(min) as f64).ln());
+        (lo + (hi - lo) * self.next_f64()).exp() as u64
+    }
+}
+
+/// Runs one request, recording its latency and outcome. A 503 means the
+/// server asked to retry in two seconds, which the extension honours.
+async fn timed<T>(
+    stats: &Stats,
+    op: &'static str,
+    request: impl Future<Output = Result<T, ClientError>>,
+) -> Result<T, ClientError> {
+    let start = Instant::now();
+    let result = request.await;
+    match &result {
+        Ok(_) => stats.record(op, start.elapsed(), "ok"),
+        Err(e) => {
+            let outcome = outcome(e);
+            stats.record(op, start.elapsed(), &outcome);
+            if outcome == "transport" {
+                stats.error(op, format!("{e:#}"));
+            }
+            if outcome == "503" {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+    }
+    result
+}
+
+/// A command payload: its kind, then `fields`, padded with random bytes to `len`.
+fn command(kind: u8, fields: &[&[u8]], len: usize, rng: &mut Rng) -> Vec<u8> {
+    let mut payload = vec![kind];
+    for f in fields {
+        payload.extend_from_slice(f);
+    }
+    while payload.len() < len {
+        payload.extend_from_slice(&rng.next_f64().to_bits().to_le_bytes());
+    }
+    payload.truncate(len);
+    payload
+}
+
+/// Microseconds since `epoch`, as carried in a command.
+fn stamp(shared: &Shared, at: Instant) -> [u8; 8] {
+    (at.duration_since(shared.epoch).as_micros() as u64).to_le_bytes()
+}
+
+fn since_stamp(shared: &Shared, bytes: &[u8]) -> Option<Duration> {
+    let micros = u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?);
+    let at = shared.epoch + Duration::from_micros(micros);
+    Some(Instant::now().saturating_duration_since(at))
+}
+
+/// What the extension's `sendFile` does: reserve a blob, upload its sealed
+/// chunks one after another, then send the target a command naming it. Runs
+/// beside the device's syncs, as the extension's upload does.
+async fn send_file(client: Client, shared: Arc<Shared>, to: Uuid, size: u64) {
+    let stats = &shared.stats;
+    let start = Instant::now();
+    let Ok(blob) = timed(
+        stats,
+        "file-create",
+        client.create_blob(&to.to_string(), size),
+    )
+    .await
+    else {
+        return;
+    };
+    for n in 0..blob.chunks {
+        let len = ubs_proto::sealed_chunk_len(size, n).expect("chunk within the file") as usize;
+        let sealed = shared.chunk[..len].to_vec();
+        if timed(
+            stats,
+            "file-chunk-put",
+            client.put_blob_chunk(&blob.id, n as u32, sealed),
+        )
+        .await
+        .is_err()
+        {
+            let _ = timed(stats, "file-delete", client.delete_blob(&blob.id)).await;
+            return;
+        }
+    }
+    let id = Uuid::parse_str(&blob.id).expect("blob id is a UUID");
+    let payload = command(
+        FILE,
+        &[id.as_bytes(), &size.to_le_bytes(), &stamp(&shared, start)],
+        FILE_COMMAND_LEN,
+        &mut Rng::new(),
+    );
+    if timed(
+        stats,
+        "command-send",
+        client.send_command(&to.to_string(), payload),
+    )
+    .await
+    .is_ok()
+    {
+        stats.latency("file-upload", start.elapsed());
+    }
+}
+
+/// What the extension's `FileReceiver` does with one file: download its
+/// chunks one after another, delete the blob, and tell the sender it is saved.
+async fn receive_file(client: Client, shared: Arc<Shared>, payload: Vec<u8>, sender: String) {
+    let stats = &shared.stats;
+    let (Some(id), Some(size)) = (
+        payload.get(1..17).and_then(|b| Uuid::from_slice(b).ok()),
+        payload
+            .get(17..25)
+            .map(|b| u64::from_le_bytes(b.try_into().expect("eight bytes"))),
+    ) else {
+        return;
+    };
+    let blob = id.to_string();
+    for n in 0..ubs_proto::file_chunk_count(size) {
+        if timed(
+            stats,
+            "file-chunk-get",
+            client.get_blob_chunk(&blob, n as u32),
+        )
+        .await
+        .is_err()
+        {
+            return;
+        }
+    }
+    let _ = timed(stats, "file-delete", client.delete_blob(&blob)).await;
+    if let Some(took) = payload.get(25..33).and_then(|b| since_stamp(&shared, b)) {
+        stats.latency("file-delivery", took);
+    }
+    let receipt = command(
+        RECEIPT,
+        &[&[FILE], payload.get(25..33).unwrap_or(&[0; 8])],
+        RECEIPT_COMMAND_LEN,
+        &mut Rng::new(),
+    );
+    let _ = timed(stats, "receipt-send", client.send_command(&sender, receipt)).await;
 }
 
 type Ws = WebSocketStream<TcpStream>;
@@ -248,30 +420,17 @@ impl Device {
         true
     }
 
-    /// Runs one request, recording its latency and outcome. A 503 means the
-    /// server asked to retry in two seconds, which the extension honours.
+    /// [`timed`], noting a move to another cell for the loop to follow.
     async fn timed<T>(
         &self,
         op: &'static str,
         request: impl Future<Output = Result<T, ClientError>>,
     ) -> Result<T, ClientError> {
-        let start = Instant::now();
-        let result = request.await;
-        match &result {
-            Ok(_) => self.shared.stats.record(op, start.elapsed(), "ok"),
-            Err(e) => {
-                let outcome = outcome(e);
-                self.shared.stats.record(op, start.elapsed(), &outcome);
-                if outcome == "transport" {
-                    self.shared.stats.error(op, format!("{e:#}"));
-                }
-                if outcome == "503" {
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                }
-                if let Some(cell) = e.moved_to() {
-                    *self.moved_to.lock().expect("moved lock") = Some(cell.to_owned());
-                }
-            }
+        let result = timed(&self.shared.stats, op, request).await;
+        if let Err(e) = &result
+            && let Some(cell) = e.moved_to()
+        {
+            *self.moved_to.lock().expect("moved lock") = Some(cell.to_owned());
         }
         result
     }
@@ -480,7 +639,10 @@ impl Device {
         }
     }
 
-    async fn receive_commands(&self) {
+    /// Handles each waiting command like the extension: a tab is opened and
+    /// answered with a receipt; a file is fetched beside the device's syncs,
+    /// which sends its receipt once saved; a receipt only updates the sender.
+    async fn receive_commands(&mut self) {
         let Ok(commands) = self.timed("command-list", self.client.commands()).await else {
             return;
         };
@@ -488,6 +650,35 @@ impl Device {
             let _ = self
                 .timed("command-ack", self.client.ack_command(&c.id))
                 .await;
+            match c.payload.first() {
+                Some(&TAB) => {
+                    let receipt = command(RECEIPT, &[&[TAB]], RECEIPT_COMMAND_LEN, &mut self.rng);
+                    let _ = self
+                        .timed(
+                            "receipt-send",
+                            self.client.send_command(&c.sender_device, receipt),
+                        )
+                        .await;
+                }
+                Some(&FILE) => {
+                    tokio::spawn(receive_file(
+                        self.client.clone(),
+                        self.shared.clone(),
+                        c.payload,
+                        c.sender_device,
+                    ));
+                }
+                Some(&RECEIPT) if c.payload.get(1) == Some(&FILE) => {
+                    if let Some(took) = c
+                        .payload
+                        .get(2..10)
+                        .and_then(|b| since_stamp(&self.shared, b))
+                    {
+                        self.shared.stats.latency("file-receipt", took);
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -534,6 +725,11 @@ impl Device {
         let mut next_visit = now + self.rng.exp(b.scaled(b.history_visit));
         let mut next_bookmark = now + self.rng.exp(b.scaled(b.bookmark_change));
         let mut next_send = now + self.rng.exp(b.scaled(b.send_tab));
+        let mut next_file = if b.send_file > 0.0 {
+            now + self.rng.exp(b.scaled(b.send_file))
+        } else {
+            now + FAR
+        };
         // Debounced syncs. The full model has one timer (`Syncer.schedule`) that
         // runs `syncAll`; the targeted one has a timer per collection. A push
         // `Changed` restarts its own one-second timer (`CHANGE_DEBOUNCE_MS`).
@@ -634,10 +830,17 @@ impl Device {
                 }
                 _ = sleep_until(next_send) => {
                     if let Some(peer) = self.peer {
-                        let payload = self.record(String::new(), 200).payload;
+                        let payload = command(TAB, &[], TAB_COMMAND_LEN, &mut self.rng);
                         let _ = self.timed("command-send", self.client.send_command(&peer.to_string(), payload)).await;
                     }
                     next_send = Instant::now() + self.rng.exp(b.scaled(b.send_tab));
+                }
+                _ = sleep_until(next_file) => {
+                    if let Some(peer) = self.peer {
+                        let size = self.rng.log_uniform(MIN_FILE, b.max_file_bytes);
+                        tokio::spawn(send_file(self.client.clone(), self.shared.clone(), peer, size));
+                    }
+                    next_file = Instant::now() + self.rng.exp(b.scaled(b.send_file));
                 }
             }
             let moved = self.moved_to.lock().expect("moved lock").take();

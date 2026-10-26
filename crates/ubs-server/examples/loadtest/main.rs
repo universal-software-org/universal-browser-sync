@@ -72,6 +72,12 @@ struct Cli {
     /// current one (`lean`), or an earlier one (`targeted`, `full`).
     #[arg(long, global = true, value_enum, default_value_t = ClientModel::Lean)]
     client: ClientModel,
+    /// Mean seconds between files each device sends to another; 0 sends none.
+    #[arg(long, global = true, default_value_t = 14400.0)]
+    send_file_secs: f64,
+    /// The largest file sent, in MiB; sizes spread on a log scale from 16 KiB.
+    #[arg(long, global = true, default_value_t = 25)]
+    max_file_mib: u64,
     /// Also spreads connections over this many loopback source addresses.
     /// Avoid inside sandboxes that mediate `bind()`; use more server ports instead.
     #[arg(long, global = true, default_value_t = 0)]
@@ -331,8 +337,14 @@ impl Run {
             (
                 "device behaviour (mean seconds at 1x)".into(),
                 format!(
-                    "full sync {}, tab change {}, history visit {}, bookmark change {}, send tab {}",
-                    b.full_sync, b.tab_change, b.history_visit, b.bookmark_change, b.send_tab
+                    "full sync {}, tab change {}, history visit {}, bookmark change {}, send tab {}, send file {} (16 KiB to {} MiB)",
+                    b.full_sync,
+                    b.tab_change,
+                    b.history_visit,
+                    b.bookmark_change,
+                    b.send_tab,
+                    b.send_file,
+                    b.max_file_bytes / (1024 * 1024)
                 ),
             ),
             (
@@ -378,7 +390,13 @@ impl Run {
             for o in &r.snapshot.ops {
                 let api = !matches!(
                     o.op,
-                    "sync" | "push-delivery" | "ws-connect" | "storm-recovery"
+                    "sync"
+                        | "push-delivery"
+                        | "ws-connect"
+                        | "storm-recovery"
+                        | "file-upload"
+                        | "file-delivery"
+                        | "file-receipt"
                 );
                 if api && o.p99 > slo_p99 {
                     r.failures
@@ -595,6 +613,8 @@ async fn main() -> anyhow::Result<()> {
         history_visit: 60.0,
         bookmark_change: 3600.0,
         send_tab: 7200.0,
+        send_file: cli.send_file_secs,
+        max_file_bytes: cli.max_file_mib * 1024 * 1024,
     };
     let shared = Arc::new(Shared::new(behaviour, stop_rx, storm_rx));
     let auth_hash = ubs_server::auth::hash_auth_key(AUTH_KEY.to_vec())
