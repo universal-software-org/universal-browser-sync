@@ -480,12 +480,27 @@ test('files go both ways between Chromium and a CLI device, only to devices that
   await expect(targets).toHaveCount(1);
   await expect(targets).toHaveAttribute('aria-pressed', 'true');
 
-  // 4. A file chosen there reaches the CLI, decrypted byte for byte.
+  // 4. Files chosen or dropped there add to the list rather than replace it, and can be taken
+  // off it again. Only the one left goes.
   await popup.locator('input[type=file]').setInputFiles({
     name: 'from-browser.bin',
     mimeType: 'application/octet-stream',
     buffer: data,
   });
+  await popup
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'second.txt', mimeType: 'text/plain', buffer: Buffer.from('2') });
+  const dropped = await popup.evaluateHandle(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['3'], 'dropped.txt', { type: 'text/plain' }));
+    return transfer;
+  });
+  await popup.locator('.drop-zone').dispatchEvent('dragover', { dataTransfer: dropped });
+  await expect(popup.locator('.drop-zone')).toHaveClass(/dragging/);
+  await popup.locator('.drop-zone').dispatchEvent('drop', { dataTransfer: dropped });
+  await expect(popup.locator('.file-list li')).toHaveText([/^from-browser\.bin/, /^second\.txt/, /^dropped\.txt/]);
+  await popup.getByRole('button', { name: 'Remove second.txt' }).click();
+  await popup.getByRole('button', { name: 'Remove dropped.txt' }).click();
   await popup.getByRole('button', { name: 'Send 1 file' }).click();
   await expect(popup.getByText(/^File, .* · sent to /)).toBeVisible({ timeout: 20_000 });
   const inbox = ubs(session, 'commands', '--ack', '--save-to', dir);

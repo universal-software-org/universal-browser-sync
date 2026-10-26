@@ -49,8 +49,19 @@ function SendFiles() {
   const usage = useAsync(() => send('getUsage', {}));
   const [chosenDevice, setChosenDevice] = useState<string>();
   const [files, setFiles] = useState<File[]>([]);
+  const [dragging, setDragging] = useState(false);
   const { busy, error, run } = useBusy();
   const input = useRef<HTMLInputElement>(null);
+
+  // Picking or dropping more adds to the list; the same file twice is listed once.
+  const addFiles = (added: FileList | null | undefined) => {
+    if (!added?.length) return;
+    const key = (f: File) => `${f.name}\0${f.size}\0${f.lastModified}`;
+    setFiles((current) => {
+      const seen = new Set(current.map(key));
+      return [...current, ...[...added].filter((f) => !seen.has(key(f)) && seen.add(key(f)))];
+    });
+  };
 
   // With one device there's nothing to choose.
   const target = devices.length === 1 ? devices[0]!.id : devices.find((d) => d.id === chosenDevice)?.id;
@@ -91,22 +102,49 @@ function SendFiles() {
         multiple
         hidden
         onChange={(e) => {
-          setFiles([...(e.currentTarget.files ?? [])]);
+          addFiles(e.currentTarget.files);
           e.currentTarget.value = '';
         }}
       />
-      <div class="share-status">
-        <button onClick={() => input.current?.click()}>Choose files…</button>
+      <button
+        type="button"
+        class={dragging ? 'drop-zone dragging' : 'drop-zone'}
+        onClick={() => input.current?.click()}
+        onDragOver={(e) => {
+          if (!e.dataTransfer?.types.includes('Files')) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          setDragging(true);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          addFiles(e.dataTransfer?.files);
+        }}
+      >
+        <span>Drop files here, or choose files…</span>
         <span class="muted">{`Up to ${formatSize(maxFileBytes)} each`}</span>
-      </div>
+      </button>
       {files.length > 0 && (
         <ul class="file-list">
           {files.map((f, i) => (
-            <li key={i}>
+            <li key={`${f.name}-${f.size}-${f.lastModified}`}>
               <span class="page-title">{f.name}</span>
               <span class={f.size > maxFileBytes ? 'error' : 'muted'}>
                 {f.size > maxFileBytes ? `Too large (max ${formatSize(maxFileBytes)})` : formatSize(f.size)}
               </span>
+              <button
+                type="button"
+                class="icon-button"
+                aria-label={`Remove ${f.name}`}
+                title="Remove"
+                onClick={() => setFiles((current) => current.filter((_, j) => j !== i))}
+              >
+                ×
+              </button>
             </li>
           ))}
         </ul>

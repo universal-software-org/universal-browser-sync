@@ -475,6 +475,27 @@ h1.brand img {
 .share-status a.button {
   padding: 2px 10px;
 }
+/* The file picker: click to choose, or drop files on it. */
+button.drop-zone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  padding: 18px 12px;
+  border: 2px dashed var(--input-border);
+  border-radius: 8px;
+  background: var(--bg);
+  text-align: center;
+}
+button.drop-zone:hover,
+button.drop-zone.dragging {
+  border-color: var(--accent);
+  background: var(--hover);
+}
+button.drop-zone .muted {
+  font-size: 0.875em;
+}
 .file-list {
   list-style: none;
   margin: 0;
