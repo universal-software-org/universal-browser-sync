@@ -282,6 +282,7 @@ scenarios!(
     command_validation,
     files,
     file_limits,
+    slow_uploads_keep_going,
     push_requires_auth,
     push_targets_devices,
     push_revocation,
@@ -1950,6 +1951,58 @@ async fn files_dir(db: &SqlitePool) -> PathBuf {
 }
 
 /// The largest file is a per-account limit, like the quota; 0 turns files off.
+/// An unfinished upload gets another hour from each chunk, up to a day from
+/// its start.
+async fn slow_uploads_keep_going(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
+    let login = "slow-upload@example.com";
+    let a = srv.signup(login).await;
+    let b = srv.login(login).await;
+    let size = 4 * ubs_proto::FILE_CHUNK_LEN;
+    let blob = a.client.create_blob(&b.device_id, size).await.unwrap();
+    let chunk = |n: u32| vec![0u8; ubs_proto::sealed_chunk_len(size, n.into()).unwrap() as usize];
+    let hour = 3_600_000;
+    let set = |created_ago: i64, expires_in: i64| {
+        let now = now_ms();
+        sqlx::query("UPDATE blobs SET created_at = $1, expires_at = $2")
+            .bind(now - created_ago)
+            .bind(now + expires_in)
+            .execute(&srv.db)
+    };
+    let expires_in = || async {
+        let at: i64 = sqlx::query_scalar("SELECT expires_at FROM blobs")
+            .fetch_one(&srv.db)
+            .await
+            .unwrap();
+        at - now_ms()
+    };
+
+    // Started 50 minutes ago, due in 10: a chunk makes it an hour from now.
+    set(50 * 60_000, 10 * 60_000).await.unwrap();
+    a.client
+        .put_blob_chunk(&blob.id, 0, chunk(0))
+        .await
+        .unwrap();
+    assert!((hour - 5000..=hour).contains(&expires_in().await));
+
+    // Nearly a day in: no further than a day from the start.
+    set(23 * hour + 30 * 60_000, 10 * 60_000).await.unwrap();
+    a.client
+        .put_blob_chunk(&blob.id, 1, chunk(1))
+        .await
+        .unwrap();
+    let left = expires_in().await;
+    assert!((30 * 60_000 - 5000..=30 * 60_000).contains(&left), "{left}");
+
+    // Past it, the upload is gone.
+    set(24 * hour + 1000, -1000).await.unwrap();
+    let gone = a.client.put_blob_chunk(&blob.id, 2, chunk(2)).await;
+    assert_eq!(
+        gone.unwrap_err().status(),
+        Some(reqwest::StatusCode::NOT_FOUND)
+    );
+}
+
 async fn file_limits(dbs: &Databases) {
     let limits = Limits {
         account_defaults: DefaultLimits {

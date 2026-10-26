@@ -143,15 +143,19 @@ impl BlobStore for SqliteStore {
         .bind(now)
         .execute(&mut *tx)
         .await?;
+        // Still going: another while from this chunk, within the cap from the start.
         let state: Option<(i64, bool, i64)> = sqlx::query_as(
-            "SELECT chunks, complete, (SELECT count(*) FROM blob_chunks WHERE blob_id = $1)
-             FROM blobs
-             WHERE id = $1 AND account_id = $2 AND sender_device = $3 AND expires_at > $4",
+            "UPDATE blobs
+             SET expires_at = CASE WHEN complete THEN expires_at ELSE min(created_at + $5, $6) END
+             WHERE id = $1 AND account_id = $2 AND sender_device = $3 AND expires_at > $4
+             RETURNING chunks, complete, (SELECT count(*) FROM blob_chunks WHERE blob_id = $1)",
         )
         .bind(blob_id)
         .bind(account_id)
         .bind(sender)
         .bind(now)
+        .bind(i64::from(limits.max_upload_secs) * 1000)
+        .bind(now + i64::from(limits.upload_ttl_secs) * 1000)
         .fetch_optional(&mut *tx)
         .await?;
         let Some((chunks, complete, stored)) = state else {

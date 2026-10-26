@@ -307,8 +307,11 @@ pub struct RecordRead {
 /// How long a file waits on the server, unfinished and finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlobLimits {
-    /// A blob still uploading expires this long after it was created.
+    /// A blob still uploading expires this long after it was created or its
+    /// latest chunk arrived, so a slow upload that keeps going isn't cut off...
     pub upload_ttl_secs: u32,
+    /// ...but at most this long after it was created.
+    pub max_upload_secs: u32,
     /// A complete blob expires this long after its last chunk arrived.
     pub ttl_secs: u32,
 }

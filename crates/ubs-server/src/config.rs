@@ -89,6 +89,7 @@ impl Default for Limits {
             command_ttl_secs: 14 * 24 * 3600,
             blobs: crate::store::BlobLimits {
                 upload_ttl_secs: 3600,
+                max_upload_secs: 24 * 3600,
                 ttl_secs: 7 * 24 * 3600,
             },
             account_defaults: crate::store::DefaultLimits {

@@ -98,7 +98,7 @@ export interface SendOptions {
  * the command's ID, which receipts refer to. A chunk that fails on the way is tried again a few
  * times (`chunkRetry`). If the send fails for good, the blob is deleted again (best effort), so
  * it doesn't hold storage for nothing; one that may be resumed is left until it expires, an hour
- * after it was made.
+ * after its latest chunk.
  */
 export async function sendFile(
   api: FileApi,
@@ -161,7 +161,7 @@ export async function sendFile(
     try {
       await upload(state);
     } catch (err) {
-      // Gone since: unfinished for an hour, so the server deleted it. Start again.
+      // Gone since: no chunk for an hour (or a day since it began), so the server deleted it. Start again.
       if (!(resume && err instanceof ApiError && err.status === 404)) throw err;
       state = await begin();
       await upload(state);

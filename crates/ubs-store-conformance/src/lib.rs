@@ -106,6 +106,7 @@ fn defaults() -> DefaultLimits {
 fn blob_limits() -> BlobLimits {
     BlobLimits {
         upload_ttl_secs: 3600,
+        max_upload_secs: 2 * 3600,
         ttl_secs: 3600,
     }
 }

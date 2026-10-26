@@ -149,8 +149,9 @@ command telling that device where it is and how to open it.
 
 Another device's blob is `404`, as is an unknown one. A blob costs its sealed
 size plus 128 bytes against the quota from when it is created until it is
-deleted. Uploads not finished within an hour are deleted, finished blobs after
-7 days, and both with the sending or receiving device.
+deleted. An unfinished upload is deleted an hour after its latest chunk (or
+its creation), and a day after its creation however it is going; a finished
+blob after 7 days; and both with the sending or receiving device.
 
 The command, sent and sealed like any other, is `{kind: "file", id, blobId,
 name, size, mime, key, senderDeviceId, senderName, sent}`, where `key` is the
