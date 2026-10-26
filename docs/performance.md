@@ -79,11 +79,15 @@ p99 of 45 ms, against about 800 per second where the normal-speed test
 failed. What gives out first with real users grows with the number of open
 connections as well; what it is hasn't been pinned down.
 
+Close to the ceiling, the same stage can pass in one run and fail in the
+next: a few percent more load turns a p99 of 20 ms into seconds. Each row
+above is one run; to compare builds, use `scripts/bench-compare.sh` (see
+[Running it](#running-it)) rather than this table.
+
 Earlier versions of this page put the ceiling at 30,000–35,000 users. Those
-runs had no files and no receipts; the same client without them still passes
-20,000 users (upload p99 21 ms) and wasn't measured further. A change on
-25 October (incremental auto-vacuum and a 4 MiB write-ahead log limit) had
-also lowered that to under 20,000; it was taken back out.
+runs had no files and no receipts; the same client without them passes
+20,000 users (upload p99 15–21 ms over five runs) and wasn't measured
+further.
 
 ### Files
 
@@ -277,6 +281,15 @@ scripts/loadtest.sh logins
 scripts/loadtest.sh ramp --stages 10000 --send-file-secs 288   # files 50x as often
 UBS_DB_READERS=16 scripts/loadtest.sh ...            # try another reader pool size
 ```
+
+To compare two builds rather than measure one, `scripts/bench-compare.sh BASE
+[HEAD]` builds both and runs `examples/writebench` (uploads as fast as the
+server answers them, on a prefilled database) on each in turn, three times,
+and fails if the second is more than 15% slower. Runs on one machine agree
+within about 3%. Label a pull request `perf` and the `Bench` workflow does
+this against its base. What each request costs the database (statements,
+pages written) is counted rather than timed, by `tests/cost.rs`, on every
+push.
 
 Reports go to `target/loadtest/report-*.{md,json}`. The test stops adding
 users once the server passes 70% of the machine's memory

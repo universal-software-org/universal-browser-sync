@@ -1,0 +1,26 @@
+name: Bench
+
+# Write throughput of a pull request against its base, built and run side by
+# side on one runner (scripts/bench-compare.sh). Shared runners are noisy, so
+# this is advisory: label a pull request `perf` to run it, or run it by hand.
+# Per-request database costs are checked on every push by tests/cost.rs.
+on:
+  pull_request:
+    types: [labeled, synchronize]
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Ref to compare the branch against
+        default: master
+
+jobs:
+  compare:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'perf')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/bench-compare.sh "origin/${{ github.base_ref || inputs.base }}"
