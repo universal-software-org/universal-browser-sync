@@ -37,7 +37,7 @@ matches [crypto.md](crypto.md). The weak spots were on devices.
 | `local:sendQueue` | Encrypted | |
 | `local:pendingFiles` (*files*) | Encrypted | Received file commands waiting to be fetched, still sealed, so no file key is on disk |
 | `local:waitingFiles` (*files*) | Plain | Android: names, sizes and senders of received files waiting to be saved |
-| IndexedDB `ubs-files` (*files*) | Plain | Files being sent (until uploaded) and received chunks, decrypted (until saved or discarded) |
+| IndexedDB `ubs-files` (*files*) | Plain | Files being sent (until uploaded) with their file keys and upload progress, and received chunks, decrypted (until saved or discarded) |
 | `session:shareHistory` | Memory only | Recently sent and received tabs and files |
 | `local:devices` | Decrypted | Device names and browsers |
 | `local:lastTabsUpload` | Hashed | SHA-256 of this device's last tabs snapshot |

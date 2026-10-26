@@ -11,6 +11,7 @@ import {
   MAX_SAVE_ATTEMPTS,
   chunkRetry,
   sanitizeFilename,
+  type UploadState,
   sendFile,
 } from '@/sync/files';
 
@@ -104,8 +105,10 @@ describe('sending files through the real server', () => {
     await setLimits(a.login, { max_file_bytes: 4 * FILE_CHUNK_LEN });
     const data = bytes(2 * FILE_CHUNK_LEN + 123);
     const progress: number[] = [];
-    await sendFile(a.client, a.key, sender(a), b.deviceId, outgoing(data), (n) => void progress.push(n));
-    expect(progress).toEqual([FILE_CHUNK_LEN, 2 * FILE_CHUNK_LEN, data.length]);
+    await sendFile(a.client, a.key, sender(a), b.deviceId, outgoing(data), {
+      onProgress: (n) => void progress.push(n),
+    });
+    expect(progress).toEqual([0, FILE_CHUNK_LEN, 2 * FILE_CHUNK_LEN, data.length]);
 
     const r = receiver(b);
     expect(await r.commands.process()).toMatchObject({ files: 1, rejected: 0 });
@@ -264,6 +267,93 @@ describe('sending files through the real server', () => {
       expect(tried).toBe(tries);
       expect(await b.client.getBlobChunk(blobId, 0).catch((e: unknown) => (e as ApiError).status)).toBe(404);
     }
+  });
+
+  it('carries on a send cut off by the network where it got to, keeping its blob meanwhile', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    await setLimits(a.login, { max_file_bytes: 4 * FILE_CHUNK_LEN });
+    const data = bytes(3 * FILE_CHUNK_LEN - 7);
+    let saved: UploadState | undefined;
+    const saveState = async (state: UploadState) => void (saved = state);
+
+    const { api } = watched(a);
+    const put: number[] = [];
+    api.putBlobChunk = (id, i, sealed) => {
+      put.push(i);
+      return i === 2 ? Promise.reject(new TypeError('Failed to fetch')) : a.client.putBlobChunk(id, i, sealed);
+    };
+    await expect(sendFile(api, a.key, sender(a), b.deviceId, outgoing(data), { saveState })).rejects.toThrow(
+      'Failed to fetch',
+    );
+    expect(saved).toMatchObject({ deviceId: b.deviceId, sent: 2 });
+    const firstBlob = saved!.blobId;
+
+    put.length = 0;
+    api.putBlobChunk = (id, i, sealed) => {
+      put.push(i);
+      return a.client.putBlobChunk(id, i, sealed);
+    };
+    const progress: number[] = [];
+    await sendFile(api, a.key, sender(a), b.deviceId, outgoing(data), {
+      resume: saved,
+      saveState,
+      onProgress: (n) => void progress.push(n),
+    });
+    expect(put).toEqual([2]);
+    expect(progress).toEqual([2 * FILE_CHUNK_LEN, data.length]);
+
+    const r = receiver(b);
+    await r.commands.process();
+    expect(await r.files.process()).toEqual({ saved: 1, dropped: 0, waiting: 0 });
+    expect(r.saved[0]!.command.blobId).toBe(firstBlob);
+    expect(r.saved[0]!.data).toEqual(data);
+  });
+
+  it('starts a send again when the server no longer has its blob, or it was for another device', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    const c = await addDevice(a);
+    let saved: UploadState | undefined;
+    const saveState = async (state: UploadState) => void (saved = state);
+    const data = bytes(10);
+    const { api } = watched(a);
+    api.sendCommand = () => Promise.reject(new TypeError('Failed to fetch'));
+    await expect(sendFile(api, a.key, sender(a), b.deviceId, outgoing(data), { saveState })).rejects.toThrow();
+    const cutOff = saved!;
+    expect(cutOff.sent).toBe(1);
+
+    // To another device: a new blob, and the old one is left alone.
+    await sendFile(a.client, a.key, sender(a), c.deviceId, outgoing(data), { resume: cutOff, saveState });
+    expect(saved!.blobId).not.toBe(cutOff.blobId);
+    expect(saved!.deviceId).toBe(c.deviceId);
+
+    // Gone from the server (as an hour after it was made, unfinished).
+    await a.client.deleteBlob(cutOff.blobId);
+    await sendFile(a.client, a.key, sender(a), b.deviceId, outgoing(data), { resume: cutOff, saveState });
+    expect(saved!.blobId).not.toBe(cutOff.blobId);
+    const r = receiver(b);
+    await r.commands.process();
+    expect(await r.files.process()).toEqual({ saved: 1, dropped: 0, waiting: 0 });
+    expect(r.saved[0]!.data).toEqual(data);
+  });
+
+  it('sends only the command again when every chunk was in', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    let saved: UploadState | undefined;
+    const saveState = async (state: UploadState) => void (saved = state);
+    const data = bytes(10);
+    const { api } = watched(a);
+    const sendCommand = api.sendCommand;
+    api.sendCommand = () => Promise.reject(new TypeError('Failed to fetch'));
+    await expect(sendFile(api, a.key, sender(a), b.deviceId, outgoing(data), { saveState })).rejects.toThrow();
+    api.sendCommand = sendCommand;
+    await sendFile(api, a.key, sender(a), b.deviceId, outgoing(data), { resume: saved, saveState });
+    const r = receiver(b);
+    await r.commands.process();
+    expect(await r.files.process()).toEqual({ saved: 1, dropped: 0, waiting: 0 });
+    expect(r.saved[0]!.data).toEqual(data);
   });
 
   it('deletes the blob when sending the command fails', async () => {

@@ -69,12 +69,36 @@ export interface OutgoingFile {
   type: string;
 }
 
+/** Where an upload got to, kept so that a send cut off can carry on from there. */
+export interface UploadState {
+  /** The device it is for. */
+  deviceId: string;
+  blobId: string;
+  /** The file's key, base64. */
+  key: string;
+  /** Chunks the server has, from the first. */
+  sent: number;
+}
+
+export interface SendOptions {
+  /** Gets the plaintext bytes uploaded so far, at the start and after each chunk. */
+  onProgress?: (sentBytes: number) => Promise<void> | void;
+  /** Where an earlier try got to: it carries on from there while the server keeps its blob. */
+  resume?: UploadState;
+  /**
+   * Gets the upload's state once its blob is made and after each chunk, to pass back as `resume`.
+   * With it, a send that fails for passing reasons (`isPassing`) keeps its blob for that.
+   */
+  saveState?: (state: UploadState) => Promise<void>;
+  now?: () => number;
+}
+
 /**
  * Uploads `file` for `targetDevice` and sends that device the command naming it, resolving with
- * the command's ID, which receipts refer to. `onProgress` gets the plaintext bytes uploaded so far
- * after each chunk. A chunk that fails on the way is tried again a few times (`chunkRetry`); if
- * anything fails for good after the blob was made, the blob is deleted again (best
- * effort), so it doesn't hold storage for nothing.
+ * the command's ID, which receipts refer to. A chunk that fails on the way is tried again a few
+ * times (`chunkRetry`). If the send fails for good, the blob is deleted again (best effort), so
+ * it doesn't hold storage for nothing; one that may be resumed is left until it expires, an hour
+ * after it was made.
  */
 export async function sendFile(
   api: FileApi,
@@ -82,37 +106,74 @@ export async function sendFile(
   sender: { deviceId: string; deviceName: string },
   targetDevice: string,
   file: OutgoingFile,
-  onProgress: (sentBytes: number) => Promise<void> | void = () => {},
-  now = Date.now,
+  opts: SendOptions = {},
 ): Promise<string> {
+  const { onProgress = () => {}, saveState, now = Date.now } = opts;
   const size = file.blob.size;
   const chunks = chunkCount(size);
-  const blob = await api.createBlob(targetDevice, size);
-  const fileKey = FileKey.generate();
+
+  const begin = async (): Promise<UploadState> => {
+    const blob = await api.createBlob(targetDevice, size);
+    if (blob.chunks !== chunks) {
+      await api.deleteBlob(blob.id).catch(() => {});
+      throw new Error('The server counts this file’s chunks differently');
+    }
+    const fileKey = FileKey.generate();
+    try {
+      return { deviceId: targetDevice, blobId: blob.id, key: toBase64(fileKey.toBytes()), sent: 0 };
+    } finally {
+      fileKey.free();
+    }
+  };
+
+  const upload = async (state: UploadState): Promise<void> => {
+    await saveState?.(state);
+    // Every chunk in already, only the command missing: the last goes again, which finds out
+    // whether the server still has the blob.
+    const from = Math.min(state.sent, chunks - 1);
+    await onProgress(Math.min(size, from * FILE_CHUNK_LEN));
+    const fileKey = FileKey.fromBytes(fromBase64(state.key));
+    try {
+      for (let i = from; i < chunks; i++) {
+        const start = i * FILE_CHUNK_LEN;
+        const plain = new Uint8Array(await file.blob.slice(start, start + FILE_CHUNK_LEN).arrayBuffer());
+        const sealed = fileKey.sealChunk(state.blobId, i, i === chunks - 1, plain);
+        await retryChunk(async (again) => {
+          try {
+            await api.putBlobChunk(state.blobId, i, sealed);
+          } catch (err) {
+            // The last chunk arrived, but its answer didn't, or it is going again (above).
+            const known = again || (i === from && from === state.sent - 1);
+            if (!(known && err instanceof ApiError && err.code === 'blob_complete')) throw err;
+          }
+        });
+        await saveState?.({ ...state, sent: i + 1 });
+        await onProgress(Math.min(size, start + FILE_CHUNK_LEN));
+      }
+    } finally {
+      fileKey.free();
+    }
+  };
+
+  const resume = opts.resume?.deviceId === targetDevice ? opts.resume : undefined;
+  let state = resume ?? (await begin());
   try {
-    if (blob.chunks !== chunks) throw new Error('The server counts this file’s chunks differently');
-    for (let i = 0; i < chunks; i++) {
-      const start = i * FILE_CHUNK_LEN;
-      const plain = new Uint8Array(await file.blob.slice(start, start + FILE_CHUNK_LEN).arrayBuffer());
-      const sealed = fileKey.sealChunk(blob.id, i, i === chunks - 1, plain);
-      await retryChunk(async (again) => {
-        try {
-          await api.putBlobChunk(blob.id, i, sealed);
-        } catch (err) {
-          // The last chunk arrived, but its answer didn't.
-          if (!(again && err instanceof ApiError && err.code === 'blob_complete')) throw err;
-        }
-      });
-      await onProgress(Math.min(size, start + FILE_CHUNK_LEN));
+    try {
+      await upload(state);
+    } catch (err) {
+      // Gone since: unfinished for an hour, so the server deleted it. Start again.
+      if (!(resume && err instanceof ApiError && err.status === 404)) throw err;
+      state = await begin();
+      await upload(state);
     }
     const command: FileCommand = {
       kind: 'file',
       id: crypto.randomUUID(),
-      blobId: blob.id,
+      blobId: state.blobId,
       name: file.name.slice(0, 255) || 'file',
       size,
       mime: file.type.slice(0, 100),
-      key: toBase64(fileKey.toBytes()),
+      key: state.key,
       senderDeviceId: sender.deviceId,
       senderName: sender.deviceName,
       sent: now(),
@@ -120,10 +181,8 @@ export async function sendFile(
     await api.sendCommand(targetDevice, encryptCommand(key, targetDevice, command));
     return command.id;
   } catch (err) {
-    await api.deleteBlob(blob.id).catch(() => {});
+    if (!(saveState && isPassing(err))) await api.deleteBlob(state.blobId).catch(() => {});
     throw err;
-  } finally {
-    fileKey.free();
   }
 }
 

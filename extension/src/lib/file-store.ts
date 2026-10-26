@@ -2,10 +2,13 @@
 // bundling the sync code.
 //
 // The outbox holds files a page chose to send, until the background has sent them: a page can
-// close mid-upload, and a `File` can't travel in a runtime message. The inbox holds the decrypted
+// close mid-upload, and a `File` can't travel in a runtime message. Beside each file being sent,
+// `uploads` keeps where its upload got to, file key included, so a send cut off can carry on. The inbox holds the decrypted
 // chunks of a file being received. Each chunk is stored as a Blob, which browsers keep on disk,
 // so a file assembled from them with `new Blob(parts)` is never all in memory at once.
 import { type DBSchema, type IDBPDatabase, openDB } from 'idb';
+
+import type { UploadState } from '@/sync/files';
 
 const DB_NAME = 'ubs-files';
 
@@ -20,6 +23,8 @@ export interface OutboxEntry {
 
 interface FilesSchema extends DBSchema {
   outbox: { key: string; value: OutboxEntry };
+  /** Keyed by outbox ID. */
+  uploads: { key: string; value: UploadState };
   /** Keyed by [file ID, chunk index]. */
   inbox: { key: [string, number]; value: Blob };
 }
@@ -27,10 +32,13 @@ interface FilesSchema extends DBSchema {
 let opened: Promise<IDBPDatabase<FilesSchema>> | undefined;
 
 function db(): Promise<IDBPDatabase<FilesSchema>> {
-  opened ??= openDB<FilesSchema>(DB_NAME, 1, {
-    upgrade(d) {
-      d.createObjectStore('outbox', { keyPath: 'id' });
-      d.createObjectStore('inbox');
+  opened ??= openDB<FilesSchema>(DB_NAME, 2, {
+    upgrade(d, from) {
+      if (from < 1) {
+        d.createObjectStore('outbox', { keyPath: 'id' });
+        d.createObjectStore('inbox');
+      }
+      if (from < 2) d.createObjectStore('uploads');
     },
   });
   return opened;
@@ -58,12 +66,14 @@ export async function outboxEntry(id: string): Promise<OutboxEntry | undefined> 
  * closed with them unsent and their history went; resolves with how many.
  */
 export async function pruneOutbox(before: number, keep: (id: string) => boolean): Promise<number> {
-  const tx = (await db()).transaction('outbox', 'readwrite');
+  const tx = (await db()).transaction(['outbox', 'uploads'], 'readwrite');
+  const uploads = tx.objectStore('uploads');
   let removed = 0;
-  for (let cursor = await tx.store.openCursor(); cursor; cursor = await cursor.continue()) {
+  for (let cursor = await tx.objectStore('outbox').openCursor(); cursor; cursor = await cursor.continue()) {
     const { id, added } = cursor.value;
     if (!keep(id) && !(added >= before)) {
       await cursor.delete();
+      await uploads.delete(id);
       removed += 1;
     }
   }
@@ -71,9 +81,22 @@ export async function pruneOutbox(before: number, keep: (id: string) => boolean)
   return removed;
 }
 
+/** Removes files from the outbox, with where their uploads got to. */
 export async function removeFromOutbox(ids: string[]): Promise<void> {
-  const tx = (await db()).transaction('outbox', 'readwrite');
-  await Promise.all([...ids.map((id) => tx.store.delete(id)), tx.done]);
+  const tx = (await db()).transaction(['outbox', 'uploads'], 'readwrite');
+  await Promise.all([
+    ...ids.flatMap((id) => [tx.objectStore('outbox').delete(id), tx.objectStore('uploads').delete(id)]),
+    tx.done,
+  ]);
+}
+
+/** Where the upload of outbox file `id` got to, if it started. */
+export async function uploadState(id: string): Promise<UploadState | undefined> {
+  return (await db()).get('uploads', id);
+}
+
+export async function saveUploadState(id: string, state: UploadState): Promise<void> {
+  await (await db()).put('uploads', state, id);
 }
 
 export async function putInboxChunk(fileId: string, index: number, data: Uint8Array): Promise<void> {
@@ -96,6 +119,11 @@ export async function removeInboxFile(fileId: string): Promise<void> {
 
 /** Forgets every file in or out, as at sign-out. */
 export async function clearFileStore(): Promise<void> {
-  const tx = (await db()).transaction(['outbox', 'inbox'], 'readwrite');
-  await Promise.all([tx.objectStore('outbox').clear(), tx.objectStore('inbox').clear(), tx.done]);
+  const tx = (await db()).transaction(['outbox', 'uploads', 'inbox'], 'readwrite');
+  await Promise.all([
+    tx.objectStore('outbox').clear(),
+    tx.objectStore('uploads').clear(),
+    tx.objectStore('inbox').clear(),
+    tx.done,
+  ]);
 }

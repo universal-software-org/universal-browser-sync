@@ -7,7 +7,14 @@ import { ApiError, isNetworkError, pushUrl } from '@/api/client';
 import { isSyncableUrl } from '@/collections/tabs';
 import { type DeviceInfo, UNNAMED_DEVICE, openDevices } from '@/lib/device-meta';
 import { coalesce } from '@/lib/coalesce';
-import { outboxEntry, pruneOutbox, removeFromOutbox, removeInboxFile } from '@/lib/file-store';
+import {
+  outboxEntry,
+  pruneOutbox,
+  removeFromOutbox,
+  removeInboxFile,
+  saveUploadState,
+  uploadState,
+} from '@/lib/file-store';
 import type { Handlers } from '@/lib/messages';
 import { isAndroid } from '@/lib/platform';
 import { type ShareEntry, receiveFilesItem, shareHistoryItem, waitingFilesItem } from '@/lib/page-state';
@@ -411,8 +418,18 @@ export class Controller {
       },
       clearShareHistory: async () => {
         const removed = await this.history.remove(isActive);
-        // A failed send keeps its file in the outbox for a retry; that goes too.
-        await removeFromOutbox(removed.filter((e) => e.status === 'failed').map((e) => e.id));
+        // A failed send keeps its file in the outbox for a retry, and maybe its unfinished blob on
+        // the server; those go too. A blob left (locked, offline) expires within the hour.
+        const failed = removed.filter((e) => e.status === 'failed').map((e) => e.id);
+        const client = await this.account.requireUnlocked().then(
+          (u) => u.client,
+          () => undefined,
+        );
+        for (const id of failed) {
+          const upload = await uploadState(id);
+          if (upload && client) await client.deleteBlob(upload.blobId).catch(() => {});
+        }
+        await removeFromOutbox(failed);
         return {};
       },
       fileSaved: async ({ id }) => {
@@ -496,9 +513,12 @@ export class Controller {
         const file = { blob: entry.file, name: entry.name, type: entry.type };
         // Each chunk's progress write is also an extension API call, which keeps Chrome's
         // service worker alive through a long upload.
-        const commandId = await sendFile(client, key, sender, transfer.deviceId, file, (sentBytes) =>
-          this.history.update(id, { sentBytes }),
-        );
+        // A send tried before carries on where it got to.
+        const commandId = await sendFile(client, key, sender, transfer.deviceId, file, {
+          resume: await uploadState(id),
+          saveState: (state) => saveUploadState(id, state),
+          onProgress: (sentBytes) => this.history.update(id, { sentBytes }),
+        });
         await removeFromOutbox([id]);
         await this.history.update(id, { status: 'sent', sentBytes: entry.file.size, commandId });
       } catch (err) {
