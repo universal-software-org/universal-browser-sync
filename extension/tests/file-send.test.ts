@@ -122,8 +122,9 @@ describe('cancelling a file send', () => {
     const t = await sending(3 * FILE_CHUNK_LEN);
     const before = await t.used();
     let cancelling: Promise<unknown> | undefined;
+    // The second chunk goes once the cancel is through, so the upload meets it there.
     const put = watchUploads(async (i) => {
-      if (i === 1) cancelling ??= t.handlers.cancelFileSend({ type: 'cancelFileSend', id: t.id });
+      if (i === 1) await (cancelling ??= t.handlers.cancelFileSend({ type: 'cancelFileSend', id: t.id }));
       return false;
     });
     await t.send();
