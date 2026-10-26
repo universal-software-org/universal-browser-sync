@@ -36,7 +36,7 @@ import {
   buildReceipt,
   buildTabCommand,
 } from '@/sync/commands';
-import { FileReceiver, sendFile } from '@/sync/files';
+import { FileReceiver, isPassing, sendFile } from '@/sync/files';
 import { SendQueue, sendOrQueue } from '@/sync/send-queue';
 import { ShareHistory, isActive } from '@/sync/share-history';
 
@@ -57,6 +57,8 @@ const FILE_NOTIFICATION_PREFIX = 'ubs-file:';
 const CHANGE_DEBOUNCE_MS = 1_000;
 /** A received file saved from the page keeps its inbox copy this long, in case Firefox is still reading it. */
 const SAVED_FILE_KEPT_MS = 10 * 60 * 1000;
+/** Tries a send cut off for passing reasons gets to carry on by itself before it waits for Retry. */
+const MAX_FILE_SEND_TRIES = 5;
 /** How long a page may take between putting files in the outbox and asking for them to be sent. */
 const OUTBOX_HANDOVER_MS = 10 * 60 * 1000;
 /**
@@ -501,6 +503,8 @@ export class Controller {
   private async uploadFiles(ids: string[]): Promise<void> {
     for (const id of ids) {
       const transfer = await this.history.find(id);
+      // Asked twice (a sync's resume and a Retry): the first run sent it.
+      if (transfer && transfer.status !== 'waiting') continue;
       const entry = await outboxEntry(id);
       if (!transfer || !entry) {
         await this.history.update(id, { status: 'failed', error: 'The file is gone; choose it again' });
@@ -520,11 +524,28 @@ export class Controller {
           onProgress: (sentBytes) => this.history.update(id, { sentBytes }),
         });
         await removeFromOutbox([id]);
-        await this.history.update(id, { status: 'sent', sentBytes: entry.file.size, commandId });
+        await this.history.update(id, { status: 'sent', sentBytes: entry.file.size, commandId, tries: undefined });
       } catch (err) {
-        await this.history.update(id, { status: 'failed', error: await this.uploadError(err) });
+        const error = await this.uploadError(err);
+        const tries = (transfer.tries ?? 0) + 1;
+        // Offline, locked or the server failing: carried on after a later sync (`resumeFileSends`).
+        const later = (err instanceof NotUnlockedError || isPassing(err)) && tries < MAX_FILE_SEND_TRIES;
+        await this.history.update(
+          id,
+          later ? { status: 'queued', error, tries } : { status: 'failed', error, tries: undefined },
+        );
       }
     }
+  }
+
+  /** Carries on the sends queued after failing for passing reasons, now that a sync got through. */
+  private async resumeFileSends(): Promise<void> {
+    const queued = (await this.history.list())
+      .filter((e) => e.direction === 'sent' && e.kind === 'file' && e.status === 'queued')
+      .map((e) => e.id);
+    if (queued.length === 0) return;
+    for (const id of queued) await this.history.update(id, { status: 'waiting' });
+    this.uploads = this.uploads.then(() => this.uploadFiles(queued));
   }
 
   /** What to tell the user about a failed upload. */
@@ -565,6 +586,7 @@ export class Controller {
     if (!(await accountItem.getValue())) return this.afterSignOut();
     await this.refreshDevices();
     await this.flushSendQueue();
+    await this.resumeFileSends();
     // Without a working push channel, the periodic sync is also how send-tab commands arrive.
     await this.processCommands();
     await this.forgetSavedFiles().catch((err: unknown) => console.warn('[ubs] could not clear saved files', err));

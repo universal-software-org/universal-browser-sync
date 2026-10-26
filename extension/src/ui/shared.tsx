@@ -296,7 +296,10 @@ function statusText(e: ShareEntry): string {
   }
   switch (e.status) {
     case 'queued':
-      return `offline, will send to ${name}`;
+      // A file whose send stopped part-way carries on by itself; `error` says why it stopped.
+      return e.kind === 'file' && e.error
+        ? `${e.error}; will carry on sending to ${name}`
+        : `offline, will send to ${name}`;
     case 'waiting':
       return `waiting to send to ${name}`;
     case 'sending':

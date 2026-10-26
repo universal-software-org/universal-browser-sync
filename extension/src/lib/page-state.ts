@@ -107,6 +107,8 @@ export interface ShareEntry {
   changed: number;
   /** Plaintext bytes uploaded so far, while sending a file. */
   sentBytes?: number;
+  /** A sent file queued to carry on by itself: how many tries it has had. */
+  tries?: number;
   error?: string;
 }
 

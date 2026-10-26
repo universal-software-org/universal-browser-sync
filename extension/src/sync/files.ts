@@ -33,7 +33,7 @@ export const MAX_SAVE_ATTEMPTS = 5;
 export const chunkRetry = { delaysMs: [1000, 2000, 4000, 8000] };
 
 /** Worth trying again: the network, the server or something in front of it failing for now. */
-function isPassing(err: unknown): boolean {
+export function isPassing(err: unknown): boolean {
   return isNetworkError(err) || (err instanceof ApiError && (err.status === 429 || err.status >= 500));
 }
 
