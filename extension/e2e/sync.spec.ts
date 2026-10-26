@@ -380,14 +380,14 @@ test('the storage line updates after a sync, without a reload', async () => {
     .toBeGreaterThanOrEqual(before + 15);
 });
 
-test('a collection the account may not grow is shown switched off', async () => {
+test('a collection the account may not grow is shown switched off, and files capped by its storage', async () => {
   const server = process.env.UBS_E2E_SERVER!;
   const login = `e2e-limits-${Date.now()}@example.com`;
   const extensionUrl = await signUpInBrowser(server, login);
   const resp = await fetch(`${process.env.UBS_E2E_ADMIN}/admin/v1/accounts/${encodeURIComponent(login)}/limits`, {
     method: 'PUT',
     headers: { authorization: `Bearer ${DEV_ADMIN_TOKEN}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ denied_collections: ['history'] }),
+    body: JSON.stringify({ denied_collections: ['history'], quota_bytes: 100 * 1024 * 1024 }),
   });
   expect(resp.status).toBe(204);
 
@@ -399,6 +399,10 @@ test('a collection the account may not grow is shown switched off', async () => 
   await expect(history).not.toBeChecked();
   await expect(options.getByText('Not included in this account.')).toBeVisible();
   await expect(options.getByLabel('Bookmarks')).toBeEnabled();
+  // Files up to 1 GiB, but only 100 MiB of storage: the storage is what counts.
+  await expect(
+    options.getByText(/Your other devices can send files up to [\d.]+ MiB here, the storage left on the server\./),
+  ).toBeVisible();
 });
 
 test('open pages follow along when another device removes this one', async () => {

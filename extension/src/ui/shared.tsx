@@ -12,7 +12,7 @@ import { send } from '@/lib/messages';
 import { type ShareEntry, accountLimitsItem, devicesItem, shareHistoryItem } from '@/lib/page-state';
 import { useAsync, useBusy, useStorageItem } from '@/ui/hooks';
 import { PageLink } from '@/ui/page-link';
-import { formatSize } from '@/ui/size';
+import { fileLimit, formatSize } from '@/ui/size';
 import { timeAgo, useNow } from '@/ui/time';
 
 export function Shared() {
@@ -69,6 +69,7 @@ function SendFiles() {
   const total = sendable.reduce((n, f) => n + f.size, 0);
   const left = usage.value ? usage.value.quotaBytes - usage.value.usedBytes : Infinity;
   const noRoom = total > left;
+  const limit = fileLimit(maxFileBytes, usage.value);
 
   const sendAll = () =>
     run(async () => {
@@ -126,7 +127,11 @@ function SendFiles() {
         }}
       >
         <span>Drop files here, or choose files…</span>
-        <span class="muted">{`Up to ${formatSize(maxFileBytes)} each`}</span>
+        <span class="muted">
+          {limit.byStorage
+            ? `Up to ${formatSize(limit.bytes)}, the storage left on the server`
+            : `Up to ${formatSize(limit.bytes)} each`}
+        </span>
       </button>
       {files.length > 0 && (
         <ul class="file-list">

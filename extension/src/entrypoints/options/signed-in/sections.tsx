@@ -9,7 +9,7 @@ import { isAndroid } from '@/lib/platform';
 import type { CollectionSettings } from '@/lib/storage';
 import { Form } from '@/ui/components';
 import { errorMessage, useAsync, useBusy, useStorageItem } from '@/ui/hooks';
-import { formatSize } from '@/ui/size';
+import { fileLimit, formatSize } from '@/ui/size';
 
 import { useApp } from '../context';
 import { PassphraseStrength, checkNewPassphrase } from '../passphrase';
@@ -152,6 +152,9 @@ export function ReceiveFiles() {
   const known = (limits?.fetchedAt ?? 0) > 0;
   const off = known && maxFileBytes <= 0;
   const android = useAsync(isAndroid).value ?? false;
+  const syncedAt = useStorageItem(lastSyncItem)?.at;
+  const usage = useAsync(() => send('getUsage', {}), [syncedAt]).value;
+  const limit = fileLimit(maxFileBytes, usage);
 
   const toggle = async (box: HTMLInputElement) => {
     const on = box.checked;
@@ -192,7 +195,7 @@ export function ReceiveFiles() {
         <div class="muted">This server doesn't allow sending files.</div>
       ) : (
         <div class="muted">
-          {`Your other devices can send files${maxFileBytes > 0 ? ` up to ${formatSize(maxFileBytes)}` : ''} here. `}
+          {`Your other devices can send files${maxFileBytes > 0 ? ` up to ${formatSize(limit.bytes)}` : ''} here${limit.byStorage ? ', the storage left on the server' : ''}. `}
           {android
             ? "Each one waits under Shared until you save it, so you choose what's kept."
             : "They're saved to your Downloads folder as soon as they arrive, so only turn this on if you trust all your signed-in devices."}
