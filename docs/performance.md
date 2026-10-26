@@ -94,14 +94,20 @@ further.
 File chunks are files beside the database (see
 [architecture.md](architecture.md#server)), and only a note that each one
 arrived goes through the writer. Files sent at 10,000 users, ten times and
-fifty times as often as the default:
+fifty times as often as the default, each sent and fetched 4 chunks at a time
+as the extension does:
 
 | a file per browser every | chunks uploaded | file delivered p99 | upload p99 | push p99 |
 |---|---|---|---|---|
 | (no files) | – | – | 16 ms | 16 ms |
-| 4 hours (default) | 5 per second | 126 ms | 16 ms | 16 ms |
-| 24 minutes | 49 per second | 359 ms | 22 ms | 22 ms |
-| 5 minutes | 280 per second | 371 ms | 27 ms | 27 ms |
+| 4 hours (default) | 6 per second | 71 ms | 16 ms | 16 ms |
+| 24 minutes | 56 per second | 81 ms | 17 ms | 17 ms |
+| 5 minutes | 272 per second | 204 ms | 33 ms | 32 ms |
+
+Sending 4 chunks at once rather than one cost the last row 12 ms of upload
+p99 (21 ms one at a time, in runs back to back) and 80 MiB of server memory,
+for files delivered in 204 ms rather than 283; at the default rate it costs
+nothing measurable.
 
 When chunks were stored in the database, the last row took uploads to 10 s
 and push delivery to 14 s, and the server's memory to 2.6 GiB: every

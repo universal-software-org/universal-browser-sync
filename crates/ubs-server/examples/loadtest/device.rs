@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt, stream};
 use tokio::net::{TcpSocket, TcpStream};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
@@ -260,8 +260,11 @@ fn since_stamp(shared: &Shared, bytes: &[u8]) -> Option<Duration> {
     Some(Instant::now().saturating_duration_since(at))
 }
 
+/// Chunks the extension uploads or downloads at once (`CHUNKS_IN_FLIGHT`).
+const CHUNKS_IN_FLIGHT: usize = 4;
+
 /// What the extension's `sendFile` does: reserve a blob, upload its sealed
-/// chunks one after another, then send the target a command naming it. Runs
+/// chunks a few at once, then send the target a command naming it. Runs
 /// beside the device's syncs, as the extension's upload does.
 async fn send_file(client: Client, shared: Arc<Shared>, to: Uuid, size: u64) {
     let stats = &shared.stats;
@@ -275,20 +278,22 @@ async fn send_file(client: Client, shared: Arc<Shared>, to: Uuid, size: u64) {
     else {
         return;
     };
-    for n in 0..blob.chunks {
-        let len = ubs_proto::sealed_chunk_len(size, n).expect("chunk within the file") as usize;
-        let sealed = shared.chunk[..len].to_vec();
-        if timed(
-            stats,
-            "file-chunk-put",
-            client.put_blob_chunk(&blob.id, n as u32, sealed),
-        )
-        .await
-        .is_err()
-        {
-            let _ = timed(stats, "file-delete", client.delete_blob(&blob.id)).await;
-            return;
-        }
+    let failed = stream::iter(0..blob.chunks)
+        .map(|n| {
+            let len = ubs_proto::sealed_chunk_len(size, n).expect("chunk within the file") as usize;
+            let sealed = shared.chunk[..len].to_vec();
+            timed(
+                stats,
+                "file-chunk-put",
+                client.put_blob_chunk(&blob.id, n as u32, sealed),
+            )
+        })
+        .buffer_unordered(CHUNKS_IN_FLIGHT)
+        .any(|put| std::future::ready(put.is_err()))
+        .await;
+    if failed {
+        let _ = timed(stats, "file-delete", client.delete_blob(&blob.id)).await;
+        return;
     }
     let id = Uuid::parse_str(&blob.id).expect("blob id is a UUID");
     let payload = command(
@@ -310,7 +315,7 @@ async fn send_file(client: Client, shared: Arc<Shared>, to: Uuid, size: u64) {
 }
 
 /// What the extension's `FileReceiver` does with one file: download its
-/// chunks one after another, delete the blob, and tell the sender it is saved.
+/// chunks a few at once, delete the blob, and tell the sender it is saved.
 async fn receive_file(client: Client, shared: Arc<Shared>, payload: Vec<u8>, sender: String) {
     let stats = &shared.stats;
     let (Some(id), Some(size)) = (
@@ -322,17 +327,19 @@ async fn receive_file(client: Client, shared: Arc<Shared>, payload: Vec<u8>, sen
         return;
     };
     let blob = id.to_string();
-    for n in 0..ubs_proto::file_chunk_count(size) {
-        if timed(
-            stats,
-            "file-chunk-get",
-            client.get_blob_chunk(&blob, n as u32),
-        )
-        .await
-        .is_err()
-        {
-            return;
-        }
+    let failed = stream::iter(0..ubs_proto::file_chunk_count(size))
+        .map(|n| {
+            timed(
+                stats,
+                "file-chunk-get",
+                client.get_blob_chunk(&blob, n as u32),
+            )
+        })
+        .buffer_unordered(CHUNKS_IN_FLIGHT)
+        .any(|get| std::future::ready(get.is_err()))
+        .await;
+    if failed {
+        return;
     }
     let _ = timed(stats, "file-delete", client.delete_blob(&blob)).await;
     if let Some(took) = payload.get(25..33).and_then(|b| since_stamp(&shared, b)) {
