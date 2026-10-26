@@ -1,15 +1,14 @@
-// Send-tab commands that could not reach the server yet.
+// Commands (sent tabs, receipts) that could not reach the server yet.
 //
-// A tab is sealed when it is sent (that is where the key is needed) and the sealed bytes are
+// A command is sealed when it is sent (that is where the key is needed) and the sealed bytes are
 // queued, so nothing readable sits in storage and a retry sends exactly what the first try
 // would have. If the first try did arrive and only its answer was lost, the retry repeats the
 // same command ID, which the receiving device drops as a replay.
 import { ApiError, isMoved, isMoving, isNetworkError } from '@/api/client';
-import type { AccountKey } from '@/crypto';
 import { fromBase64, toBase64 } from '@/lib/bytes';
 import type { QueuedCommand } from '@/lib/storage';
 
-import { type CommandApi, buildTabCommand } from './commands';
+import type { CommandApi } from './commands';
 
 /** Older than this and a tab is probably not wanted any more. */
 export const QUEUE_MAX_AGE_MS = 24 * 3600 * 1000;
@@ -41,7 +40,7 @@ export class SendQueue {
 
   async add(targetDevice: string, payload: Uint8Array): Promise<void> {
     const queue = await this.store.getValue();
-    if (queue.length >= QUEUE_MAX_ITEMS) throw new Error('Too many tabs are waiting to send. Try again when online.');
+    if (queue.length >= QUEUE_MAX_ITEMS) throw new Error('Too many items are waiting to send. Try again when online.');
     await this.store.setValue([
       ...queue,
       { id: crypto.randomUUID(), targetDevice, payload: toBase64(payload), queuedAt: this.now() },
@@ -86,16 +85,13 @@ export class SendQueue {
   }
 }
 
-/** Sends a tab now, or queues it if the server cannot be reached. */
+/** Sends a sealed command now, or queues it if the server cannot be reached. */
 export async function sendOrQueue(
   api: Pick<CommandApi, 'sendCommand'>,
   queue: SendQueue,
-  key: AccountKey,
-  sender: { deviceId: string; deviceName: string },
   targetDevice: string,
-  tab: { url: string; title: string },
+  payload: Uint8Array,
 ): Promise<'sent' | 'queued'> {
-  const payload = buildTabCommand(key, sender, targetDevice, tab);
   try {
     await api.sendCommand(targetDevice, payload);
     return 'sent';

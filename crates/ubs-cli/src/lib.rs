@@ -475,6 +475,7 @@ pub struct DeviceInfo {
 pub enum DeviceCommand {
     OpenTab(OpenTab),
     File(SentFile),
+    Receipt(Receipt),
 }
 
 /// "Open this tab".
@@ -500,6 +501,20 @@ pub struct SentFile {
     pub mime: String,
     /// The file key, base64.
     pub key: String,
+    pub sender_device_id: String,
+    pub sender_name: String,
+    pub sent: Timestamp,
+}
+
+/// What became of a tab or file at the device it was sent to; `reference` is that command's ID.
+/// See docs/protocol.md for the statuses.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Receipt {
+    pub id: String,
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub status: String,
     pub sender_device_id: String,
     pub sender_name: String,
     pub sent: Timestamp,
@@ -1202,5 +1217,22 @@ impl JoinedPairing {
             .set_device_meta(&session.device_id, &self.device)
             .await?;
         Ok(Some((session, keys)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_receipt_as_the_extension_writes_it() {
+        let json = r#"{"kind":"receipt","id":"r1","ref":"c1","status":"saved","senderDeviceId":"d","senderName":"Phone","sent":1}"#;
+        let DeviceCommand::Receipt(receipt) = serde_json::from_str(json).unwrap() else {
+            panic!("not a receipt");
+        };
+        assert_eq!(
+            (receipt.reference.as_str(), receipt.status.as_str()),
+            ("c1", "saved")
+        );
     }
 }

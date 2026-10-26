@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 
 import { type SignedInStatus, send } from '@/lib/messages';
 import { BrandTitle } from '@/ui/components';
@@ -17,6 +17,12 @@ export function SignedIn(props: { status: SignedInStatus; onStatus: (status: Sig
   const { refresh } = useApp();
   const unlocked = status.state === 'unlocked';
   const [addedAt, setAddedAt] = useState(0);
+  const [hash, setHash] = useState(() => location.hash.slice(1));
+  useEffect(() => {
+    const changed = () => setHash(location.hash.slice(1));
+    addEventListener('hashchange', changed);
+    return () => removeEventListener('hashchange', changed);
+  }, []);
 
   const options = (
     <>
@@ -54,8 +60,10 @@ export function SignedIn(props: { status: SignedInStatus; onStatus: (status: Sig
           options={options}
           about={<About />}
           unlocked={unlocked}
-          // The open tab lives in the URL hash, not in storage, so it survives reloads.
-          initial={location.hash.slice(1)}
+          // The open tab lives in the URL hash, not in storage, so it survives reloads. A new hash
+          // from outside (the background showing Sent & received) starts over on that tab.
+          key={hash}
+          initial={hash}
           onSelect={(view) => history.replaceState(null, '', view === 'options' ? location.pathname : `#${view}`)}
         />
       </div>

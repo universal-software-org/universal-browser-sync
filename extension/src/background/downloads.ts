@@ -1,8 +1,9 @@
 // Saves a received file to the Downloads folder.
 //
 // On Android the extension doesn't save it: Firefox for Android's downloads API is missing or
-// doesn't save what the background hands it, so the file stays in the inbox and a page
-// (`entrypoints/received`) offers it with a Save link, which Firefox downloads like any page's.
+// doesn't save what the background hands it, so the file stays in the inbox and the settings
+// page's Sent & received tab (`ui/shared.tsx`) offers it with a Save link, which Firefox
+// downloads like any page's.
 //
 // `downloads.download` needs a URL. Firefox's background page can make an object URL of the
 // file itself. Chrome's service worker has no `URL.createObjectURL`, so an offscreen document
@@ -13,12 +14,9 @@ import { browser } from 'wxt/browser';
 
 import { inboxFile } from '@/lib/file-store';
 import { type OffscreenRequest, OFFSCREEN_PATH } from '@/lib/offscreen';
-import { receivedFilesItem } from '@/lib/page-state';
 import { isAndroid } from '@/lib/platform';
 import type { FileCommand } from '@/sync/commands';
 import { sanitizeFilename } from '@/sync/files';
-
-export const RECEIVED_PAGE_PATH = '/received.html' as const;
 
 /** Whether this browser can save files from the extension now (the permission is optional). */
 export function canDownload(): boolean {
@@ -30,26 +28,13 @@ export async function canReceiveFiles(): Promise<boolean> {
   return canDownload() || (await isAndroid());
 }
 
-/** Lists the file whose chunks are in the inbox under `command.id` on the received page, and shows the page. */
-export async function offerReceivedFile(command: FileCommand, chunks: number): Promise<void> {
-  const list = await receivedFilesItem.getValue();
-  if (!list.some((f) => f.id === command.id)) {
-    await receivedFilesItem.setValue([
-      ...list,
-      {
-        id: command.id,
-        name: sanitizeFilename(command.name),
-        mime: command.mime,
-        size: command.size,
-        chunks,
-        senderName: command.senderName,
-        at: Date.now(),
-      },
-    ]);
-  }
-  const url = browser.runtime.getURL(RECEIVED_PAGE_PATH);
-  const [open] = await browser.tabs.query({ url });
-  if (open?.id !== undefined) await browser.tabs.update(open.id, { active: true });
+/** Shows the settings page's Sent & received tab, where received files are saved on Android. */
+export async function showSharedPage(): Promise<void> {
+  const page = browser.runtime.getURL('/options.html');
+  const url = `${page}#shared`;
+  // Compared by hand: not every browser takes its own extension's URLs as query patterns.
+  const open = (await browser.tabs.query({})).find((t) => t.url?.startsWith(page));
+  if (open?.id !== undefined) await browser.tabs.update(open.id, { url, active: true });
   else await browser.tabs.create({ url, active: true });
 }
 

@@ -158,6 +158,25 @@ file key in standard base64. A device that doesn't accept files deletes the
 blob unread. Whether a device accepts files is the `files` flag in its sealed
 details (see [crypto.md](crypto.md#device-names)), so the server doesn't know.
 
+## Receipts
+
+A device that handles a tab or a file tells the device that sent it, with a
+command sealed to that device like any other: `{kind: "receipt", id, ref,
+status, senderDeviceId, senderName, sent}`, where `ref` is the `id` of the
+command it answers and `status` is one of:
+
+- `opened`: the tab was opened.
+- `saved`: the file is saved.
+- `received`: the file is kept for the user to save (Firefox for Android),
+  followed by `saved` when they do.
+- `refused`: the device doesn't accept files; the blob was deleted unread.
+- `failed`: the file couldn't be saved.
+
+Nothing answers a receipt, and a command that can't be opened gets none, as
+its sender can't be trusted. The sender applies a receipt only from the device
+it sent the command to, and never moves an item back to an earlier status. To
+the server a receipt is one more command between two of the account's devices.
+
 ## Push
 
 `GET /v1/ws` upgrades to a WebSocket. The first client message must be

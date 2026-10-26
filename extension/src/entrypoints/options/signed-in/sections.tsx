@@ -194,7 +194,7 @@ export function ReceiveFiles() {
         <div class="muted">
           {`Your other devices can send files${maxFileBytes > 0 ? ` up to ${formatSize(maxFileBytes)}` : ''} here. `}
           {android
-            ? "Each one opens in a page where you save it, so you choose what's kept."
+            ? "Each one waits under Sent & received until you save it, so you choose what's kept."
             : "They're saved to your Downloads folder as soon as they arrive, so only turn this on if you trust all your signed-in devices."}
         </div>
       )}

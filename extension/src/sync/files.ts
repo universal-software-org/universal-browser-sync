@@ -11,7 +11,14 @@ import { decodeJson, fromBase64, toBase64 } from '@/lib/bytes';
 import { inboxFile, putInboxChunk, removeInboxFile } from '@/lib/file-store';
 import type { PendingFile } from '@/lib/storage';
 
-import { COMMANDS_COLLECTION, COMMAND_SCHEMA, type FileCommand, encryptCommand, parseFile } from './commands';
+import {
+  COMMANDS_COLLECTION,
+  COMMAND_SCHEMA,
+  type FileCommand,
+  type ReceiptStatus,
+  encryptCommand,
+  parseFile,
+} from './commands';
 
 /** Plaintext bytes per chunk (`ubs_proto::FILE_CHUNK_LEN`). */
 export const FILE_CHUNK_LEN = 1024 * 1024;
@@ -38,9 +45,10 @@ export interface OutgoingFile {
 }
 
 /**
- * Uploads `file` for `targetDevice` and sends that device the command naming it. `onProgress`
- * gets the plaintext bytes uploaded so far after each chunk. If anything fails after the blob was
- * made, the blob is deleted again (best effort), so it doesn't hold storage for nothing.
+ * Uploads `file` for `targetDevice` and sends that device the command naming it, resolving with
+ * the command's ID, which receipts refer to. `onProgress` gets the plaintext bytes uploaded so far
+ * after each chunk. If anything fails after the blob was made, the blob is deleted again (best
+ * effort), so it doesn't hold storage for nothing.
  */
 export async function sendFile(
   api: FileApi,
@@ -50,7 +58,7 @@ export async function sendFile(
   file: OutgoingFile,
   onProgress: (sentBytes: number) => Promise<void> | void = () => {},
   now = Date.now,
-): Promise<void> {
+): Promise<string> {
   const size = file.blob.size;
   const chunks = chunkCount(size);
   const blob = await api.createBlob(targetDevice, size);
@@ -76,6 +84,7 @@ export async function sendFile(
       sent: now(),
     };
     await api.sendCommand(targetDevice, encryptCommand(key, targetDevice, command));
+    return command.id;
   } catch (err) {
     await api.deleteBlob(blob.id).catch(() => {});
     throw err;
@@ -146,6 +155,11 @@ export class FileReceiver {
        * page to save, where the extension can't save files itself.
        */
       save(command: FileCommand, chunks: number): Promise<void | 'kept'>;
+      /**
+       * What became of a file, for its sender (and this device's history): `saved`, `received`
+       * (kept for a page), `refused` or `failed`. Failing doesn't stop the run.
+       */
+      outcome(command: FileCommand, status: Exclude<ReceiptStatus, 'opened'>): Promise<void>;
     },
   ) {}
 
@@ -182,6 +196,7 @@ export class FileReceiver {
     try {
       if (!(await this.deps.enabled())) {
         await this.deps.api.deleteBlob(command.blobId).catch(() => {});
+        await this.report(command, 'refused');
         return this.drop(entry);
       }
       const chunks = chunkCount(command.size);
@@ -202,6 +217,7 @@ export class FileReceiver {
       await this.deps.api.deleteBlob(command.blobId).catch(() => {});
       if (!kept) await removeInboxFile(command.id);
       await this.remove(entry);
+      await this.report(command, kept ? 'received' : 'saved');
       return 'saved';
     } catch (err) {
       if (isNetworkError(err)) return 'offline';
@@ -211,11 +227,18 @@ export class FileReceiver {
       console.warn('[ubs] saving a received file failed', err);
       if (entry.attempts + 1 >= MAX_SAVE_ATTEMPTS) {
         await this.deps.api.deleteBlob(command.blobId).catch(() => {});
+        await this.report(command, 'failed');
         return this.drop(entry);
       }
       await this.update(entry, { ...entry, attempts: entry.attempts + 1 });
       return 'retry';
     }
+  }
+
+  private async report(command: FileCommand, status: Exclude<ReceiptStatus, 'opened'>): Promise<void> {
+    await this.deps
+      .outcome(command, status)
+      .catch((err: unknown) => console.warn('[ubs] could not report a file', err));
   }
 
   private open(entry: PendingFile): FileCommand | null {

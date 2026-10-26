@@ -1,5 +1,5 @@
 // View-only Open tabs | History | Bookmarks tabs, shared by the popup and the settings page, and
-// a Files tab to send files when another device accepts them.
+// a Sent & received tab: tabs and files sent between this device and the others.
 //
 // The view-only three are the account's copy, fetched on demand by the background (see
 // background/browse.ts), so they show other devices' data even where this browser doesn't sync
@@ -9,16 +9,16 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { browser } from 'wxt/browser';
 
 import type { BookmarkView, HistoryView } from '@/background/browse';
-import { isSyncableUrl } from '@/collections/tabs';
 import { send } from '@/lib/messages';
-import { accountLimitsItem, devicesItem } from '@/lib/page-state';
+import { devicesItem } from '@/lib/page-state';
 import { Tabs } from '@/ui/components';
 import { errorMessage, useAsync, useStorageItem } from '@/ui/hooks';
-import { SendFiles } from '@/ui/send-files';
+import { PageLink, openInTab } from '@/ui/page-link';
+import { Shared } from '@/ui/shared';
 import { timeAgo, useNow } from '@/ui/time';
 
 export type DataView = 'tabs' | 'history' | 'bookmarks';
-type View = DataView | 'files' | 'options' | 'about';
+export type View = DataView | 'shared' | 'options' | 'about';
 const DATA_LABELS: Record<DataView, string> = { tabs: 'Open tabs', history: 'History', bookmarks: 'Bookmarks' };
 /** Nothing here changes the data it shows; each tab says so. */
 const VIEW_ONLY = 'View only';
@@ -33,31 +33,33 @@ export interface DataViewsProps {
   initial: string | null;
   /** Lets the page remember the chosen tab. */
   onSelect?: (view: string) => void;
+  /** Views that can't work on this page: choosing one opens the settings page there instead. */
+  elsewhere?: Partial<Record<View, `/options.html${string}`>>;
 }
 
 /** The tab bar and its panels. Each panel loads the first time it opens and stays loaded. */
 export function DataViews(props: DataViewsProps) {
-  // Files shows while some other device accepts them, and the account may send them.
-  const maxFileBytes = useStorageItem(accountLimitsItem)?.maxFileBytes ?? 0;
+  // Sent & received shows while there is another device to send to or receive from.
   const devices = useStorageItem(devicesItem) ?? [];
-  const canSendFiles = props.unlocked && maxFileBytes > 0 && devices.some((d) => !d.current && d.receivesFiles);
+  const canShare = props.unlocked && devices.some((d) => !d.current);
   const labels: Partial<Record<View, string>> = {
     ...(props.options && { options: 'Options' }),
     ...DATA_LABELS,
-    ...(canSendFiles && { files: 'Files' }),
+    ...(canShare && { shared: 'Sent & received' }),
     ...(props.about && { about: 'About' }),
   };
   const views = Object.keys(labels) as View[];
-  // Kept while hidden (Files, until the device list loads), and shown again if it comes back.
+  // Kept while hidden (Sent & received, until the device list loads), and shown again if it comes back.
   const [chosen, setView] = useState<View>(() => (props.initial as View | null) ?? views[0]!);
-  const view = Object.hasOwn(labels, chosen) ? chosen : views[0]!;
+  const shown = (v: View) => Object.hasOwn(labels, v) && !props.elsewhere?.[v];
+  const view = shown(chosen) ? chosen : views[0]!;
   const visited = useRef(new Set<View>()).current;
   visited.add(view);
 
   const panel = (v: View): ComponentChildren => {
     if (v === 'options') return props.options;
     if (v === 'about') return props.about;
-    if (v === 'files') return <SendFiles />;
+    if (v === 'shared') return <Shared />;
     if (!props.unlocked) return <p class="muted">Unlock to see your {v === 'tabs' ? 'open tabs' : v}.</p>;
     if (v === 'tabs') return <OpenTabs />;
     if (v === 'bookmarks') return <Bookmarks />;
@@ -69,6 +71,8 @@ export function DataViews(props: DataViewsProps) {
         tabs={views.map((v) => [v, labels[v]!] as const)}
         selected={view}
         onSelect={(v) => {
+          const url = props.elsewhere?.[v];
+          if (url) return void openInTab(browser.runtime.getURL(url));
           props.onSelect?.(v);
           setView(v);
         }}
@@ -170,25 +174,6 @@ function OpenTabs() {
 }
 
 // ---------------------------------------------------------------- history and bookmarks
-
-/** A link that opens in a new tab, for plain web pages only. */
-function PageLink(props: { url: string; title: string; detail?: string; icon?: ComponentChildren }) {
-  return (
-    <a
-      href={props.url}
-      title={props.url}
-      onClick={(e) => {
-        e.preventDefault();
-        // Re-checked here: only plain web pages are opened.
-        if (isSyncableUrl(props.url)) void browser.tabs.create({ url: props.url });
-      }}
-    >
-      {props.icon}
-      <span class="page-title">{props.title}</span>
-      {props.detail && <span class="muted">{props.detail}</span>}
-    </a>
-  );
-}
 
 function hostOf(url: string): string {
   try {

@@ -380,6 +380,10 @@ async fn main() -> anyhow::Result<()> {
                             std::fs::write(dir.join(name), data)?;
                         }
                     }
+                    Ok(DeviceCommand::Receipt(receipt)) => println!(
+                        "{}\t{}\treceipt\t{}\t{}",
+                        command.id, receipt.sender_name, receipt.reference, receipt.status
+                    ),
                     Err(e) => println!("{}\t<unreadable: {e}>", command.id),
                 }
                 if ack {

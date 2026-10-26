@@ -36,6 +36,7 @@ function receiver(
 ) {
   const pending = memoryItem<PendingFile[]>([]);
   const saved: { command: FileCommand; data: Uint8Array }[] = [];
+  const outcomes: string[] = [];
   const files = new FileReceiver({
     api: opts.api ?? device.client,
     key: device.key,
@@ -48,6 +49,7 @@ function receiver(
       saved.push({ command, data: new Uint8Array(await file!.arrayBuffer()) });
       if (opts.keep) return 'kept';
     },
+    outcome: async (_, status) => void outcomes.push(status),
   });
   const commands = new CommandProcessor({
     api: device.client,
@@ -56,8 +58,10 @@ function receiver(
     seen: memoryItem<string[]>([]),
     openTab: async () => {},
     receiveFile: (_, sealed) => files.add(sealed),
+    sendReceipt: async () => {},
+    onReceipt: async () => {},
   });
-  return { pending, saved, files, commands };
+  return { pending, saved, outcomes, files, commands };
 }
 
 /** `device`'s client, recording the blobs it reads, and failing as offline when told to. */
@@ -98,6 +102,7 @@ describe('sending files through the real server', () => {
     expect(r.saved).toHaveLength(1);
     expect(r.saved[0]!.command).toMatchObject({ name: 'report.pdf', size: data.length, senderName: 'Laptop' });
     expect(r.saved[0]!.data).toEqual(data);
+    expect(r.outcomes).toEqual(['saved']);
     expect(await r.pending.getValue()).toEqual([]);
     // Gone from the server, and from the inbox.
     const blobId = r.saved[0]!.command.blobId;
@@ -114,6 +119,7 @@ describe('sending files through the real server', () => {
     await r.commands.process();
     expect(await r.files.process()).toEqual({ saved: 1, dropped: 0, waiting: 0 });
     expect(await r.pending.getValue()).toEqual([]);
+    expect(r.outcomes).toEqual(['received']);
     const { id, blobId } = r.saved[0]!.command;
     expect(await b.client.getBlobChunk(blobId, 0).catch((e: unknown) => (e as ApiError).status)).toBe(404);
     const kept = await inboxFile(id, 1, '');
@@ -149,6 +155,7 @@ describe('sending files through the real server', () => {
     const r = receiver(b, { enabled: false, api });
     await r.commands.process();
     expect(await r.files.process()).toEqual({ saved: 0, dropped: 1, waiting: 0 });
+    expect(r.outcomes).toEqual(['refused']);
     expect(fetched).toEqual([]);
     expect(await r.pending.getValue()).toEqual([]);
   });
@@ -181,7 +188,9 @@ describe('sending files through the real server', () => {
       expect(await r.files.process()).toEqual({ saved: 0, dropped: 0, waiting: 1 });
       expect((await r.pending.getValue())[0]!.attempts).toBe(i);
     }
+    expect(r.outcomes).toEqual([]);
     expect(await r.files.process()).toEqual({ saved: 0, dropped: 1, waiting: 0 });
+    expect(r.outcomes).toEqual(['failed']);
     expect(await r.pending.getValue()).toEqual([]);
   });
 

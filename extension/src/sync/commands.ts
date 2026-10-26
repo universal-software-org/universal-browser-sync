@@ -1,4 +1,5 @@
-// Commands to another device: open a tab, or save a file (see `files.ts`).
+// Commands to another device: open a tab, save a file (see `files.ts`), or a receipt telling
+// the sender what became of one of those.
 //
 // A command is JSON encrypted under the account's "commands" key with the
 // *target* device ID as the record ID, so the server cannot redirect it to
@@ -45,7 +46,26 @@ export interface FileCommand {
   sent: number;
 }
 
-export type DeviceCommand = OpenTabCommand | FileCommand;
+/** What became of a tab or file at the device it was sent to. */
+export type ReceiptStatus = 'opened' | 'received' | 'saved' | 'refused' | 'failed';
+const RECEIPT_STATUSES: readonly string[] = ['opened', 'received', 'saved', 'refused', 'failed'];
+
+/**
+ * Sent back to the sender of a tab or file: `ref` is that command's ID. A tab is `opened`; a
+ * file is `saved`, or `received` and later `saved` where the user saves it from a page, or
+ * `refused` (receiving is off) or `failed` (it couldn't be saved). Nothing answers a receipt.
+ */
+export interface ReceiptCommand {
+  kind: 'receipt';
+  id: string;
+  ref: string;
+  status: ReceiptStatus;
+  senderDeviceId: string;
+  senderName: string;
+  sent: number;
+}
+
+export type DeviceCommand = OpenTabCommand | FileCommand | ReceiptCommand;
 
 /** No server allows larger files (`MAX_FILE_BYTES_CEILING`). */
 export const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
@@ -66,14 +86,14 @@ export function encryptCommand(key: AccountKey, targetDevice: string, command: D
   }
 }
 
-/** Validates a tab and seals it as an open-tab command for `targetDevice`. */
+/** Validates a tab and seals it as an open-tab command for `targetDevice`; `id` is the command's. */
 export function buildTabCommand(
   key: AccountKey,
   sender: { deviceId: string; deviceName: string },
   targetDevice: string,
   tab: { url: string; title: string },
   now = Date.now(),
-): Uint8Array {
+): { id: string; payload: Uint8Array } {
   if (!isSyncableUrl(tab.url)) throw new Error('Only web pages (http/https) can be sent');
   const command: OpenTabCommand = {
     kind: 'openTab',
@@ -84,9 +104,10 @@ export function buildTabCommand(
     senderName: sender.deviceName,
     sent: now,
   };
-  return encryptCommand(key, targetDevice, command);
+  return { id: command.id, payload: encryptCommand(key, targetDevice, command) };
 }
 
+/** Sends a tab; resolves with the command's ID, which receipts refer to. */
 export async function sendTab(
   api: CommandApi,
   key: AccountKey,
@@ -94,8 +115,31 @@ export async function sendTab(
   targetDevice: string,
   tab: { url: string; title: string },
   now = Date.now(),
-): Promise<void> {
-  await api.sendCommand(targetDevice, buildTabCommand(key, sender, targetDevice, tab, now));
+): Promise<string> {
+  const { id, payload } = buildTabCommand(key, sender, targetDevice, tab, now);
+  await api.sendCommand(targetDevice, payload);
+  return id;
+}
+
+/** Seals a receipt for command `ref`, to the device that sent it. */
+export function buildReceipt(
+  key: AccountKey,
+  sender: { deviceId: string; deviceName: string },
+  targetDevice: string,
+  ref: string,
+  status: ReceiptStatus,
+  now = Date.now(),
+): Uint8Array {
+  const receipt: ReceiptCommand = {
+    kind: 'receipt',
+    id: crypto.randomUUID(),
+    ref,
+    status,
+    senderDeviceId: sender.deviceId,
+    senderName: sender.deviceName,
+    sent: now,
+  };
+  return encryptCommand(key, targetDevice, receipt);
 }
 
 /** Validates a decrypted open-tab command, keeping only the fields we use. */
@@ -140,8 +184,27 @@ export function parseFile(data: unknown, now: number): FileCommand | null {
   };
 }
 
+/** Validates a decrypted receipt, keeping only the fields we use. */
+export function parseReceipt(data: unknown, now: number): ReceiptCommand | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const d = data as Record<string, unknown>;
+  const text = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 64;
+  if (d.kind !== 'receipt' || !text(d.id) || !text(d.ref)) return null;
+  if (typeof d.status !== 'string' || !RECEIPT_STATUSES.includes(d.status)) return null;
+  if (typeof d.sent !== 'number' || d.sent < now - MAX_AGE_MS || d.sent > now + MAX_FUTURE_MS) return null;
+  return {
+    kind: 'receipt',
+    id: d.id as string,
+    ref: d.ref as string,
+    status: d.status as ReceiptStatus,
+    senderDeviceId: typeof d.senderDeviceId === 'string' ? d.senderDeviceId : '',
+    senderName: typeof d.senderName === 'string' ? d.senderName.slice(0, 64) : 'another device',
+    sent: d.sent,
+  };
+}
+
 function parseCommand(data: unknown, now: number): DeviceCommand | null {
-  return parseOpenTab(data, now) ?? parseFile(data, now);
+  return parseOpenTab(data, now) ?? parseFile(data, now) ?? parseReceipt(data, now);
 }
 
 interface Item<T> {
@@ -153,6 +216,7 @@ export interface ProcessResult {
   opened: number;
   /** Files handed on to be saved. */
   files: number;
+  receipts: number;
   /** Dropped as undecryptable, invalid or already handled. */
   rejected: number;
 }
@@ -169,6 +233,10 @@ export class CommandProcessor {
       openTab(command: OpenTabCommand): Promise<void>;
       /** Takes the command as it arrived, still sealed, as well as opened. */
       receiveFile(command: FileCommand, sealed: Uint8Array): Promise<void>;
+      /** Tells the sender of an opened tab. Failing doesn't stop the run: the tab is open. */
+      sendReceipt(command: OpenTabCommand, status: 'opened'): Promise<void>;
+      /** Another device says what became of a command this one sent. */
+      onReceipt(receipt: ReceiptCommand): Promise<void>;
       now?(): number;
     },
   ) {}
@@ -180,7 +248,7 @@ export class CommandProcessor {
   }
 
   private async run(): Promise<ProcessResult> {
-    const result: ProcessResult = { opened: 0, files: 0, rejected: 0 };
+    const result: ProcessResult = { opened: 0, files: 0, receipts: 0, rejected: 0 };
     const pending = await this.deps.api.commands();
     if (pending.length === 0) return result;
     const now = (this.deps.now ?? Date.now)();
@@ -202,6 +270,12 @@ export class CommandProcessor {
           if (command.kind === 'openTab') {
             await this.deps.openTab(command);
             result.opened += 1;
+            await this.deps
+              .sendReceipt(command, 'opened')
+              .catch((err: unknown) => console.warn('[ubs] could not send a receipt', err));
+          } else if (command.kind === 'receipt') {
+            await this.deps.onReceipt(command);
+            result.receipts += 1;
           } else {
             await this.deps.receiveFile(command, c.payload);
             result.files += 1;

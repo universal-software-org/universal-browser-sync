@@ -57,7 +57,7 @@ interface Protocol {
   renameDevice: { req: { deviceId: string; name: string }; res: object };
   /** Signs another device out of the account. */
   removeDevice: { req: { deviceId: string }; res: object };
-  /** `queued`: the server could not be reached; the tab goes out when it can. */
+  /** `queued`: the server could not be reached; the tab goes out when it can. `shareHistoryItem` follows it. */
   sendTab: { req: { deviceId: string; url: string; title: string }; res: { queued?: true } };
   getSettings: { req: object; res: CollectionSettings };
   recover: { req: Credentials & { recoveryKey: string }; res: object };
@@ -90,11 +90,15 @@ interface Protocol {
   setReceiveFiles: { req: { enabled: boolean }; res: object };
   /**
    * Sends files a page put in the outbox (`lib/file-store.ts`) to a device that accepts them.
-   * Answers at once; `fileTransfersItem` follows the uploads. Sending an ID again retries it.
+   * Answers at once; `shareHistoryItem` follows the uploads. Sending an ID again retries it.
    */
   sendFiles: { req: { deviceId: string; fileIds: string[] }; res: object };
-  /** Forgets finished and failed transfers, and the files of failed ones. */
-  clearFileTransfers: { req: object; res: object };
+  /** Forgets what was sent and received, except what is still moving or waiting to be saved. */
+  clearShareHistory: { req: object; res: object };
+  /** The user saved a received file from the page (Android): tells its sender. */
+  fileSaved: { req: { id: string }; res: object };
+  /** Forgets a received file waiting to be saved, unsaved. */
+  discardReceivedFile: { req: { id: string }; res: object };
   /** Other devices' open tabs, fetched fresh each time. Any of these views may come back stale, with `error`. */
   browseTabs: { req: object; res: TabsView };
   /** The account's bookmarks, kept in the background's memory; each call fetches only what changed. */

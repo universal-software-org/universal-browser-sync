@@ -48,11 +48,14 @@ What syncs, per device (each can be switched off in settings):
   of copying them; bookmarks deleted elsewhere meanwhile come back.
 - **Send tab**: from the popup or the right-click menu.
 - **Send files**: to a device that turned on **Receive files on this device**
-  in its settings. The popup then has a **Files** tab listing only those
-  devices. Files are encrypted on the sending device and saved straight to
-  the receiving browser's Downloads folder, with a notification. They wait on
-  the server for up to 7 days, until the receiving browser is next online,
-  and count against the account's storage until then.
+  in its settings, from the **Sent & received** tab. Files are encrypted on
+  the sending device and saved straight to the receiving browser's Downloads
+  folder, with a notification. They wait on the server for up to 7 days,
+  until the receiving browser is next online, and count against the
+  account's storage until then.
+- **Sent & received**: what this browser sent and received, tabs and files,
+  for 30 days. The receiving device sends back an encrypted receipt, so a
+  sent item shows when it was opened, saved or refused.
 
 The popup and the settings page have view-only **Open tabs**, **History** and
 **Bookmarks** tabs. They show what is in your account, fetched when you open
@@ -84,10 +87,10 @@ changed since. If the server can't be reached, they show the last copy.
   (Brave, Vivaldi, Edge), but this is untested.
 - **Files** are limited to 25 MiB each unless the server allows more (at most
   2 GiB), and go to the Downloads folder only. On Firefox, the popup's file
-  picker would close the popup, so **Choose files…** opens the settings
-  page's Files tab instead. Firefox for Android can't save files from an
-  extension's background, so a received file opens a **Received files** page
-  instead, with a **Save** button for each file.
+  picker would close the popup, so its **Sent & received** tab opens the
+  settings page's instead. Firefox for Android can't save files from an
+  extension's background, so a received file waits under **Sent & received**,
+  which opens, with a **Save** button.
 - Firefox's handling of long-lived WebSockets in MV3 background scripts has
   not been verified; if the push channel is suspended, the five-minute
   background sync still catches up.

@@ -197,6 +197,8 @@ test('sign up in the browser and exchange tabs with a CLI device', async () => {
     [cliDevice, 'https://example.org/from-browser'] as const,
   );
   expect(reply).toEqual({ ok: true, value: {} });
+  // The browser told the CLI it opened the tab the CLI sent.
+  await expect.poll(() => ubs(session, 'commands'), { timeout: 10_000 }).toMatch(/E2E Chromium\treceipt\t\S+\topened/);
   const inbox = ubs(session, 'commands', '--ack');
   expect(inbox).toContain('E2E Chromium\thttps://example.org/from-browser\tFrom the browser');
   expect(ubs(session, 'commands')).toBe(''); // acknowledged
@@ -330,15 +332,16 @@ test('the options page shows the account bookmarks and history', async () => {
   await expect(rows).toHaveCount(pages);
   await expect(rows.last()).toContainText('Page 0');
 
-  // The tab order, and open tabs shown as in the popup (none from other devices here).
-  await expect(options.getByRole('tab')).toHaveText(['Options', 'Open tabs', 'History', 'Bookmarks', 'About']);
+  // The tab order (Sent & received joins once the device list, with the CLI, has loaded), and open
+  // tabs shown as in the popup (none from other devices here).
+  await expect(options.getByRole('tab')).toContainText(['Options', 'Open tabs', 'History', 'Bookmarks', 'About']);
   await options.getByRole('tab', { name: 'Open tabs' }).click();
   await expect(options.getByText('No other devices have synced tabs yet.')).toBeVisible();
 
   // The popup has the same view-only tabs, minus Options, and reopens on the one left open.
   let popup = await context.newPage();
   await popup.goto(`${extensionUrl}/popup.html`);
-  await expect(popup.getByRole('tab')).toHaveText(['Open tabs', 'History', 'Bookmarks']);
+  await expect(popup.getByRole('tab')).toContainText(['Open tabs', 'History', 'Bookmarks']);
   await popup.getByRole('tab', { name: 'History' }).click();
   await expect(popup.locator('.history li').first()).toContainText(`Page ${pages - 1}`);
   await expect(popup.getByText(/^View only · loaded/).filter({ visible: true })).toBeVisible();
@@ -464,13 +467,15 @@ test('files go both ways between Chromium and a CLI device, only to devices that
   const [download] = await options.evaluate(() => chrome.downloads.search({ state: 'complete' }));
   expect(readFileSync(download!.filename).equals(data)).toBe(true);
 
-  // 3. The popup has a Files tab once another device accepts files, listing only that one.
+  // 3. The popup's Sent & received tab lists the file it received, and offers sending files once
+  // another device accepts them, listing only that one.
   const popup = await context.newPage();
   await popup.goto(`${extensionUrl}/popup.html`);
-  await expect(popup.getByRole('tab', { name: 'Files' })).toHaveCount(0);
+  await popup.getByRole('tab', { name: 'Sent & received' }).click({ timeout: 15_000 });
+  await expect(popup.getByText(/^From .* · saved to Downloads/)).toBeVisible();
+  await expect(popup.getByText('Send files to')).toHaveCount(0);
   ubs(session, 'receive-files', 'true');
   await popup.getByRole('button', { name: 'Sync now' }).click();
-  await popup.getByRole('tab', { name: 'Files' }).click({ timeout: 15_000 });
   const targets = popup.locator('.send button');
   await expect(targets).toHaveCount(1);
   await expect(targets).toHaveAttribute('aria-pressed', 'true');

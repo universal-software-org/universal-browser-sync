@@ -71,40 +71,44 @@ export const devicesItem = storage.defineItem<DeviceInfo[]>('local:devices', { f
 export const receiveFilesItem = storage.defineItem<boolean>('local:receiveFiles', { fallback: false });
 
 /**
- * A received file waiting in the inbox (see `lib/file-store.ts`) for the user to save it, where
- * the extension can't save to Downloads itself (Firefox for Android has no downloads API).
+ * Where a tab or file sent from or to this device has got to. Sent: `queued` (offline) or
+ * `waiting`, `sending`, then `sent` or `failed`; a receipt from the other device moves it on to
+ * `opened`, `received`, `saved`, `refused` or `unsaved` (it couldn't save it). Received: tabs are
+ * `opened`; files `saved`, `received` (waiting in the inbox for the user to save, on Android),
+ * `refused` (receiving was off) or `unsaved`.
  */
-export interface ReceivedFile {
-  /** The file command's ID, which keys its chunks in the inbox. */
-  id: string;
-  name: string;
-  mime: string;
-  size: number;
-  chunks: number;
-  senderName: string;
-  /** When it arrived (ms). */
-  at: number;
-  /** The Save link was tapped; it is forgotten the next time the page opens. */
-  saved?: true;
-}
+export type ShareStatus =
+  'queued' | 'waiting' | 'sending' | 'sent' | 'failed' | 'opened' | 'received' | 'saved' | 'refused' | 'unsaved';
 
-export const receivedFilesItem = storage.defineItem<ReceivedFile[]>('local:receivedFiles', { fallback: [] });
-
-/** A file this device is sending, or sent this browser session. */
-export interface FileTransfer {
-  /** The file's entry in the outbox (see `lib/file-store.ts`), kept until it is sent. */
+/** A tab or file sent from or to this device. */
+export interface ShareEntry {
+  /** A sent file's outbox ID (see `lib/file-store.ts`), otherwise the command's ID. */
   id: string;
-  name: string;
-  size: number;
+  /** The command's ID, which receipts refer to; a file has one once uploaded. */
+  commandId?: string;
+  direction: 'sent' | 'received';
+  kind: 'tab' | 'file';
+  /** The tab's title, or the file's name. */
+  title: string;
+  url?: string;
+  size?: number;
+  mime?: string;
+  /** A received file still in the inbox, to be saved from a page: its chunk count. */
+  chunks?: number;
+  /** A received file saved by the extension. */
+  downloadId?: number;
+  /** The other device. */
   deviceId: string;
   deviceName: string;
-  /** Plaintext bytes uploaded so far. */
-  sentBytes: number;
-  state: 'waiting' | 'sending' | 'sent' | 'failed';
-  error?: string;
-  /** When it was chosen (ms). */
+  /** When it was sent or received (ms). */
   at: number;
+  status: ShareStatus;
+  /** When the status last changed (ms). */
+  changed: number;
+  /** Plaintext bytes uploaded so far, while sending a file. */
+  sentBytes?: number;
+  error?: string;
 }
 
-/** Newest first. In session storage: the list only says how this session's sends went. */
-export const fileTransfersItem = storage.defineItem<FileTransfer[]>('session:fileTransfers', { fallback: [] });
+/** Newest first. Written only by the background (`sync/share-history.ts`). */
+export const shareHistoryItem = storage.defineItem<ShareEntry[]>('local:shareHistory', { fallback: [] });

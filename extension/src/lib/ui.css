@@ -419,6 +419,35 @@ h1.brand img {
   border-radius: 4px;
 }
 
+.share-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.share-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.share-list li:last-child {
+  border-bottom: 0;
+}
+.share-list .page-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.row-actions:empty {
+  display: none;
+}
 .file-list {
   list-style: none;
   margin: 0;

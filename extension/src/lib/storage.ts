@@ -14,10 +14,9 @@ import {
   accountItem,
   accountLimitsItem,
   devicesItem,
-  fileTransfersItem,
   lastSyncItem,
   receiveFilesItem,
-  receivedFilesItem,
+  shareHistoryItem,
 } from './page-state';
 
 import type { Cursor } from '@/sync/engine';
@@ -31,10 +30,9 @@ export {
   accountItem,
   accountLimitsItem,
   devicesItem,
-  fileTransfersItem,
   lastSyncItem,
   receiveFilesItem,
-  receivedFilesItem,
+  shareHistoryItem,
   signOutNoticeItem,
 } from './page-state';
 
@@ -119,9 +117,8 @@ export async function clearAccountData(): Promise<void> {
     persistedKeyItem,
     staySignedInItem,
     receiveFilesItem,
-    receivedFilesItem,
+    shareHistoryItem,
     pendingFilesItem,
-    fileTransfersItem,
   ]);
   await clearPersistedKey();
   await clearUbsDb();

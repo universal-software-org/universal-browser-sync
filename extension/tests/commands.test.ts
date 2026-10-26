@@ -4,9 +4,13 @@ import {
   CommandProcessor,
   MAX_FILE_BYTES,
   type OpenTabCommand,
+  type ReceiptCommand,
+  buildReceipt,
+  buildTabCommand,
   encryptCommand,
   parseFile,
   parseOpenTab,
+  parseReceipt,
   sendTab,
 } from '@/sync/commands';
 
@@ -16,8 +20,10 @@ import { QUEUE_MAX_AGE_MS, QUEUE_MAX_ITEMS, SendQueue, sendOrQueue } from '@/syn
 
 import { type TestDevice, addDevice, memoryItem, signupDevice } from './helpers';
 
+/** A device's command processor, sending its receipts straight to the server. */
 function receiver(device: TestDevice) {
   const opened: OpenTabCommand[] = [];
+  const receipts: ReceiptCommand[] = [];
   const processor = new CommandProcessor({
     api: device.client,
     key: device.key,
@@ -25,11 +31,53 @@ function receiver(device: TestDevice) {
     seen: memoryItem<string[]>([]),
     openTab: async (c) => void opened.push(c),
     receiveFile: async () => {},
+    sendReceipt: async (c, status) => {
+      await device.client.sendCommand(
+        c.senderDeviceId,
+        buildReceipt(device.key, sender(device), c.senderDeviceId, c.id, status),
+      );
+    },
+    onReceipt: async (r) => void receipts.push(r),
   });
-  return { opened, processor };
+  return { opened, receipts, processor };
 }
 
 const sender = (d: TestDevice) => ({ deviceId: d.deviceId, deviceName: 'Phone' });
+
+describe('receipts through the real server', () => {
+  it('tells the sender a tab was opened, and never answers a receipt', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    const id = await sendTab(a.client, a.key, sender(a), b.deviceId, { url: 'https://example.com/r', title: 'R' });
+    expect(await receiver(b).processor.process()).toMatchObject({ opened: 1 });
+
+    const fromA = receiver(a);
+    expect(await fromA.processor.process()).toEqual({ opened: 0, files: 0, receipts: 1, rejected: 0 });
+    expect(fromA.receipts).toEqual([
+      expect.objectContaining({ kind: 'receipt', ref: id, status: 'opened', senderDeviceId: b.deviceId }),
+    ]);
+    // Handling the receipt sent nothing back.
+    expect(await b.client.commands()).toEqual([]);
+  });
+
+  it('validates receipts', () => {
+    const now = Date.now();
+    const ok = {
+      kind: 'receipt',
+      id: 'r1',
+      ref: 'c1',
+      status: 'saved',
+      senderDeviceId: 'd',
+      senderName: 'B',
+      sent: now,
+    };
+    expect(parseReceipt(ok, now)).toMatchObject({ ref: 'c1', status: 'saved' });
+    expect(parseReceipt({ ...ok, status: 'deleted' }, now)).toBeNull();
+    expect(parseReceipt({ ...ok, ref: '' }, now)).toBeNull();
+    expect(parseReceipt({ ...ok, sent: now - 30 * 24 * 3600 * 1000 }, now)).toBeNull();
+    expect(parseReceipt({ ...ok, kind: 'openTab' }, now)).toBeNull();
+  });
+});
 
 describe('send tab through the real server', () => {
   it('delivers, opens once and acknowledges', async () => {
@@ -38,7 +86,7 @@ describe('send tab through the real server', () => {
     await sendTab(a.client, a.key, sender(a), b.deviceId, { url: 'https://example.com/article', title: 'Article' });
 
     const { opened, processor } = receiver(b);
-    expect(await processor.process()).toEqual({ opened: 1, files: 0, rejected: 0 });
+    expect(await processor.process()).toEqual({ opened: 1, files: 0, receipts: 0, rejected: 0 });
     expect(opened).toEqual([
       expect.objectContaining({
         url: 'https://example.com/article',
@@ -48,7 +96,7 @@ describe('send tab through the real server', () => {
       }),
     ]);
     expect(await b.client.commands()).toEqual([]);
-    expect(await processor.process()).toEqual({ opened: 0, files: 0, rejected: 0 });
+    expect(await processor.process()).toEqual({ opened: 0, files: 0, receipts: 0, rejected: 0 });
   });
 
   it('ignores a replayed command', async () => {
@@ -69,7 +117,7 @@ describe('send tab through the real server', () => {
     await a.client.sendCommand(b.deviceId, ciphertext);
 
     const { opened, processor } = receiver(b);
-    expect(await processor.process()).toEqual({ opened: 1, files: 0, rejected: 1 });
+    expect(await processor.process()).toEqual({ opened: 1, files: 0, receipts: 0, rejected: 1 });
     expect(opened).toHaveLength(1);
     expect(await b.client.commands()).toEqual([]);
   });
@@ -90,7 +138,7 @@ describe('send tab through the real server', () => {
     });
     await a.client.sendCommand(b.deviceId, forC);
     const { opened, processor } = receiver(b);
-    expect(await processor.process()).toEqual({ opened: 0, files: 0, rejected: 1 });
+    expect(await processor.process()).toEqual({ opened: 0, files: 0, receipts: 0, rejected: 1 });
     expect(opened).toEqual([]);
     expect(await b.client.commands()).toEqual([]); // acknowledged, so it doesn't loop
   });
@@ -188,8 +236,12 @@ describe('send tab queue', () => {
     const queue = new SendQueue(memoryItem<QueuedCommand[]>([]));
     const tab = (n: number) => ({ url: `https://example.com/${n}`, title: `T${n}` });
 
-    expect(await sendOrQueue(offline, queue, a.key, sender(a), b.deviceId, tab(1))).toBe('queued');
-    expect(await sendOrQueue(offline, queue, a.key, sender(a), b.deviceId, tab(2))).toBe('queued');
+    expect(
+      await sendOrQueue(offline, queue, b.deviceId, buildTabCommand(a.key, sender(a), b.deviceId, tab(1)).payload),
+    ).toBe('queued');
+    expect(
+      await sendOrQueue(offline, queue, b.deviceId, buildTabCommand(a.key, sender(a), b.deviceId, tab(2)).payload),
+    ).toBe('queued');
     expect(await queue.flush(offline)).toMatchObject({ sent: 0, remaining: 2 });
 
     expect(await queue.flush(a.client)).toEqual({ sent: 2, dropped: 0, remaining: 0 });
@@ -202,9 +254,11 @@ describe('send tab queue', () => {
     const a = await signupDevice();
     const queue = new SendQueue(memoryItem<QueuedCommand[]>([]));
     const tab = { url: 'https://example.com/', title: 'T' };
-    expect(await sendOrQueue(online, queue, a.key, sender(a), 'dev', tab)).toBe('sent');
+    expect(await sendOrQueue(online, queue, 'dev', buildTabCommand(a.key, sender(a), 'dev', tab).payload)).toBe('sent');
     const refused = { sendCommand: async () => Promise.reject(new ApiError(404, 'not_found', 'gone')) };
-    await expect(sendOrQueue(refused, queue, a.key, sender(a), 'dev', tab)).rejects.toThrow();
+    await expect(
+      sendOrQueue(refused, queue, 'dev', buildTabCommand(a.key, sender(a), 'dev', tab).payload),
+    ).rejects.toThrow();
     expect(await queue.size()).toBe(0);
   });
 

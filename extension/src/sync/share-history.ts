@@ -1,0 +1,109 @@
+// What this device sent and received: tabs and files, with where each has got to. Receipts from
+// the other device (see `commands.ts`) move a sent entry on, so the sender sees a tab opened or a
+// file saved. Only the background writes it; edits run one at a time, so none is lost.
+import type { ShareEntry, ShareStatus } from '@/lib/page-state';
+
+import type { ReceiptStatus } from './commands';
+
+/** Entries kept at most, and for at most this long; see `prune` for what is kept regardless. */
+export const HISTORY_MAX_ITEMS = 100;
+export const HISTORY_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
+
+interface Item<T> {
+  getValue(): Promise<T>;
+  setValue(value: T): Promise<void>;
+}
+
+/** Still moving, or a file still waiting in the inbox to be saved: never forgotten. */
+export function isActive(e: ShareEntry): boolean {
+  return e.status === 'waiting' || e.status === 'sending' || e.status === 'queued' || e.chunks !== undefined;
+}
+
+/** How far along a status is, so a late or repeated receipt never moves an entry back. */
+const RANK: Record<ShareStatus, number> = {
+  queued: 0,
+  waiting: 0,
+  sending: 1,
+  failed: 1,
+  sent: 2,
+  received: 3,
+  opened: 4,
+  saved: 4,
+  refused: 4,
+  unsaved: 4,
+};
+
+const FROM_RECEIPT: Record<ReceiptStatus, ShareStatus> = {
+  opened: 'opened',
+  received: 'received',
+  saved: 'saved',
+  refused: 'refused',
+  failed: 'unsaved',
+};
+
+export class ShareHistory {
+  private edits: Promise<void> = Promise.resolve();
+
+  constructor(
+    private readonly store: Item<ShareEntry[]>,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  list(): Promise<ShareEntry[]> {
+    return this.store.getValue();
+  }
+
+  async find(id: string): Promise<ShareEntry | undefined> {
+    return (await this.list()).find((e) => e.id === id);
+  }
+
+  /** Adds `entry` as the newest, replacing any with the same ID. */
+  add(entry: Omit<ShareEntry, 'changed'>): Promise<void> {
+    return this.edit((list) => [{ ...entry, changed: this.now() }, ...list.filter((e) => e.id !== entry.id)]);
+  }
+
+  update(id: string, patch: Partial<ShareEntry>): Promise<void> {
+    const changed = patch.status ? { changed: this.now() } : {};
+    return this.edit((list) => list.map((e) => (e.id === id ? { ...e, ...patch, ...changed } : e)));
+  }
+
+  /**
+   * Moves the sent entry for command `ref`, to `from`, on to the receipt's status. A receipt
+   * from another device than the one it was sent to, or one that would move it back, is ignored.
+   */
+  applyReceipt(ref: string, from: string, status: ReceiptStatus): Promise<void> {
+    const next = FROM_RECEIPT[status];
+    return this.edit((list) =>
+      list.map((e) =>
+        e.direction === 'sent' && e.commandId === ref && e.deviceId === from && RANK[next] >= RANK[e.status]
+          ? { ...e, status: next, changed: this.now(), error: undefined }
+          : e,
+      ),
+    );
+  }
+
+  /** Removes entries; resolves with what was removed. */
+  async remove(keep: (e: ShareEntry) => boolean): Promise<ShareEntry[]> {
+    let removed: ShareEntry[] = [];
+    await this.edit((list) => {
+      removed = list.filter((e) => !keep(e));
+      return list.filter(keep);
+    });
+    return removed;
+  }
+
+  private edit(change: (list: ShareEntry[]) => ShareEntry[]): Promise<void> {
+    const run = this.edits.then(async () => {
+      await this.store.setValue(this.prune(change(await this.store.getValue())));
+    });
+    // A failed edit doesn't stop the ones after it.
+    this.edits = run.catch(() => undefined);
+    return run;
+  }
+
+  /** Newest first, the newest `HISTORY_MAX_ITEMS` within `HISTORY_MAX_AGE_MS`, plus any still active. */
+  private prune(list: ShareEntry[]): ShareEntry[] {
+    const oldest = this.now() - HISTORY_MAX_AGE_MS;
+    return list.filter((e, i) => isActive(e) || (i < HISTORY_MAX_ITEMS && e.at >= oldest));
+  }
+}

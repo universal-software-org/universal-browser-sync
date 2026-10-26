@@ -7,10 +7,18 @@ import { isSyncableUrl } from '@/collections/tabs';
 import type { DeviceInfo } from '@/lib/device-meta';
 import { type SignedInStatus, type Status, send } from '@/lib/messages';
 import { isInsecureServer } from '@/lib/server-url';
-import { accountItem, devicesItem, type LastSync, lastSyncItem } from '@/lib/page-state';
+import {
+  type ShareEntry,
+  accountItem,
+  devicesItem,
+  type LastSync,
+  lastSyncItem,
+  shareHistoryItem,
+} from '@/lib/page-state';
 import { BrandTitle, Form, SignOutNotice } from '@/ui/components';
 import { DataViews } from '@/ui/data-views';
 import { errorMessage, useAsync, useBusy, useStorageItem } from '@/ui/hooks';
+import { pickerClosesPage } from '@/ui/page-link';
 import { timeAgo, useNow } from '@/ui/time';
 
 /** The popup reopens on the tab it was left on. */
@@ -170,36 +178,46 @@ function Unlocked(props: {
         Not encrypted in transit: this server uses http://.
       </div>
       <SendTab active={props.active} initialDevices={props.devices} />
-      <DataViews unlocked initial={loadView()} onSelect={saveView} />
+      <DataViews
+        unlocked
+        initial={loadView()}
+        onSelect={saveView}
+        // Sending files needs a file picker, which would close this popup.
+        elsewhere={pickerClosesPage() ? { shared: '/options.html#shared' } : undefined}
+      />
     </>
   );
 }
 
 function SendTab({ active, initialDevices }: { active?: Browser.tabs.Tab; initialDevices: DeviceInfo[] }) {
   const devices = (useStorageItem(devicesItem, initialDevices) ?? []).filter((d) => !d.current);
-  const [sent, setSent] = useState<Record<string, 'sending' | 'sent' | 'queued'>>({});
+  const history = useStorageItem(shareHistoryItem) ?? [];
+  const [sending, setSending] = useState<Record<string, true>>({});
   const [error, setError] = useState('');
   if (!active?.url || !isSyncableUrl(active.url) || devices.length === 0) return <div />;
   const { url, title = url } = active;
   const sendTo = async (d: DeviceInfo) => {
-    setSent((s) => ({ ...s, [d.id]: 'sending' }));
+    setSending((s) => ({ ...s, [d.id]: true }));
     setError('');
     try {
       const { queued } = await send('sendTab', { deviceId: d.id, url, title });
-      setSent((s) => ({ ...s, [d.id]: queued ? 'queued' : 'sent' }));
       if (queued) setError('Offline. It will be sent when the connection returns.');
     } catch (err) {
-      setSent(({ [d.id]: _, ...rest }) => rest);
       setError(errorMessage(err));
+    } finally {
+      setSending(({ [d.id]: _, ...rest }) => rest);
     }
   };
+  // The newest send of this page to each device says where it has got to.
+  const lastSent = (d: DeviceInfo) =>
+    history.find((e) => e.direction === 'sent' && e.kind === 'tab' && e.url === url && e.deviceId === d.id);
   return (
     <div>
       <h2>Send this tab to</h2>
       <div class="send">
         {devices.map((d) => (
-          <button key={d.id} disabled={!!sent[d.id]} onClick={() => void sendTo(d)}>
-            {sent[d.id] === 'queued' ? `Queued for ${d.name}` : sent[d.id] === 'sent' ? `Sent to ${d.name}` : d.name}
+          <button key={d.id} disabled={sending[d.id]} onClick={() => void sendTo(d)}>
+            {sentLabel(d.name, lastSent(d))}
           </button>
         ))}
       </div>
@@ -208,6 +226,20 @@ function SendTab({ active, initialDevices }: { active?: Browser.tabs.Tab; initia
       </div>
     </div>
   );
+}
+
+/** A send button's label: the device, or how the last send of this page to it went. Sending again is allowed. */
+function sentLabel(name: string, entry: ShareEntry | undefined): string {
+  switch (entry?.status) {
+    case 'queued':
+      return `Queued for ${name}`;
+    case 'sent':
+      return `Sent to ${name}`;
+    case 'opened':
+      return `Opened on ${name}`;
+    default:
+      return name;
+  }
 }
 
 render(<Popup />, document.querySelector<HTMLElement>('#app')!);

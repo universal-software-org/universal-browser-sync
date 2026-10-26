@@ -7,10 +7,10 @@ import { ApiError, isNetworkError, pushUrl } from '@/api/client';
 import { isSyncableUrl } from '@/collections/tabs';
 import { type DeviceInfo, UNNAMED_DEVICE, openDevices } from '@/lib/device-meta';
 import { coalesce } from '@/lib/coalesce';
-import { outboxEntry, removeFromOutbox } from '@/lib/file-store';
+import { outboxEntry, removeFromOutbox, removeInboxFile } from '@/lib/file-store';
 import type { Handlers } from '@/lib/messages';
 import { isAndroid } from '@/lib/platform';
-import { type FileTransfer, fileTransfersItem, receiveFilesItem } from '@/lib/page-state';
+import { type ShareEntry, receiveFilesItem, shareHistoryItem } from '@/lib/page-state';
 import {
   accountItem,
   collectionSettingsItem,
@@ -21,15 +21,23 @@ import {
   seenCommandsItem,
   sendQueueItem,
 } from '@/lib/storage';
-import { CommandProcessor, type FileCommand, type OpenTabCommand } from '@/sync/commands';
+import {
+  CommandProcessor,
+  type FileCommand,
+  type OpenTabCommand,
+  type ReceiptStatus,
+  buildReceipt,
+  buildTabCommand,
+} from '@/sync/commands';
 import { FileReceiver, sendFile } from '@/sync/files';
 import { SendQueue, sendOrQueue } from '@/sync/send-queue';
+import { ShareHistory, isActive } from '@/sync/share-history';
 
 import { AccountManager, type BrowserName, NotUnlockedError } from './account';
 import { BrowseCache } from './browse';
 import { JoinFlow, OfferFlow } from './pairing';
 import { PushChannel } from './push';
-import { canReceiveFiles, offerReceivedFile, saveReceivedFile } from './downloads';
+import { canReceiveFiles, saveReceivedFile, showSharedPage } from './downloads';
 import { checkServer } from './server';
 import { Syncer } from './sync';
 import { wipeLocalData } from './wipe';
@@ -39,9 +47,9 @@ type MenuContexts = NonNullable<Parameters<typeof browser.contextMenus.create>[0
 const MENU_ROOT = 'ubs-send';
 const NOTIFICATION_PREFIX = 'ubs-tab:';
 const FILE_NOTIFICATION_PREFIX = 'ubs-file:';
-/** Transfers listed at most; older finished ones are forgotten. */
-const MAX_TRANSFERS = 20;
 const CHANGE_DEBOUNCE_MS = 1_000;
+/** A received file saved from the page keeps its inbox copy this long, in case Firefox is still reading it. */
+const SAVED_FILE_KEPT_MS = 10 * 60 * 1000;
 /**
  * After a lost connection, the catch-up sync waits up to this long, so a server
  * restart doesn't bring every browser back in the same second.
@@ -61,8 +69,8 @@ export class Controller {
   private changed: Set<string> | undefined;
   /** Files being sent, one after another. */
   private uploads: Promise<void> = Promise.resolve();
-  /** Changes to `fileTransfersItem`, one at a time, so none is lost. */
-  private transferEdits: Promise<void> = Promise.resolve();
+  /** What this device sent and received. */
+  private readonly history = new ShareHistory(shareHistoryItem);
   private offer: OfferFlow | undefined;
   private joining:
     { flow: JoinFlow; serverUrl: string; deviceName: string; replaceLocal: boolean; accepted: boolean } | undefined;
@@ -344,7 +352,20 @@ export class Controller {
       },
       sendTab: async ({ deviceId, url, title }) => {
         const { account, key, client } = await this.account.requireUnlocked();
-        const outcome = await sendOrQueue(client, this.sendQueue, key, account, deviceId, { url, title });
+        const { id, payload } = buildTabCommand(key, account, deviceId, { url, title });
+        const outcome = await sendOrQueue(client, this.sendQueue, deviceId, payload);
+        await this.history.add({
+          id,
+          commandId: id,
+          direction: 'sent',
+          kind: 'tab',
+          title: title || url,
+          url,
+          deviceId,
+          deviceName: await this.deviceName(deviceId),
+          at: Date.now(),
+          status: outcome,
+        });
         return outcome === 'queued' ? { queued: true } : {};
       },
       setReceiveFiles: async ({ enabled }) => {
@@ -357,32 +378,49 @@ export class Controller {
         const device = (await devicesItem.getValue()).find((d) => d.id === deviceId && !d.current);
         if (!device?.receivesFiles) throw new Error(`${device?.name ?? 'That device'} doesn’t accept files`);
         const entries = await Promise.all(fileIds.map((id) => outboxEntry(id)));
-        const now = Date.now();
-        const queued: FileTransfer[] = entries.flatMap((e) =>
-          e
-            ? [
-                {
-                  id: e.id,
-                  name: e.name,
-                  size: e.file.size,
-                  deviceId,
-                  deviceName: device.name,
-                  sentBytes: 0,
-                  state: 'waiting',
-                  at: now,
-                },
-              ]
-            : [],
-        );
-        await this.editTransfers((list) => [...queued, ...list.filter((t) => !fileIds.includes(t.id))]);
-        // Kept running after the page that asked closes; the list says how it goes.
-        this.uploads = this.uploads.then(() => this.uploadFiles(queued.map((t) => t.id)));
+        const queued: string[] = [];
+        for (const e of entries) {
+          if (!e) continue;
+          queued.push(e.id);
+          await this.history.add({
+            id: e.id,
+            direction: 'sent',
+            kind: 'file',
+            title: e.name,
+            size: e.file.size,
+            mime: e.type,
+            deviceId,
+            deviceName: device.name,
+            at: Date.now(),
+            status: 'waiting',
+            sentBytes: 0,
+          });
+        }
+        // Kept running after the page that asked closes; the history says how it goes.
+        this.uploads = this.uploads.then(() => this.uploadFiles(queued));
         return {};
       },
-      clearFileTransfers: async () => {
-        const list = await fileTransfersItem.getValue();
-        await removeFromOutbox(list.filter((t) => t.state === 'failed').map((t) => t.id));
-        await this.editTransfers((l) => l.filter((t) => t.state === 'waiting' || t.state === 'sending'));
+      clearShareHistory: async () => {
+        const removed = await this.history.remove(isActive);
+        // A failed send keeps its file in the outbox for a retry; that goes too.
+        await removeFromOutbox(removed.filter((e) => e.status === 'failed').map((e) => e.id));
+        return {};
+      },
+      fileSaved: async ({ id }) => {
+        const entry = await this.history.find(id);
+        if (entry?.direction !== 'received' || entry.chunks === undefined) return {};
+        // The inbox copy stays until the next clean-up (`forgetSavedFiles`): Firefox may still be reading it.
+        await this.history.update(id, { status: 'saved' });
+        await this.sendReceipt(entry.deviceId, id, 'saved').catch((err: unknown) =>
+          console.warn('[ubs] could not send a receipt', err),
+        );
+        return {};
+      },
+      discardReceivedFile: async ({ id }) => {
+        const entry = await this.history.find(id);
+        if (entry?.direction !== 'received' || entry.chunks === undefined) return {};
+        await removeInboxFile(id);
+        await this.history.remove((e) => e.id !== id);
         return {};
       },
     };
@@ -402,42 +440,51 @@ export class Controller {
     void this.receiveFiles();
   }
 
-  private editTransfers(edit: (list: FileTransfer[]) => FileTransfer[]): Promise<void> {
-    this.transferEdits = this.transferEdits.then(async () => {
-      const list = edit(await fileTransfersItem.getValue());
-      // Newest first; finished ones beyond the cap are forgotten.
-      const keep = list.filter((t, i) => i < MAX_TRANSFERS || t.state === 'waiting' || t.state === 'sending');
-      await fileTransfersItem.setValue(keep);
-    });
-    return this.transferEdits;
+  private async deviceName(deviceId: string): Promise<string> {
+    return (await devicesItem.getValue()).find((d) => d.id === deviceId)?.name ?? UNNAMED_DEVICE;
   }
 
-  private updateTransfer(id: string, patch: Partial<FileTransfer>): Promise<void> {
-    return this.editTransfers((list) => list.map((t) => (t.id === id ? { ...t, ...patch } : t)));
+  /** Tells `to` what became of command `ref` it sent, now or once the server can be reached. */
+  private async sendReceipt(to: string, ref: string, status: ReceiptStatus): Promise<void> {
+    if (!to) return;
+    const { account, key, client } = await this.account.requireUnlocked();
+    await sendOrQueue(client, this.sendQueue, to, buildReceipt(key, account, to, ref, status));
+  }
+
+  /** Received files saved from the page a while ago: their inbox copies go. */
+  private async forgetSavedFiles(): Promise<void> {
+    const before = Date.now() - SAVED_FILE_KEPT_MS;
+    const done = (await this.history.list()).filter(
+      (e) => e.chunks !== undefined && e.status === 'saved' && e.changed < before,
+    );
+    for (const e of done) {
+      await removeInboxFile(e.id);
+      await this.history.update(e.id, { chunks: undefined });
+    }
   }
 
   private async uploadFiles(ids: string[]): Promise<void> {
     for (const id of ids) {
-      const transfer = (await fileTransfersItem.getValue()).find((t) => t.id === id);
+      const transfer = await this.history.find(id);
       const entry = await outboxEntry(id);
       if (!transfer || !entry) {
-        await this.updateTransfer(id, { state: 'failed', error: 'The file is gone; choose it again' });
+        await this.history.update(id, { status: 'failed', error: 'The file is gone; choose it again' });
         continue;
       }
-      await this.updateTransfer(id, { state: 'sending', sentBytes: 0, error: undefined });
+      await this.history.update(id, { status: 'sending', sentBytes: 0, error: undefined });
       try {
         const { account, key, client } = await this.account.requireUnlocked();
         const sender = { deviceId: account.deviceId, deviceName: account.deviceName };
         const file = { blob: entry.file, name: entry.name, type: entry.type };
         // Each chunk's progress write is also an extension API call, which keeps Chrome's
         // service worker alive through a long upload.
-        await sendFile(client, key, sender, transfer.deviceId, file, (sentBytes) =>
-          this.updateTransfer(id, { sentBytes }),
+        const commandId = await sendFile(client, key, sender, transfer.deviceId, file, (sentBytes) =>
+          this.history.update(id, { sentBytes }),
         );
         await removeFromOutbox([id]);
-        await this.updateTransfer(id, { state: 'sent', sentBytes: entry.file.size });
+        await this.history.update(id, { status: 'sent', sentBytes: entry.file.size, commandId });
       } catch (err) {
-        await this.updateTransfer(id, { state: 'failed', error: await this.uploadError(err) });
+        await this.history.update(id, { status: 'failed', error: await this.uploadError(err) });
       }
     }
   }
@@ -482,6 +529,7 @@ export class Controller {
     await this.flushSendQueue();
     // Without a working push channel, the periodic sync is also how send-tab commands arrive.
     await this.processCommands();
+    await this.forgetSavedFiles().catch((err: unknown) => console.warn('[ubs] could not clear saved files', err));
   }
 
   /** Saves the files sent to this device; runs take turns, like command processing. */
@@ -505,15 +553,25 @@ export class Controller {
       pending: pendingFilesItem,
       enabled: async () => (await canReceiveFiles()) && (await receiveFilesItem.getValue()),
       save: (command, chunks) => this.saveReceivedFile(command, chunks),
+      outcome: async (command, status) => {
+        // Saved and kept files were listed when saved.
+        if (status === 'refused' || status === 'failed') {
+          await this.history.add(receivedFile(command, status === 'refused' ? 'refused' : 'unsaved'));
+        }
+        await this.sendReceipt(command.senderDeviceId, command.id, status);
+      },
     });
   }
 
   private async saveReceivedFile(command: FileCommand, chunks: number): Promise<void | 'kept'> {
     if (await isAndroid()) {
-      await offerReceivedFile(command, chunks);
+      await this.history.add({ ...receivedFile(command, 'received'), chunks });
+      // The file is safely kept by now; failing to show it mustn't count as failing to save it.
+      await showSharedPage().catch((err: unknown) => console.warn('[ubs] could not show received files', err));
       return 'kept';
     }
     const downloadId = await saveReceivedFile(command, chunks);
+    await this.history.add({ ...receivedFile(command, 'saved'), downloadId });
     await browser.notifications
       ?.create(`${FILE_NOTIFICATION_PREFIX}${downloadId}`, {
         type: 'basic',
@@ -606,6 +664,8 @@ export class Controller {
         seen: seenCommandsItem,
         openTab: (c) => this.openReceivedTab(c),
         receiveFile: async (_, sealed) => (await this.fileReceiver()).add(sealed),
+        sendReceipt: (c, status) => this.sendReceipt(c.senderDeviceId, c.id, status),
+        onReceipt: (r) => this.history.applyReceipt(r.ref, r.senderDeviceId, r.status),
       }).process();
       void this.receiveFiles();
     } catch (err) {
@@ -614,6 +674,17 @@ export class Controller {
   }
 
   private async openReceivedTab(command: OpenTabCommand): Promise<void> {
+    await this.history.add({
+      id: command.id,
+      direction: 'received',
+      kind: 'tab',
+      title: command.title,
+      url: command.url,
+      deviceId: command.senderDeviceId,
+      deviceName: command.senderName,
+      at: Date.now(),
+      status: 'opened',
+    });
     // Without notifications nothing would point at a background tab, so show it.
     if (!browser.notifications) {
       await browser.tabs.create({ url: command.url, active: true });
@@ -716,4 +787,20 @@ export class Controller {
       console.error('[ubs] send tab failed', err);
     }
   }
+}
+
+/** The history entry of a file received from another device. */
+function receivedFile(command: FileCommand, status: ShareEntry['status']): Omit<ShareEntry, 'changed'> {
+  return {
+    id: command.id,
+    direction: 'received',
+    kind: 'file',
+    title: command.name,
+    size: command.size,
+    mime: command.mime,
+    deviceId: command.senderDeviceId,
+    deviceName: command.senderName,
+    at: Date.now(),
+    status,
+  };
 }
