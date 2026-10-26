@@ -143,7 +143,7 @@ command telling that device where it is and how to open it.
 | Endpoint | |
 |---|---|
 | `POST /devices/{id}/blobs` (JSON `{size}`) | `201 {id, chunks}`. `size` is the plaintext size. `404` for an unknown device, `413 file_too_large` over `max_file_bytes`, `413 quota_exceeded` if it doesn't fit the quota. |
-| `PUT /blobs/{id}/chunks/{n}` (`application/octet-stream`) | The sender only, until the last chunk is in. Each chunk's sealed length is fixed by the size: 1 MiB of plaintext (the last one less) plus 41 bytes. `204`, or `201` once every chunk is there. Putting a chunk again replaces it; after `201`, `409 blob_complete`. An account's chunks are paced (`UBS_FILE_MIB_PER_SEC`, after a first 32 at once): a chunk waits for its turn, and only one that would wait over 10 s gets `429 rate_limited` with `Retry-After`. |
+| `PUT /blobs/{id}/chunks/{n}` (`application/octet-stream`) | The sender only, until the last chunk is in. Each chunk's sealed length is fixed by the size: 1 MiB of plaintext (the last one less) plus 41 bytes. `204`, or `201` once every chunk is there. Putting a chunk again replaces it; after `201`, `409 blob_complete`. An account's chunks may be paced (`UBS_FILE_MIB_PER_SEC`, after a first 32 at once): a chunk waits for its turn, and only one that would wait over 10 s gets `429 rate_limited` with `Retry-After`. |
 | `GET /blobs/{id}/chunks/{n}` | The target only, once complete. |
 | `DELETE /blobs/{id}` | The sender or the target. The target deletes it once the file is saved. |
 

@@ -93,7 +93,7 @@ changed since. If the server can't be reached, they show the last copy.
 
 **Sending files** works to devices that turned on **Receive files on this
 device** in their settings. Files are encrypted on the sending device, at most
-25 MiB each unless the server allows more (up to 2 GiB). They wait on the
+1 GiB each by default; the server can allow up to 2 GiB, or less. They wait on the
 server for up to 7 days, until the receiving browser is next online, and count
 against the account's storage until then.
 

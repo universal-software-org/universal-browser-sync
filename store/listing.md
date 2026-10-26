@@ -16,7 +16,7 @@ only ciphertext.
 
 - Open tabs: see what is open on your other computers and your phone
 - History (last 90 days) and bookmarks: full two-way sync between Firefox and Chrome
-- Send a tab from the popup or the right-click menu, and send files of up to 25 MiB
+- Send a tab from the popup or the right-click menu, and send files of up to 1 GiB (or what your server allows)
 - Encrypted receipts show when a tab you sent was opened or a file was saved
 - Add a device by scanning a QR code, or sign in with your passphrase
 - Firefox for Android: open tabs, and sending and receiving tabs and files

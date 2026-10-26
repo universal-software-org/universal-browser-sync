@@ -34,7 +34,8 @@ use crate::store::{Store, ThrottleStore};
 pub struct RateLimits {
     auth: DefaultKeyedRateLimiter<IpAddr>,
     general: DefaultKeyedRateLimiter<IpAddr>,
-    file_chunks: DefaultKeyedRateLimiter<Uuid>,
+    /// None when uploads aren't paced (`file_mib_per_sec` 0).
+    file_chunks: Option<DefaultKeyedRateLimiter<Uuid>>,
     max_pending_push: usize,
     /// Push connections per address that haven't authenticated yet.
     pending_push: Mutex<HashMap<IpAddr, usize>>,
@@ -49,12 +50,13 @@ impl RateLimits {
     ) -> Arc<Self> {
         let nonzero = |n: u32| NonZeroU32::new(n.max(1)).expect("nonzero");
         let quota = |n: u32| Quota::per_minute(nonzero(n));
-        let file_chunks =
-            Quota::per_second(nonzero(file_mib_per_sec)).allow_burst(nonzero(FILE_CHUNK_BURST));
+        let file_chunks = NonZeroU32::new(file_mib_per_sec).map(|rate| {
+            RateLimiter::keyed(Quota::per_second(rate).allow_burst(nonzero(FILE_CHUNK_BURST)))
+        });
         Arc::new(RateLimits {
             auth: RateLimiter::keyed(quota(auth_per_minute)),
             general: RateLimiter::keyed(quota(general_per_minute)),
-            file_chunks: RateLimiter::keyed(file_chunks),
+            file_chunks,
             max_pending_push: max_unauthenticated_push_per_address.max(1),
             pending_push: Mutex::default(),
         })
@@ -79,25 +81,28 @@ impl RateLimits {
     /// burst of a whole default-size file, then a steady rate, so one account
     /// can't take the disk from everyone. Clients send one chunk after another
     /// and don't retry a refusal, so a chunk waits rather than being refused,
-    /// unless its account is uploading in parallel far past its rate.
+    /// unless its account is uploading in parallel far past its rate. Without a
+    /// rate, every chunk goes at once.
     pub async fn pace_file_chunk(&self, account: Uuid) -> Result<(), ApiError> {
-        tokio::time::timeout(
-            MAX_FILE_CHUNK_WAIT,
-            self.file_chunks.until_key_ready(&account),
-        )
-        .await
-        .map_err(|_| ApiError::RateLimited)
+        let Some(file_chunks) = &self.file_chunks else {
+            return Ok(());
+        };
+        tokio::time::timeout(MAX_FILE_CHUNK_WAIT, file_chunks.until_key_ready(&account))
+            .await
+            .map_err(|_| ApiError::RateLimited)
     }
 
     /// Drops state for idle clients; called periodically.
     pub fn prune(&self) {
         self.auth.retain_recent();
         self.general.retain_recent();
-        self.file_chunks.retain_recent();
+        if let Some(file_chunks) = &self.file_chunks {
+            file_chunks.retain_recent();
+        }
     }
 }
 
-/// File chunks an account may upload at once: a 25 MiB file and some.
+/// File chunks an account may upload at once, when uploads are paced.
 const FILE_CHUNK_BURST: u32 = 32;
 /// The longest a chunk waits for its turn before it is refused.
 const MAX_FILE_CHUNK_WAIT: Duration = Duration::from_secs(10);
@@ -341,5 +346,16 @@ mod tests {
             start.elapsed() < Duration::from_millis(10),
             "each account on its own"
         );
+    }
+
+    #[tokio::test]
+    async fn file_chunks_go_at_once_without_a_rate() {
+        let limits = RateLimits::new(1, 1, 0, 1);
+        let a = Uuid::new_v4();
+        let start = std::time::Instant::now();
+        for _ in 0..FILE_CHUNK_BURST * 4 {
+            limits.pace_file_chunk(a).await.unwrap();
+        }
+        assert!(start.elapsed() < Duration::from_millis(10));
     }
 }

@@ -32,7 +32,7 @@ ephemeral=1
 [ "${UBS_LOADTEST_KEEP_DB:-}" = 1 ] && ephemeral=0
 # Each extra port gives the generator another range of client ports (only
 # ~4,000 on some kernels, e.g. WSL), so 20 ports allow ~80,000 connections.
-UBS_DEV_PORT=0 UBS_DEV_EPHEMERAL=$ephemeral UBS_DEV_METRICS_PORT=0 UBS_DEV_EXTRA_LISTENERS="${UBS_LOADTEST_PORTS:-20}" \
+UBS_DEV_PORT=0 UBS_DEV_EPHEMERAL=$ephemeral UBS_DEV_FILE_MIB_PER_SEC=4 UBS_DEV_METRICS_PORT=0 UBS_DEV_EXTRA_LISTENERS="${UBS_LOADTEST_PORTS:-20}" \
   UBS_DEV_DATA_DIR="$out/db" \
   RUST_LOG="${RUST_LOG:-warn}" ./target/release/examples/dev_server >"$log" 2>&1 &
 server=$!

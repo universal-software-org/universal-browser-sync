@@ -190,7 +190,7 @@ struct ServeArgs {
     )]
     invite_codes: Vec<String>,
     /// Default storage quota per account, in MiB.
-    #[arg(long, env = "UBS_QUOTA_MIB", default_value_t = 100)]
+    #[arg(long, env = "UBS_QUOTA_MIB", default_value_t = 2048)]
     quota_mib: i64,
     /// Collections accounts may not grow unless set per account, comma-separated.
     #[arg(long, env = "UBS_DENY_COLLECTIONS", value_delimiter = ',')]
@@ -200,7 +200,7 @@ struct ServeArgs {
     retention_days: u32,
     /// The largest file a device may send unless set per account, in MiB (at most 2048).
     /// 0 turns sending files off. Files waiting for their device count against the quota.
-    #[arg(long, env = "UBS_MAX_FILE_MIB", default_value = "25", value_parser = parse_file_mib)]
+    #[arg(long, env = "UBS_MAX_FILE_MIB", default_value = "1024", value_parser = parse_file_mib)]
     max_file_mib: i64,
     /// Trust X-Forwarded-For for client IPs. Only behind a reverse proxy that sets it.
     #[arg(long, env = "UBS_TRUST_PROXY")]
@@ -209,8 +209,9 @@ struct ServeArgs {
     auth_rate_per_min: u32,
     #[arg(long, env = "UBS_RATE_PER_MIN", default_value_t = 1200)]
     rate_per_min: u32,
-    /// MiB of files per second one account may upload; faster uploads are slowed down.
-    #[arg(long, env = "UBS_FILE_MIB_PER_SEC", default_value_t = 4)]
+    /// MiB of files per second one account may upload, after a first 32; faster uploads
+    /// are slowed down. 0 doesn't pace them.
+    #[arg(long, env = "UBS_FILE_MIB_PER_SEC", default_value_t = 0)]
     file_mib_per_sec: u32,
     /// Failed password checks per login per minute, across servers sharing a store, before it is locked for the rest of the minute.
     #[arg(long, env = "UBS_LOGIN_FAILURES_PER_MIN", default_value_t = 10)]
@@ -438,6 +439,22 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         }
         (_, false) => tracing::warn!("UBS_INVITE_CODES is ignored unless UBS_REGISTRATION=invite"),
         (_, true) => {}
+    }
+    if args.max_file_mib > args.quota_mib {
+        tracing::warn!(
+            max_file_mib = args.max_file_mib,
+            quota_mib = args.quota_mib,
+            "UBS_MAX_FILE_MIB is more than UBS_QUOTA_MIB: files waiting for their device count \
+             against the quota, so the largest ones can't be sent unless an account's quota is raised"
+        );
+    }
+    if args.registration == Registration::Open && args.file_mib_per_sec == 0 {
+        tracing::warn!(
+            quota_mib = args.quota_mib,
+            max_file_mib = args.max_file_mib,
+            "anyone who can reach this server can sign up, with limits meant for a private one: \
+             set UBS_REGISTRATION=invite or closed, or see \"Running a hosted service\" in docs/self-hosting.md"
+        );
     }
 
     let db = match args.store {

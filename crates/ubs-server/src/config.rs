@@ -53,7 +53,7 @@ pub struct Limits {
     /// Requests per minute per client IP to everything else.
     pub requests_per_minute: u32,
     /// File chunks (1 MiB each) per second one account may upload, after a
-    /// burst of a whole default-size file. Faster uploads are slowed down.
+    /// burst of 32. Faster uploads are slowed down; 0 doesn't pace them.
     pub file_mib_per_sec: u32,
     /// Failed logins, recoveries and password checks per login (or account) per
     /// minute, across every server sharing the store, before further attempts
@@ -92,10 +92,10 @@ impl Default for Limits {
                 ttl_secs: 7 * 24 * 3600,
             },
             account_defaults: crate::store::DefaultLimits {
-                quota_bytes: 100 * 1024 * 1024,
+                quota_bytes: 2048 * 1024 * 1024,
                 denied_collections: vec![],
                 retention_days: 90,
-                max_file_bytes: 25 * 1024 * 1024,
+                max_file_bytes: 1024 * 1024 * 1024,
             },
             max_push_connections_per_account: 20,
             push_ping_interval: std::time::Duration::from_secs(30),
@@ -104,7 +104,7 @@ impl Default for Limits {
             request_body_idle_timeout: std::time::Duration::from_secs(30),
             auth_requests_per_minute: 30,
             requests_per_minute: 1200,
-            file_mib_per_sec: 4,
+            file_mib_per_sec: 0,
             login_failures_per_minute: 10,
             invite_failures_per_minute: 60,
         }

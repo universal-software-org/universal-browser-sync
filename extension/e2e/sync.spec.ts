@@ -361,7 +361,7 @@ test('the storage line updates after a sync, without a reload', async () => {
 
   const options = await context.newPage();
   await options.goto(`${extensionUrl}/options.html`);
-  const usage = options.getByText(/^Storage: \d+ KiB of \d+ MiB used$/);
+  const usage = options.getByText(/^Storage: \d+ KiB of \d+ (MiB|GiB) used$/);
   await expect(usage).toBeVisible({ timeout: 15_000 });
   const before = Number((await usage.textContent())!.match(/\d+/)![0]);
 
@@ -454,7 +454,7 @@ test('files go both ways between Chromium and a CLI device, only to devices that
   const options = await context.newPage();
   await options.goto(`${extensionUrl}/options.html`);
   await options.getByLabel('Receive files on this device').check();
-  await expect(options.getByText(/Your other devices can send files up to 25 MiB here/)).toBeVisible();
+  await expect(options.getByText(/Your other devices can send files up to 1 GiB here/)).toBeVisible();
   await expect
     .poll(() => ubs(session, 'devices'), { timeout: 10_000 })
     .toMatch(new RegExp(`${browserDevice}.*receives files`));

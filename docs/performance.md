@@ -105,9 +105,10 @@ fifty times as often as the default:
 
 When chunks were stored in the database, the last row took uploads to 10 s
 and push delivery to 14 s, and the server's memory to 2.6 GiB: every
-megabyte went through the one writer, ahead of everyone's syncing. Each
-account's chunks are also paced (`UBS_FILE_MIB_PER_SEC`, 4 by default, after
-32 at once), so one account can't take the disk from the rest.
+megabyte went through the one writer, ahead of everyone's syncing. These runs
+also paced each account's chunks (`UBS_FILE_MIB_PER_SEC=4`, after 32 at
+once), so one account can't take the disk from the rest; a shared server
+should set it, as the default doesn't pace.
 
 The sections below were measured on Postgres, with a pool of 20 database
 connections. Request patterns, memory per push channel and login costs carry

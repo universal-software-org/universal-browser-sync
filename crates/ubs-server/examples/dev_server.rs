@@ -64,6 +64,11 @@ async fn main() -> anyhow::Result<()> {
             requests_per_minute: 1_000_000,
             // Load tests connect tens of thousands of browsers from one address.
             max_unauthenticated_push_per_address: 1_000_000,
+            // The load test paces files as a shared server would.
+            file_mib_per_sec: std::env::var("UBS_DEV_FILE_MIB_PER_SEC")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
             ..Limits::default()
         },
         trust_proxy: false,
