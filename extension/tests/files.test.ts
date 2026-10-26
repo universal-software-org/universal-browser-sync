@@ -108,7 +108,11 @@ describe('sending files through the real server', () => {
     await sendFile(a.client, a.key, sender(a), b.deviceId, outgoing(data), {
       onProgress: (n) => void progress.push(n),
     });
-    expect(progress).toEqual([0, FILE_CHUNK_LEN, 2 * FILE_CHUNK_LEN, data.length]);
+    // At the start, then after each chunk, in whatever order they finish: it only grows.
+    expect(progress).toHaveLength(4);
+    expect(progress[0]).toBe(0);
+    expect(progress.at(-1)).toBe(data.length);
+    expect([...progress].sort((x, y) => x - y)).toEqual(progress);
 
     const r = receiver(b);
     expect(await r.commands.process()).toMatchObject({ files: 1, rejected: 0 });

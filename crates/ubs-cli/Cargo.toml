@@ -25,6 +25,7 @@ getrandom.workspace = true
 sha2.workspace = true
 ciborium.workspace = true
 clap.workspace = true
+futures-util.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

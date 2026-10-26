@@ -17,7 +17,13 @@ import { DEV_ADMIN_TOKEN, repoRoot } from '../tests/dev-server';
 
 /** The extension API inside `page.evaluate` on an extension page. */
 declare const chrome: {
-  runtime: { sendMessage(message: unknown): Promise<unknown> };
+  runtime: {
+    sendMessage(message: unknown): Promise<unknown>;
+    connect(info: { name: string }): {
+      postMessage(message: unknown): void;
+      onMessage: { addListener(listener: (message: unknown) => void): void };
+    };
+  };
   history: { search(query: { text: string; startTime?: number }): Promise<Array<{ url?: string }>> };
   bookmarks: {
     search(query: { url: string }): Promise<Array<{ id: string; parentId?: string; title: string }>>;

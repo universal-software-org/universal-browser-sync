@@ -110,6 +110,21 @@ also paced each account's chunks (`UBS_FILE_MIB_PER_SEC=4`, after 32 at
 once), so one account can't take the disk from the rest; a shared server
 should set it, as the default doesn't pace.
 
+One file's speed depends on the link more than the server. Clients send and
+fetch 4 chunks at once: one at a time, each 1 MiB chunk waits a round trip,
+which leaves much of a distant link idle. A 64 MiB file between two CLI
+devices, through a proxy adding the delay and capping the bandwidth (both
+directions alike):
+
+| round trip, link | one chunk at a time | 4 at once | link's most |
+|---|---|---|---|
+| 80 ms, 20 Mbit/s | 1.9 MiB/s | 2.4 MiB/s | 2.4 MiB/s |
+| 80 ms, 100 Mbit/s | 5.6 MiB/s | 11.2 MiB/s | 11.9 MiB/s |
+| 20 ms, 100 Mbit/s | 8.8 MiB/s | 11.7 MiB/s | 11.9 MiB/s |
+| 4 ms, 1 Gbit/s | 53 MiB/s | 110 MiB/s | 119 MiB/s |
+
+The extension sends and fetches the same way.
+
 The sections below were measured on Postgres, with a pool of 20 database
 connections. Request patterns, memory per push channel and login costs carry
 over; the database limits don't.

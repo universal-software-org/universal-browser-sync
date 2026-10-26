@@ -32,6 +32,33 @@ export const MAX_SAVE_ATTEMPTS = 5;
  */
 export const chunkRetry = { delaysMs: [1000, 2000, 4000, 8000] };
 
+/**
+ * Chunks uploaded or downloaded at once. One at a time, each costs a round trip, which over a
+ * distant server leaves much of the link idle.
+ */
+export const CHUNKS_IN_FLIGHT = 4;
+
+/**
+ * Runs `task` for each index from `from` up to `to`, `limit` at a time, in order of starting. The
+ * first failure stops further starts, and is thrown once those under way have settled.
+ */
+async function inFlight(from: number, to: number, limit: number, task: (i: number) => Promise<void>): Promise<void> {
+  let next = from;
+  let failure: { err: unknown } | undefined;
+  const worker = async () => {
+    while (!failure && next < to) {
+      const i = next++;
+      try {
+        await task(i);
+      } catch (err) {
+        failure ??= { err };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, to - from) }, worker));
+  if (failure) throw failure.err;
+}
+
 /** Worth trying again: the network, the server or something in front of it failing for now. */
 export function isPassing(err: unknown): boolean {
   return isNetworkError(err) || (err instanceof ApiError && (err.status === 429 || err.status >= 500));
@@ -133,23 +160,29 @@ export async function sendFile(
     const from = Math.min(state.sent, chunks - 1);
     await onProgress(Math.min(size, from * FILE_CHUNK_LEN));
     const fileKey = FileKey.fromBytes(fromBase64(state.key));
+    // A few at once, so they may finish out of order: `sent` counts those all in from the first.
+    const done = new Set<number>();
+    let sent = from;
+    let uploaded = from * FILE_CHUNK_LEN;
     try {
-      for (let i = from; i < chunks; i++) {
+      await inFlight(from, chunks, CHUNKS_IN_FLIGHT, async (i) => {
         const start = i * FILE_CHUNK_LEN;
         const plain = new Uint8Array(await file.blob.slice(start, start + FILE_CHUNK_LEN).arrayBuffer());
         const sealed = fileKey.sealChunk(state.blobId, i, i === chunks - 1, plain);
-        await retryChunk(async (again) => {
+        await retryChunk(async () => {
           try {
             await api.putBlobChunk(state.blobId, i, sealed);
           } catch (err) {
-            // The last chunk arrived, but its answer didn't, or it is going again (above).
-            const known = again || (i === from && from === state.sent - 1);
-            if (!(known && err instanceof ApiError && err.code === 'blob_complete')) throw err;
+            // Every chunk is in: an answer was lost, or this one is going again (above).
+            if (!(err instanceof ApiError && err.code === 'blob_complete')) throw err;
           }
         });
-        await saveState?.({ ...state, sent: i + 1 });
-        await onProgress(Math.min(size, start + FILE_CHUNK_LEN));
-      }
+        done.add(i);
+        while (done.delete(sent)) sent++;
+        uploaded += plain.length;
+        await saveState?.({ ...state, sent });
+        await onProgress(uploaded);
+      });
     } finally {
       fileKey.free();
     }
@@ -296,12 +329,13 @@ export class FileReceiver {
       const fileKey = FileKey.fromBytes(fromBase64(command.key));
       try {
         let received = 0;
-        for (let i = 0; i < chunks; i++) {
+        // A few at once; each lands in the inbox under its index, so the order doesn't matter.
+        await inFlight(0, chunks, CHUNKS_IN_FLIGHT, async (i) => {
           const sealed = await retryChunk(() => this.deps.api.getBlobChunk(command.blobId, i));
           const plain = fileKey.openChunk(command.blobId, i, i === chunks - 1, sealed);
           received += plain.length;
           await putInboxChunk(command.id, i, plain);
-        }
+        });
         if (received !== command.size) throw new Error('The file is not the size it was sent as');
       } finally {
         fileKey.free();

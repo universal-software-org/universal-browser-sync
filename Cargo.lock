@@ -2796,6 +2796,7 @@ dependencies = [
  "base64 0.23.1",
  "ciborium",
  "clap",
+ "futures-util",
  "getrandom 0.4.3",
  "reqwest",
  "serde",

@@ -42,7 +42,7 @@ async function sending(size: number) {
   const login = uniqueLogin();
   const controller = new Controller('firefox');
   await controller.account.signup({ serverUrl: serverUrl(), login, passphrase: PASSPHRASE, deviceName: 'Laptop' });
-  await setLimits(login, { max_file_bytes: 4 * FILE_CHUNK_LEN });
+  await setLimits(login, { max_file_bytes: 16 * FILE_CHUNK_LEN });
   const other = await addDevice({ login });
   await devicesItem.setValue([
     { id: other.deviceId, name: 'Phone', browser: 'firefox', receivesFiles: true, last_seen: 0, current: false },
@@ -119,18 +119,19 @@ describe('cancelling a file send', () => {
   });
 
   it('stops an upload under way, and deletes what it uploaded', async () => {
-    const t = await sending(3 * FILE_CHUNK_LEN);
+    const t = await sending(10 * FILE_CHUNK_LEN);
     const before = await t.used();
     let cancelling: Promise<unknown> | undefined;
-    // The second chunk goes once the cancel is through, so the upload meets it there.
+    // Chunks after the first go once the cancel is through, so the upload meets it there.
     const put = watchUploads(async (i) => {
-      if (i === 1) await (cancelling ??= t.handlers.cancelFileSend({ type: 'cancelFileSend', id: t.id }));
+      if (i > 0) await (cancelling ??= t.handlers.cancelFileSend({ type: 'cancelFileSend', id: t.id }));
       return false;
     });
     await t.send();
     await cancelling;
     await t.settle();
-    expect(put).toEqual([0, 1]);
+    // Only those already on their way when it was cancelled.
+    expect([...put].sort((x, y) => x - y)).toEqual([0, 1, 2, 3]);
     expect(await t.entry()).toMatchObject({ status: 'cancelled' });
     expect(await uploadState(t.id)).toBeUndefined();
     expect(await t.used()).toBe(before);

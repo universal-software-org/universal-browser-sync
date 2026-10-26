@@ -6,6 +6,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use futures_util::stream::{self, FuturesUnordered, StreamExt};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -25,6 +26,9 @@ pub const CBOR: &str = "application/cbor";
 /// turned away together don't all come back together.
 const BUSY_ATTEMPTS: u32 = 10;
 pub const IF_UNMODIFIED_SINCE: &str = "X-If-Unmodified-Since";
+/// File chunks uploaded or downloaded at once. One at a time, each costs a
+/// round trip, which over a distant server leaves much of the link idle.
+const CHUNKS_IN_FLIGHT: usize = 4;
 /// Waits before each further try of a file chunk that failed on the way: the
 /// network, a server error or the server asking it to slow down. A chunk gets
 /// 15 s to get through before its file fails.
@@ -910,16 +914,24 @@ impl Session {
                 "the server counts chunks differently",
             ));
         }
+        let chunks = u32::try_from(chunks).map_err(|_| ClientError::Protocol("too many chunks"))?;
+        // Read and sealed in order, a few on their way at once; the first error stops the rest.
         let mut chunk = Vec::with_capacity(FILE_CHUNK_LEN as usize);
-        for index in 0..chunks {
-            let len = (size - index * FILE_CHUNK_LEN).min(FILE_CHUNK_LEN) as usize;
-            chunk.resize(len, 0);
-            data.read_exact(&mut chunk).await?;
-            let last = index + 1 == chunks;
-            let index =
-                u32::try_from(index).map_err(|_| ClientError::Protocol("too many chunks"))?;
-            let sealed = key.seal_chunk(&blob.id, index, last, &chunk);
-            self.client.put_blob_chunk(&blob.id, index, sealed).await?;
+        let mut in_flight = FuturesUnordered::new();
+        let mut next = 0;
+        loop {
+            while in_flight.len() < CHUNKS_IN_FLIGHT && next < chunks {
+                let len = (size - u64::from(next) * FILE_CHUNK_LEN).min(FILE_CHUNK_LEN) as usize;
+                chunk.resize(len, 0);
+                data.read_exact(&mut chunk).await?;
+                let sealed = key.seal_chunk(&blob.id, next, next + 1 == chunks, &chunk);
+                in_flight.push(self.client.put_blob_chunk(&blob.id, next, sealed));
+                next += 1;
+            }
+            match in_flight.next().await {
+                Some(put) => put?,
+                None => break,
+            };
         }
         let command = DeviceCommand::File(SentFile {
             id: uuid::Uuid::new_v4().to_string(),
@@ -948,13 +960,21 @@ impl Session {
                 .decode(&file.key)
                 .map_err(|_| ClientError::Protocol("bad file key"))?,
         )?;
-        let chunks = file_chunk_count(file.size);
+        let chunks = u32::try_from(file_chunk_count(file.size))
+            .map_err(|_| ClientError::Protocol("too many chunks"))?;
         let mut written = 0u64;
-        for index in 0..chunks {
-            let index =
-                u32::try_from(index).map_err(|_| ClientError::Protocol("too many chunks"))?;
-            let sealed = self.client.get_blob_chunk(&file.blob_id, index).await?;
-            let last = u64::from(index) + 1 == chunks;
+        // A few fetched ahead at once, written in order.
+        let mut fetches = stream::iter(0..chunks)
+            .map(|index| async move {
+                (
+                    index,
+                    self.client.get_blob_chunk(&file.blob_id, index).await,
+                )
+            })
+            .buffered(CHUNKS_IN_FLIGHT);
+        while let Some((index, sealed)) = fetches.next().await {
+            let sealed = sealed?;
+            let last = index + 1 == chunks;
             let plain = key.open_chunk(&file.blob_id, index, last, &sealed)?;
             written += plain.len() as u64;
             if written > file.size {
