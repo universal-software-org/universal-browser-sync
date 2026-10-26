@@ -3,6 +3,8 @@
 What the server and the extension store, what was found and fixed, and how
 the cryptography compares with current guidance. Audited at commit `ee5cd07`;
 the extension's on-disk state was sealed afterwards (see findings 2 to 4).
+Sending files came later (`372cedf`); the rows marked *files* below describe
+what it stores, but it has not had the same review.
 
 The end-to-end encryption holds: nothing the server stores reveals a URL,
 title, bookmark, tab or device name, and every encryption path in the code
@@ -14,6 +16,7 @@ matches [crypto.md](crypto.md). The weak spots were on devices.
 |---|---|---|
 | Tabs, history, bookmarks | Encrypted | XChaCha20-Poly1305, padded to 256 B steps (1 KiB above 4 KiB), bound to collection, ID and schema |
 | Send-tab commands | Encrypted | Bound to the target device |
+| Files (*files*) | Encrypted | A random key per file, carried in its command; 1 MiB chunks bound to the file and their place, unpadded; kept as files in `<database>-files/`, not in the database, and deleted once fetched |
 | Device names and browsers | Encrypted | Bound to the device ID |
 | Account key | Wrapped | Under the passphrase key and the recovery key |
 | Passphrase, recovery key | Hashed | Argon2id of keys derived from them |
@@ -21,7 +24,7 @@ matches [crypto.md](crypto.md). The weak spots were on devices.
 | Pairing names and login | Encrypted | Under the pairing code's secret, which stays in the URL fragment |
 | Record IDs | Opaque | History: keyed HMAC of the URL. Bookmarks: random. Tabs: the device ID |
 | Login, KDF salt and parameters | Plain | Needed to log in |
-| Metadata | Plain | Record counts, size buckets and change times, deletion flags, expiry, device last-seen, command sender, target and time |
+| Metadata | Plain | Record counts, size buckets and change times, deletion flags, expiry, device last-seen, command sender, target and time; each file's exact size, sender, target, and when it was fetched |
 | Logs and metrics | Clean | Nothing per request at the default `info` level; no per-account metric labels; rate-limit IPs in memory only |
 
 ## What the extension stores
@@ -32,6 +35,10 @@ matches [crypto.md](crypto.md). The weak spots were on devices.
 | `local:persistedKey` | Encrypted | Stay signed in: AES-GCM under a non-extractable WebCrypto key |
 | `local:account` | By design | Login, device token, salt, wrapped account key; a copied profile allows offline passphrase guessing against Argon2id |
 | `local:sendQueue` | Encrypted | |
+| `local:pendingFiles` (*files*) | Encrypted | Received file commands waiting to be fetched, still sealed, so no file key is on disk |
+| `local:waitingFiles` (*files*) | Plain | Android: names, sizes and senders of received files waiting to be saved |
+| IndexedDB `ubs-files` (*files*) | Plain | Files being sent (until uploaded) and received chunks, decrypted (until saved or discarded) |
+| `session:shareHistory` | Memory only | Recently sent and received tabs and files |
 | `local:devices` | Decrypted | Device names and browsers |
 | `local:lastTabsUpload` | Hashed | SHA-256 of this device's last tabs snapshot |
 | `local:historyQueueKey` | Public key, sealed private key | Opens the history queue; the private key needs the account key |

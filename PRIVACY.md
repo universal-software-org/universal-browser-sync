@@ -10,7 +10,7 @@ receives nothing: there are no analytics, telemetry, ads or remote code.
 - **Encrypted before it leaves.** All of it is encrypted in your browser with a key that only your devices hold.
   The server stores ciphertext and can't read your URLs, titles, bookmarks, files or device names.
 - **What the server does see.** Your login (an email address or a user name), how many records you have and their
-  approximate sizes, when they change, when each device was last online, and which device sent a tab or file to
+  approximate sizes, the exact size of each file you send, when they change, when each device was last online, and which device sent a tab or file to
   which. It also sees the IP address you connect from, as any website does. See
   [the security audit](docs/security-audit.md) for the full list.
 - **Your passphrase never leaves your browser.** The server stores a hash of a key derived from it, which lets you
@@ -18,8 +18,9 @@ receives nothing: there are no analytics, telemetry, ads or remote code.
 - **Which server.** You pick it when you sign in: your own, or a hosted one. Whoever runs it holds the encrypted
   data and the details above, under their own privacy policy.
 - **In your browser.** Your account, settings and sync state are kept in the extension's storage. The key that
-  decrypts your data is kept in memory only, unless you turn on "Stay signed in on this device". Received files wait
-  in the extension's storage until they are saved.
+  decrypts your data is kept in memory only, unless you turn on "Stay signed in on this device". Files you send wait in
+  the extension's storage until they are uploaded, and received files until they are saved; while they wait they
+  are not encrypted.
 - **Deleting it.** "Sign out of this device" removes the device and its data from this browser. "Delete account" in
   the settings deletes everything on the server.
 

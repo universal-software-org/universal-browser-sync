@@ -51,8 +51,10 @@ with a random nonce. Records are always version 2, which first frames the plaint
 `len (4, big-endian) ‖ data ‖ zero padding` and pads it to a multiple of 256 bytes
 (1 KiB above 4 KiB), so stored sizes show only a size bucket, not the exact length of
 a URL or title. Version 2 also authenticates its own version byte. Version 1
-(unpadded) is only for the account key, which is always 32 bytes: wrapped, or
-sent to a new device while pairing. Each opener refuses the other version. Associated data binds the
+(unpadded) is for what padding wouldn't hide: the account key, which is always
+32 bytes (wrapped, or sent to a new device while pairing), and file chunks,
+whose size the server knows anyway (see below). Each opener refuses the other
+version. Associated data binds the
 envelope to its place:
 
 ```text
@@ -151,7 +153,8 @@ files until the database is compacted.
 ## What stays on the device
 
 The extension keeps sync state in IndexedDB between syncs. None of it names a
-page or a bookmark in plaintext:
+page or a bookmark in plaintext; files on their way in or out are the
+exception (the last item):
 
 - **Bookmark merge state** (the last synced copy of every bookmark, and pulled
   changes not yet applied) is sealed like a record, under the account key's
@@ -169,9 +172,15 @@ page or a bookmark in plaintext:
   (the HMAC of the URL) and hold only visit times.
 - **The last tabs upload** is kept as a SHA-256, only to skip unchanged
   uploads.
+- **Files in transit** are kept in plaintext, in the `ubs-files` IndexedDB
+  database: a file chosen to send waits in the outbox until it is uploaded,
+  and a received file's chunks wait in the inbox, decrypted, until it is
+  saved. On Firefox for Android they wait there until the user saves or
+  discards the file, and their names are listed in `local:waitingFiles`. The
+  file itself, once saved, is an ordinary download.
 
 Locked, or without "stay signed in" after a restart, a copied profile shows
-none of this. With "stay signed in", a copied profile shows all of it (see
+none of this except files in transit. With "stay signed in", a copied profile shows all of it (see
 above). The browser's own history and bookmarks are stored in the
 profile in plaintext regardless.
 
@@ -218,4 +227,5 @@ window from upload time, so it does not reveal when a page was last visited.
 
 It does not know passphrases, the account key, any URL, title, bookmark or tab
 content, or any device's name or browser. Those are stored sealed under the
-account key (see below) and the device token is stored only as a hash.
+account key (see [Device names](#device-names)) and the device token is stored
+only as a hash.

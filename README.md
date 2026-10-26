@@ -44,16 +44,18 @@ ciphertext.
 
 ## Repository
 
-| Path                | What                                                                                                                                                                               |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `crates/ubs-crypto` | Key derivation, record encryption, device pairing (pure Rust)                                                                                                                      |
-| `crates/ubs-wasm`   | The same crypto compiled to WebAssembly for the extension                                                                                                                          |
-| `crates/ubs-proto`  | Wire types shared by server and clients                                                                                                                                            |
-| `crates/ubs-server` | The sync server (axum + SQLite)                                                                                                                                                    |
-| `crates/ubs-cli`    | Rust client library and the `ubs` command-line client                                                                                                                              |
-| `extension/`        | The browser extension (WXT, TypeScript, Manifest V3)                                                                                                                               |
-| `deploy/`           | Dockerfile and Unraid template for self-hosting (`docker-compose.yml` is at the repo root)                                                                                         |
-| `docs/`             | [Architecture](docs/architecture.md), [self-hosting](docs/self-hosting.md), [protocol](docs/protocol.md), [cryptography](docs/crypto.md), [security audit](docs/security-audit.md) |
+| Path                           | What                                                                                                                                                                                                                   |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `crates/ubs-crypto`            | Key derivation, record encryption, device pairing (pure Rust)                                                                                                                                                          |
+| `crates/ubs-wasm`              | The same crypto compiled to WebAssembly for the extension                                                                                                                                                              |
+| `crates/ubs-proto`             | Wire types shared by server and clients                                                                                                                                                                                |
+| `crates/ubs-server`            | The sync server (axum + SQLite)                                                                                                                                                                                        |
+| `crates/ubs-store-proto`       | The storage protocol: what a backend holds, and how a server reaches one in another process                                                                                                                            |
+| `crates/ubs-store-conformance` | Black-box tests any storage service must pass                                                                                                                                                                          |
+| `crates/ubs-cli`               | Rust client library and the `ubs` command-line client                                                                                                                                                                  |
+| `extension/`                   | The browser extension (WXT, TypeScript, Manifest V3)                                                                                                                                                                   |
+| `deploy/`                      | Dockerfile and Unraid template for self-hosting (`docker-compose.yml` is at the repo root)                                                                                                                             |
+| `docs/`                        | [Architecture](docs/architecture.md), [self-hosting](docs/self-hosting.md), [protocol](docs/protocol.md), [cryptography](docs/crypto.md), [security audit](docs/security-audit.md), [performance](docs/performance.md) |
 
 ## Using it
 
@@ -112,7 +114,8 @@ saved or refused.
 - Tombstones of deleted bookmarks are kept for 90 days. A device offline for
   longer re-reads all bookmarks when it returns and drops the ones that are
   gone, except those it edited while away, which it keeps.
-- Received files go to the Downloads folder only.
+- Received files go to the Downloads folder only (on Android, wherever the
+  user saves them from **Shared**).
 - The Chrome build should run the same way on Chromium-based Android browsers
   with extension support (Brave, Vivaldi, Edge), but this is untested.
 

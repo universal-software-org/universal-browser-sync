@@ -19,7 +19,7 @@ only ciphertext.
 - Send a tab from the popup or the right-click menu, and send files of up to 25 MiB
 - Encrypted receipts show when a tab you sent was opened or a file was saved
 - Add a device by scanning a QR code, or sign in with your passphrase
-- Firefox for Android: open tabs, sending tabs, and receiving files
+- Firefox for Android: open tabs, and sending and receiving tabs and files
 - Choose what each device syncs
 
 Universal Browser Sync needs a sync server. Run your own with Docker (one small Rust server and a SQLite file),
@@ -39,7 +39,7 @@ and send tabs and files between them.
 - **storage:** Keeps the account, settings and sync state in the browser.
 - **alarms:** Syncs every five minutes in case the push connection to the server was lost.
 - **idle:** Uploads pending changes when the computer goes idle, and reconnects when it is used again.
-- **contextMenus:** Adds "Send to device" to the right-click menu of pages, links and tabs.
+- **contextMenus:** Adds "Send to device" to the right-click menu of pages and links.
 - **notifications:** Says when a tab or file arrives from another device.
 - **offscreen:** Received files are decrypted in the service worker; an offscreen document turns them into a
   download, as a service worker cannot create object URLs.
