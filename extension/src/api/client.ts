@@ -64,6 +64,12 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const UPLOAD_TIMEOUT_MS = 120_000;
 
 /** `fetch` that gives up after `ms` (and still honours the caller's own abort signal). */
+/**
+ * Every API request skips the HTTP cache. The server marks its responses `no-store`, but Firefox
+ * still holds them in memory for a while, so receiving a file grew the browser by the file's size.
+ */
+const NO_CACHE: RequestInit = { cache: 'no-store' };
+
 export function withTimeout(base: typeof fetch, ms: number): typeof fetch {
   return (input, init) => {
     const own = init?.signal ?? (input instanceof Request ? input.signal : undefined);
@@ -161,7 +167,7 @@ export class SyncClient {
   ) {
     this.json = createClient<paths>({
       baseUrl: baseUrl.replace(/\/+$/, ''),
-      fetch: (request) => withTimeout(fetch, REQUEST_TIMEOUT_MS)(request),
+      fetch: (request) => withTimeout(fetch, REQUEST_TIMEOUT_MS)(request, NO_CACHE),
     });
     this.json.use({
       onRequest: ({ request }) => {
@@ -322,6 +328,7 @@ export class SyncClient {
     if (client) headers.set('X-UBS-Client', client);
     const timeout = init.body ? UPLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
     const resp = await withTimeout(fetch, timeout)(`${this.baseUrl.replace(/\/+$/, '')}/v1${path}`, {
+      ...NO_CACHE,
       ...init,
       headers,
     });
