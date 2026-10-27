@@ -55,6 +55,10 @@ export function StaySignedIn(props: {
   );
 }
 
+// History, bookmarks and downloads are optional permissions only in release builds; other
+// builds list them as required (wxt.config.ts), and Firefox refuses to request those.
+const PERMISSIONS_OPTIONAL = import.meta.env.MODE === 'production';
+
 const COLLECTION_LABELS = {
   tabs: 'Open tabs',
   history: 'History',
@@ -79,7 +83,7 @@ export function CollectionToggles() {
 
   const toggle = async (name: Collection, box: HTMLInputElement) => {
     const on = box.checked;
-    const optional = name === 'history' || name === 'bookmarks';
+    const optional = PERMISSIONS_OPTIONAL && (name === 'history' || name === 'bookmarks');
     const before = settings!;
     setError('');
     // Shown at once, so a re-render while it saves (the limits arriving, say) doesn't undo the click.
@@ -90,8 +94,7 @@ export function CollectionToggles() {
         throw new Error(`Permission to read and change your ${name} was denied`);
       }
       setSaved(await send('setSettings', { settings: { ...before, [name]: on } }));
-      // Give the permission back when the collection is turned off. Development builds
-      // list it as required, so the browser refuses and that is fine.
+      // Give the permission back when the collection is turned off.
       if (optional && !on) await browser.permissions.remove({ permissions: [name] }).catch(() => false);
     } catch (err) {
       setSaved(before);
@@ -164,12 +167,13 @@ export function ReceiveFiles() {
     try {
       // permissions.request must be the first await, inside the click's user gesture. On Android
       // files are saved from a page instead, which needs no permission.
-      if (on && !android && !(await browser.permissions.request({ permissions: ['downloads'] }))) {
+      const ask = PERMISSIONS_OPTIONAL && !android;
+      if (on && ask && !(await browser.permissions.request({ permissions: ['downloads'] }))) {
         throw new Error('Permission to save downloads was denied');
       }
       await send('setReceiveFiles', { enabled: on });
-      // Given back when turned off; development builds list it as required, so that is refused.
-      if (!on && !android) await browser.permissions.remove({ permissions: ['downloads'] }).catch(() => false);
+      // Given back when turned off.
+      if (!on && ask) await browser.permissions.remove({ permissions: ['downloads'] }).catch(() => false);
     } catch (err) {
       box.checked = !on;
       setError(errorMessage(err));
