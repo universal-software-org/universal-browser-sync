@@ -218,7 +218,7 @@ async fn set_limits(
     if let LimitChange::Set(names) = &req.denied_collections {
         names
             .iter()
-            .try_for_each(|n| crate::routes::validate_collection(n))?;
+            .try_for_each(|n| crate::routes::validate_deniable(n))?;
     }
     if matches!(req.quota_bytes, LimitChange::Set(b) if b < 0) {
         return Err(ApiError::bad_request("quota_bytes must not be negative"));

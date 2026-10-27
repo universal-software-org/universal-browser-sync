@@ -294,15 +294,15 @@ fn parse_file_mib(s: &str) -> Result<i64, String> {
     Ok(mib)
 }
 
-/// Comma-separated collection names; empty for none.
+/// Comma-separated collection names to deny; empty for none.
 fn parse_collections(list: &str) -> anyhow::Result<Vec<String>> {
     list.split(',')
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(|name| {
-            ubs_server::routes::validate_collection(name)
+            ubs_server::routes::validate_deniable(name)
                 .map(|()| name.to_owned())
-                .map_err(|e| anyhow::anyhow!("{name:?}: {e}"))
+                .map_err(|e| anyhow::anyhow!("{e}"))
         })
         .collect()
 }

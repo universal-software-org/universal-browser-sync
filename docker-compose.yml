@@ -32,6 +32,8 @@ services:
       UBS_REGISTRATION: ${UBS_REGISTRATION:-invite}
       UBS_INVITE_CODES: ${UBS_INVITE_CODES:-}
       UBS_QUOTA_MIB: ${UBS_QUOTA_MIB:-2048}
+      UBS_MAX_FILE_MIB: ${UBS_MAX_FILE_MIB:-1024}
+      UBS_DENY_COLLECTIONS: ${UBS_DENY_COLLECTIONS:-}
       # Backups go to ./data/backups at start and then every so many hours.
       UBS_BACKUP_EVERY_HOURS: ${UBS_BACKUP_EVERY_HOURS:-24}
       UBS_BACKUP_KEEP: ${UBS_BACKUP_KEEP:-14}

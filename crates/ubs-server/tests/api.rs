@@ -473,12 +473,16 @@ async fn account_limits(dbs: &Databases) {
     .await
     .unwrap();
     assert_eq!(unknown.status(), 404);
-    let bad = admin(&srv, reqwest::Method::PUT, &path)
-        .json(&serde_json::json!({ "denied_collections": ["Not A Name"] }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(bad.status(), 400);
+    // Only the synced collections can be denied: a typo would deny nothing, and devices and
+    // commands are how devices reach each other.
+    for names in [["Not A Name"], ["bookmark"], ["devices"]] {
+        let bad = admin(&srv, reqwest::Method::PUT, &path)
+            .json(&serde_json::json!({ "denied_collections": names }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), 400, "{names:?}");
+    }
     let set = admin(&srv, reqwest::Method::PUT, &path)
         .json(&body)
         .send()

@@ -11,7 +11,7 @@ use axum::routing::get;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-pub use records::validate_collection;
+pub use records::{validate_collection, validate_deniable};
 
 use crate::config::Registration;
 use crate::{AppState, push};
