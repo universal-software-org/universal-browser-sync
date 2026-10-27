@@ -4,8 +4,7 @@
 // with the native client through the real server.
 import { type BrowserContext, chromium, expect, test } from '@playwright/test';
 import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { createReadStream, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -14,6 +13,7 @@ import path from 'node:path';
 import qrcode from 'qrcode-generator';
 
 import { DEV_ADMIN_TOKEN, repoRoot } from '../tests/dev-server';
+import { peakMemory, residentMiB, sha256 } from './measure';
 
 /** The extension API inside `page.evaluate` on an extension page. */
 declare const chrome: {
@@ -644,54 +644,6 @@ test('the sign-in form marks the server reachable or not', async () => {
     stub.close();
   }
 });
-
-/** Total resident memory (MiB) of this process's descendants whose command line matches `name`. */
-function residentMiB(name: RegExp): number {
-  const children = new Map<number, number[]>();
-  for (const entry of readdirSync('/proc')) {
-    const pid = Number(entry);
-    if (!pid) continue;
-    try {
-      const ppid = Number(/^PPid:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))![1]);
-      children.set(ppid, [...(children.get(ppid) ?? []), pid]);
-    } catch {
-      // Exited while listing.
-    }
-  }
-  let kib = 0;
-  const visit = (pid: number) => {
-    for (const child of children.get(pid) ?? []) {
-      try {
-        if (name.test(readFileSync(`/proc/${child}/cmdline`, 'utf8'))) {
-          kib += Number(/^VmRSS:\s+(\d+)/m.exec(readFileSync(`/proc/${child}/status`, 'utf8'))?.[1] ?? 0);
-        }
-      } catch {
-        // Exited while reading.
-      }
-      visit(child);
-    }
-  };
-  visit(process.pid);
-  return Math.round(kib / 1024);
-}
-
-/** Samples `residentMiB(name)` until stopped; returns the peak. */
-function peakMemory(name: RegExp): { stop(): number } {
-  let peak = residentMiB(name);
-  const timer = setInterval(() => (peak = Math.max(peak, residentMiB(name))), 500);
-  return {
-    stop() {
-      clearInterval(timer);
-      return Math.max(peak, residentMiB(name));
-    },
-  };
-}
-
-async function sha256(file: string): Promise<string> {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
-  return hash.digest('hex');
-}
 
 // Opt-in: UBS_E2E_BIG_MIB=2048 npm run test:e2e -- -g 'large file'. Uploads are paced at
 // 4 MiB/s after the first 32 MiB, so 2 GiB takes about 8.5 minutes each way. Run it with

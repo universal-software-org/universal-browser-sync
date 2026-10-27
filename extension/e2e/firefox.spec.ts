@@ -4,12 +4,16 @@
 // and dev server. Install the browser with `npx puppeteer browsers install firefox`.
 import { expect, test } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { once } from 'node:events';
+import { createReadStream, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import puppeteer, { type Browser, type Page } from 'puppeteer';
 
-import { repoRoot } from '../tests/dev-server';
+import { DEV_ADMIN_TOKEN, repoRoot } from '../tests/dev-server';
+import { peakMemory, residentMiB, sha256 } from './measure';
 
 /** The extension API inside `page.evaluate` on an extension page. */
 declare const chrome: {
@@ -18,6 +22,7 @@ declare const chrome: {
     search(query: { url: string }): Promise<Array<{ id: string; parentId?: string }>>;
     create(details: { parentId: string; title: string; url: string }): Promise<{ id: string }>;
   };
+  downloads: { search(query: { state?: string }): Promise<Array<{ filename: string; fileSize: number }>> };
 };
 
 const extensionPath = path.resolve(import.meta.dirname, '../.output/firefox-mv3-e2e');
@@ -82,18 +87,21 @@ test.beforeEach(async () => {
     browser: 'firefox',
     // WebDriver BiDi only reaches moz-extension pages with system access.
     args: ['-remote-allow-system-access'],
-    extraPrefsFirefox: { 'extensions.webextensions.uuids': JSON.stringify({ [ADDON_ID]: EXTENSION_UUID }) },
+    extraPrefsFirefox: {
+      'extensions.webextensions.uuids': JSON.stringify({ [ADDON_ID]: EXTENSION_UUID }),
+      // Received files are saved here, without asking where.
+      'browser.download.dir': mkdtempSync(path.join(tmpdir(), 'ubs-e2e-firefox-downloads-')),
+      'browser.download.folderList': 2,
+      'browser.download.useDownloadDir': true,
+    },
   });
   await browser.installExtension(extensionPath);
 });
 
 test.afterEach(() => browser?.close());
 
-test('the Firefox build signs up and syncs tabs and bookmarks with a CLI device', async () => {
-  const server = process.env.UBS_E2E_SERVER!;
-  const login = `e2e-firefox-${Date.now()}@example.com`;
-
-  // 1. Create the account in the options page.
+/** Creates an account through the options page, which it returns. */
+async function signUpInBrowser(server: string, login: string): Promise<Page> {
   const options = await openExtensionPage(browser, 'options.html');
   await click(options, '[role=tab]', 'Create account');
   await fill(options, 'Server', server);
@@ -101,11 +109,20 @@ test('the Firefox build signs up and syncs tabs and bookmarks with a CLI device'
   await fill(options, 'Passphrase', PASSPHRASE);
   await fill(options, 'Confirm passphrase', PASSPHRASE);
   await fill(options, 'Name for this device', 'E2E Firefox');
+  // The server check's result moves the button down when it arrives; a click before then can miss.
+  await options.waitForSelector('::-p-text(Server reachable.)');
   await click(options, 'button[type=submit]', 'Create account');
   await options.waitForSelector('.recovery', { timeout: 30_000 });
   expect(await options.$eval('.recovery', (el) => el.textContent)).toMatch(/^([A-Z2-7]{4}-){13}[A-Z2-7]{4}$/);
   await click(options, 'button', 'I saved it');
   await options.waitForSelector(`::-p-text(Signed in as ${login})`);
+  return options;
+}
+
+test('the Firefox build signs up and syncs tabs and bookmarks with a CLI device', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-firefox-${Date.now()}@example.com`;
+  const options = await signUpInBrowser(server, login);
   for (const name of ['Open tabs', 'Bookmarks']) await check(options, name);
 
   // 2. The CLI signs in and bookmarks into the toolbar and the Bookmarks Menu.
@@ -155,4 +172,114 @@ test('the Firefox build signs up and syncs tabs and bookmarks with a CLI device'
   // 5. The CLI decrypts Firefox's open tabs, which name the browser.
   await expect.poll(() => ubs(session, 'get', 'tabs'), { timeout: 20_000 }).toContain('E2E Firefox');
   expect(ubs(session, 'get', 'tabs')).toContain('"browser":"firefox"');
+});
+
+// UBS_E2E_BIG_MIB=2048 sends a file that size instead, as the Chromium large-file test does.
+test('files go both ways between Firefox and a CLI device', async () => {
+  const mib = Number(process.env.UBS_E2E_BIG_MIB ?? 0);
+  // Over a MiB by default, so it travels in more than one chunk.
+  const bytes = mib ? mib * 1024 * 1024 : 1024 * 1024 + 4321;
+  const transfer = (bytes / (4 * 1024 * 1024)) * 1000 + 20_000;
+  test.setTimeout(2 * transfer + 120_000);
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-firefox-files-${Date.now()}@example.com`;
+  const options = await signUpInBrowser(server, login);
+  if (mib) {
+    const url = `${process.env.UBS_E2E_ADMIN}/admin/v1/accounts/${encodeURIComponent(login)}/limits`;
+    const resp = await fetch(url, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${DEV_ADMIN_TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ quota_bytes: bytes + 64 * 1024 * 1024, max_file_bytes: bytes }),
+    });
+    expect(resp.status).toBe(204);
+  }
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'login', '--server', server, '--login', login);
+  ubs(session, 'receive-files', 'true');
+  const browserDevice = ubs(session, 'devices')
+    .split('\n')
+    .find((line) => line.includes('E2E Firefox'))!
+    .trim()
+    .split(/\s+/)[0]!;
+  const dir = mkdtempSync(path.join(tmpdir(), 'ubs-e2e-files-'));
+  const source = path.join(dir, 'from-cli.bin');
+  if (mib) {
+    execFileSync('head', ['-c', String(bytes), '/dev/urandom'], {
+      stdio: ['ignore', openSync(source, 'w'), 'inherit'],
+    });
+  } else {
+    writeFileSync(source, Buffer.from(Array.from({ length: bytes }, (_, i) => (i * 31) % 256)));
+  }
+  const expected = await sha256(source);
+  const firefox = /firefox/i;
+  const idle = residentMiB(firefox);
+
+  // 1. CLI to Firefox: turned on in the settings page, the file is saved to Downloads by itself.
+  await check(options, 'Receive files on this device');
+  await expect
+    .poll(() => ubs(session, 'devices'), { timeout: 10_000 })
+    .toMatch(new RegExp(`${browserDevice}.*receives files`));
+  let watch = peakMemory(firefox);
+  let started = Date.now();
+  ubs(session, 'send-file', browserDevice, source);
+  const uploaded = Date.now() - started;
+  await expect
+    .poll(async () => (await options.evaluate(() => chrome.downloads.search({ state: 'complete' })))[0], {
+      timeout: transfer,
+      intervals: [1_000],
+    })
+    .toMatchObject({ fileSize: bytes });
+  const received = Date.now() - started - uploaded;
+  const receivePeak = watch.stop();
+  const [download] = await options.evaluate(() => chrome.downloads.search({ state: 'complete' }));
+  expect(await sha256(download!.filename)).toBe(expected);
+  rmSync(download!.filename);
+
+  // 2. Firefox to CLI. Firefox closes the popup when a file picker opens, so the popup's Shared
+  // tab sends you to the settings page's, which offers the CLI once it accepts files.
+  await options.evaluate(() => chrome.runtime.sendMessage({ type: 'syncNow' }));
+  const shared = await openExtensionPage(browser, 'options.html#shared');
+  await shared.waitForSelector('.send button');
+  expect(await shared.$$eval('.send button', (buttons) => buttons.length)).toBe(1);
+  watch = peakMemory(firefox);
+  started = Date.now();
+  // WebDriver BiDi can't set a file input on an extension page, so the file is dropped instead,
+  // fetched from here so it needn't pass through the protocol.
+  const files = createServer((_, res) => createReadStream(source).pipe(res)).listen(0, '127.0.0.1');
+  await once(files, 'listening');
+  await shared.evaluate(
+    async (url) => {
+      const blob = await (await fetch(url)).blob();
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File([blob], 'from-cli.bin', { type: 'application/octet-stream' }));
+      const zone = document.querySelector('.drop-zone')!;
+      for (const type of ['dragover', 'drop']) {
+        zone.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }));
+      }
+    },
+    `http://127.0.0.1:${(files.address() as AddressInfo).port}/from-cli.bin`,
+  );
+  files.close();
+  await click(shared, 'button', 'Send 1 file');
+  await shared.waitForFunction(
+    () => [...document.querySelectorAll('li *')].some((el) => /^File, .* · sent to /.test(el.textContent!.trim())),
+    { timeout: transfer, polling: 1_000 },
+  );
+  const sent = Date.now() - started;
+  const sendPeak = watch.stop();
+  const out = mkdtempSync(path.join(tmpdir(), 'ubs-e2e-files-out-'));
+  expect(ubs(session, 'commands', '--ack', '--save-to', out)).toContain(
+    `E2E Firefox\tfile\tfrom-cli.bin\t${bytes} bytes`,
+  );
+  expect(await sha256(path.join(out, 'from-cli.bin'))).toBe(expected);
+
+  console.log(
+    [
+      `${Math.round(bytes / 1024 / 1024)} MiB file, Firefox at rest ${idle} MiB`,
+      `CLI to Firefox: upload ${Math.round(uploaded / 1000)} s, then delivered in ${Math.round(received / 1000)} s; Firefox peak ${receivePeak} MiB`,
+      `Firefox to CLI: ${Math.round(sent / 1000)} s; Firefox peak ${sendPeak} MiB`,
+    ].join('\n'),
+  );
+  rmSync(dir, { recursive: true });
+  rmSync(out, { recursive: true });
 });
