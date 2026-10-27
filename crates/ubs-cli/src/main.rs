@@ -32,7 +32,7 @@ enum Command {
         server: String,
         #[arg(long)]
         login: String,
-        #[arg(long, env = "UBS_PASSPHRASE")]
+        #[arg(long, env = "UBS_PASSPHRASE", hide_env_values = true)]
         passphrase: String,
     },
     /// Log in as a new device and save the session.
@@ -41,7 +41,7 @@ enum Command {
         server: String,
         #[arg(long)]
         login: String,
-        #[arg(long, env = "UBS_PASSPHRASE")]
+        #[arg(long, env = "UBS_PASSPHRASE", hide_env_values = true)]
         passphrase: String,
     },
     /// Recover an account with its recovery key, setting a new passphrase (UBS_PASSPHRASE).

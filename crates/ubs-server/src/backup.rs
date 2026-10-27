@@ -40,8 +40,8 @@ pub fn spawn(store: Store, dir: PathBuf, every: Duration, keep: usize) {
     });
 }
 
-/// Writes one backup into `dir` and deletes all but the newest `keep`.
-/// Returns the new backup's path.
+/// Writes one backup into `dir` and deletes all but the newest `keep` (at
+/// least this one). Returns the new backup's path.
 pub async fn run(store: &Store, dir: &Path, keep: usize) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let name = format!("{PREFIX}{}{SUFFIX}", timestamp(SystemTime::now()));
@@ -61,7 +61,7 @@ pub async fn run(store: &Store, dir: &Path, keep: usize) -> anyhow::Result<PathB
         let _ = std::fs::remove_file(&tmp);
     }
     renamed?;
-    prune(dir, keep)?;
+    prune(dir, keep.max(1))?;
     Ok(path)
 }
 
@@ -99,7 +99,8 @@ pub fn resolve(dir: Option<&Path>, which: &str) -> anyhow::Result<PathBuf> {
         .find(|p| p.file_name().is_some_and(|n| n == name.as_str()))
         .with_context(|| {
             format!(
-                "no backup {name} in {}; `admin backup list` shows them",
+                "no backup {name} in {}; `admin backup list` shows them. \
+                 For a file elsewhere, give a path with a slash, such as ./{which}",
                 dir.display()
             )
         })
@@ -151,21 +152,32 @@ pub async fn restore(database: &Path, source: &Path) -> anyhow::Result<Restored>
             database,
             &format!(".before-restore-{}", timestamp(SystemTime::now())),
         );
-        // The log goes with it, so the pair still opens with all it held.
-        let wal = with_suffix(database, "-wal");
-        if wal.exists() {
-            std::fs::rename(&wal, with_suffix(&aside, "-wal"))
-                .with_context(|| format!("moving {} aside", wal.display()))?;
-        }
         std::fs::rename(database, &aside)
             .with_context(|| format!("moving {} aside", database.display()))?;
+        // The log goes with it, so the pair still opens with all it held. If
+        // it can't, the database goes back: apart, the log's last writes are
+        // lost, and beside the restored copy it would corrupt it.
+        let wal = with_suffix(database, "-wal");
+        if wal.exists()
+            && let Err(e) = std::fs::rename(&wal, with_suffix(&aside, "-wal"))
+        {
+            let _ = std::fs::rename(&aside, database);
+            return Err(e).with_context(|| format!("moving {} aside", wal.display()));
+        }
         Some(aside)
     } else {
         None
     };
     let _ = std::fs::remove_file(with_suffix(database, "-shm"));
-    std::fs::rename(&tmp, database)
-        .with_context(|| format!("moving the copy to {}", database.display()))?;
+    if let Err(e) = std::fs::rename(&tmp, database) {
+        // Put back what was moved aside, so the server starts as it was.
+        if let Some(aside) = &previous {
+            let _ = std::fs::rename(with_suffix(aside, "-wal"), with_suffix(database, "-wal"));
+            let _ = std::fs::rename(aside, database);
+        }
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("moving the copy to {}", database.display()));
+    }
     Ok(Restored { previous })
 }
 
@@ -386,6 +398,18 @@ mod tests {
         assert_eq!(count(&path, "restore_marker").await, 0);
         // The source is left as it was.
         assert_eq!(count(&copy, "restore_marker").await, 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_backup_is_kept_even_with_keep_0() {
+        let dir = temp_dir("keep-0");
+        let store = SqliteStore::connect(dir.join("ubs.db"), 1).await.unwrap();
+        let backup = run(&Store::Sqlite(store.clone()), &dir.join("backups"), 0)
+            .await
+            .unwrap();
+        assert!(backup.exists());
+        store.close().await;
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

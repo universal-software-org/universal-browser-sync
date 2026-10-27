@@ -223,6 +223,9 @@ async fn set_limits(
     if matches!(req.quota_bytes, LimitChange::Set(b) if b < 0) {
         return Err(ApiError::bad_request("quota_bytes must not be negative"));
     }
+    if matches!(req.retention_days, LimitChange::Set(0)) {
+        return Err(ApiError::bad_request("retention_days must be at least 1"));
+    }
     let ceiling = crate::store::rules::MAX_FILE_BYTES_CEILING;
     if matches!(req.max_file_bytes, LimitChange::Set(b) if !(0..=ceiling).contains(&b)) {
         return Err(ApiError::bad_request(format!(

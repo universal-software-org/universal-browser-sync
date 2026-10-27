@@ -210,13 +210,13 @@ struct ServeArgs {
     )]
     invite_codes: Vec<String>,
     /// Default storage quota per account, in MiB.
-    #[arg(long, env = "UBS_QUOTA_MIB", default_value_t = 2048)]
+    #[arg(long, env = "UBS_QUOTA_MIB", default_value = "2048", value_parser = parse_quota_mib)]
     quota_mib: i64,
     /// Collections accounts may not grow unless set per account, comma-separated.
     #[arg(long, env = "UBS_DENY_COLLECTIONS", value_delimiter = ',')]
     deny_collections: Vec<String>,
     /// The longest a record is kept unless set per account, in days.
-    #[arg(long, env = "UBS_RETENTION_DAYS", default_value_t = 90)]
+    #[arg(long, env = "UBS_RETENTION_DAYS", default_value = "90", value_parser = parse_retention_days)]
     retention_days: u32,
     /// The largest file a device may send unless set per account, in MiB (at most 2048).
     /// 0 turns sending files off. Files waiting for their device count against the quota.
@@ -290,11 +290,22 @@ async fn main() -> anyhow::Result<()> {
             AdminCommand::Backup { dir, command } => {
                 run_backup(&database, dir.as_deref(), command).await
             }
-            command => {
-                run_admin(&Store::connect(&database, 2).await?, server_secret, command).await
-            }
+            command => run_admin(&open_existing(&database).await?, server_secret, command).await,
         },
     }
+}
+
+/// Opens the database for an admin command. Unlike a server, which creates
+/// it, a command refuses one that doesn't exist: a mistyped path would
+/// otherwise give an empty database, and `backup create` would back it up in
+/// place of the real one's backups.
+async fn open_existing(database: &Path) -> anyhow::Result<Store> {
+    anyhow::ensure!(
+        database.is_file(),
+        "no database at {}: set UBS_DATABASE or --database to the server's",
+        database.display()
+    );
+    Store::connect(database, 2).await
 }
 
 /// Opens the database only to back it up: listing needs none, and a restore
@@ -307,7 +318,7 @@ async fn run_backup(
     let need_dir = || dir.context("set UBS_BACKUP_DIR or --dir");
     match command {
         BackupCommand::Create { keep } => {
-            let db = Store::connect(database, 2).await?;
+            let db = open_existing(database).await?;
             println!("{}", backup::run(&db, need_dir()?, keep).await?.display());
         }
         BackupCommand::List => {
@@ -358,6 +369,25 @@ fn limit_change<T>(
     })
 }
 
+/// A storage quota in MiB: not negative, and small enough to count in bytes.
+fn parse_quota_mib(s: &str) -> Result<i64, String> {
+    let mib: i64 = s.trim().parse().map_err(|e| format!("{e}"))?;
+    let ceiling = i64::MAX / (1024 * 1024);
+    if !(0..=ceiling).contains(&mib) {
+        return Err(format!("must be 0 to {ceiling} MiB"));
+    }
+    Ok(mib)
+}
+
+/// How long records are kept, in days: at least one, or they would expire as
+/// they arrive.
+fn parse_retention_days(s: &str) -> Result<u32, String> {
+    match s.trim().parse::<u32>().map_err(|e| format!("{e}"))? {
+        0 => Err("must be at least 1 day".into()),
+        days => Ok(days),
+    }
+}
+
 /// A file size limit in MiB: 0 (no files) up to the ceiling.
 fn parse_file_mib(s: &str) -> Result<i64, String> {
     let mib: i64 = s.trim().parse().map_err(|e| format!("{e}"))?;
@@ -405,13 +435,24 @@ async fn run_admin(
             max_file_mib,
         } => {
             let change = LimitsChange {
-                quota_bytes: limit_change(quota_mib, |s| Ok(s.parse::<i64>()? * 1024 * 1024))?,
+                quota_bytes: limit_change(quota_mib, |s| {
+                    Ok(parse_quota_mib(s).map_err(anyhow::Error::msg)? * 1024 * 1024)
+                })?,
                 denied_collections: limit_change(deny, parse_collections)?,
-                retention_days: limit_change(retention_days, |s| Ok(s.parse()?))?,
+                retention_days: limit_change(retention_days, |s| {
+                    parse_retention_days(s).map_err(anyhow::Error::msg)
+                })?,
                 max_file_bytes: limit_change(max_file_mib, |s| {
                     Ok(parse_file_mib(s).map_err(anyhow::Error::msg)? * 1024 * 1024)
                 })?,
             };
+            anyhow::ensure!(
+                !(matches!(change.quota_bytes, LimitChange::Keep)
+                    && matches!(change.denied_collections, LimitChange::Keep)
+                    && matches!(change.retention_days, LimitChange::Keep)
+                    && matches!(change.max_file_bytes, LimitChange::Keep)),
+                "nothing to change: give --quota-mib, --deny, --retention-days or --max-file-mib"
+            );
             admin::set_limits(db, &login, &change).await?;
         }
         AdminCommand::ListAccounts => {
@@ -474,7 +515,7 @@ async fn serve_store(args: StoreServeArgs) -> anyhow::Result<()> {
     if let Some(dir) = args.backup_dir {
         let every = Duration::from_secs(args.backup_every_hours.max(1) * 3600);
         tracing::info!(dir = %dir.display(), hours = args.backup_every_hours, keep = args.backup_keep, "backing up");
-        backup::spawn(store.clone(), dir, every, args.backup_keep.max(1));
+        backup::spawn(store.clone(), dir, every, args.backup_keep);
     }
     let listener = tokio::net::TcpListener::bind(args.bind).await?;
     tracing::info!(addr = %args.bind, "serving the store");
@@ -579,7 +620,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     if let Some(dir) = args.backup_dir {
         let every = Duration::from_secs(args.backup_every_hours.max(1) * 3600);
         tracing::info!(dir = %dir.display(), hours = args.backup_every_hours, keep = args.backup_keep, "backing up");
-        backup::spawn(state.store.clone(), dir, every, args.backup_keep.max(1));
+        backup::spawn(state.store.clone(), dir, every, args.backup_keep);
     }
 
     if let Some(addr) = args.metrics_bind {
@@ -641,4 +682,21 @@ fn check_server_secret(secret: &str) -> anyhow::Result<()> {
         "UBS_SERVER_SECRET is still the placeholder from .env.example; generate one with `openssl rand -base64 48`"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limits_are_checked() {
+        assert_eq!(parse_quota_mib(" 500 "), Ok(500));
+        assert_eq!(parse_quota_mib("0"), Ok(0));
+        assert!(parse_quota_mib("-5").is_err());
+        // Would overflow once counted in bytes.
+        assert!(parse_quota_mib(&(i64::MAX / 1024).to_string()).is_err());
+        assert_eq!(parse_retention_days("365"), Ok(365));
+        assert!(parse_retention_days("0").is_err());
+        assert!(parse_retention_days("-1").is_err());
+    }
 }
