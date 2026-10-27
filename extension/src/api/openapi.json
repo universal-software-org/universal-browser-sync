@@ -1745,11 +1745,16 @@
       "KdfParams": {
         "type": "object",
         "required": [
+          "alg",
           "m_cost",
           "t_cost",
           "p_cost"
         ],
         "properties": {
+          "alg": {
+            "type": "string",
+            "description": "Which KDF, such as `argon2id`. Clients know the names; the server only\nchecks that it's one they know."
+          },
           "m_cost": {
             "type": "integer",
             "format": "int32",

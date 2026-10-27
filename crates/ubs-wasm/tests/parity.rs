@@ -16,6 +16,7 @@ fn known_answer_vectors_match_native() {
     let keys = LoginKeys::derive(
         "correct horse battery staple",
         b"0123456789abcdef",
+        "argon2id",
         19 * 1024,
         2,
         1,
@@ -31,7 +32,15 @@ fn known_answer_vectors_match_native() {
 
 #[wasm_bindgen_test]
 fn full_flow_in_wasm() {
-    let keys = LoginKeys::derive("pw", &ubs_wasm::generate_salt(), 19 * 1024, 2, 1).unwrap();
+    let keys = LoginKeys::derive(
+        "pw",
+        &ubs_wasm::generate_salt(),
+        "argon2id",
+        19 * 1024,
+        2,
+        1,
+    )
+    .unwrap();
     let ak = AccountKey::generate();
     let unwrapped = keys
         .unwrap_account_key(&keys.wrap_account_key(&ak))

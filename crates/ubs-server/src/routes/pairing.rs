@@ -18,6 +18,7 @@ use ubs_proto::{
 use crate::AppState;
 use crate::auth::DeviceAuth;
 use crate::error::{ApiError, ApiResult, ErrorBody};
+use crate::routes::accounts::WRAPPED_KEY_LEN;
 use crate::store::{DeviceStore, PairingStore};
 
 /// Short: the code on screen is an offer of the account to whoever scans it.
@@ -27,8 +28,6 @@ const HASH_LEN: usize = 32;
 /// Sealed device details: version (1) + nonce (24) + padded plaintext + tag (16), at most 1 KiB.
 const META_MIN_LEN: usize = 1 + 24 + 16;
 const META_MAX_LEN: usize = 1024;
-/// The sealed account key: version (1) + nonce (24) + 32-byte key + tag (16).
-const SEALED_LEN: usize = 73;
 pub const JOIN_HEADER: &str = "x-pairing-join";
 pub const TOKEN_HEADER: &str = "x-pairing-token";
 
@@ -219,7 +218,7 @@ pub async fn complete(
     Path(id): Path<String>,
     Json(req): Json<PairingComplete>,
 ) -> ApiResult<StatusCode> {
-    if req.sealed.len() != SEALED_LEN {
+    if !WRAPPED_KEY_LEN.contains(&req.sealed.len()) {
         return Err(ApiError::bad_request(
             "sealed must be an encrypted 32-byte key",
         ));

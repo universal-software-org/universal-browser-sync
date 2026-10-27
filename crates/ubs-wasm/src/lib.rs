@@ -17,29 +17,46 @@ pub fn generate_salt() -> Vec<u8> {
     c::generate_salt().to_vec()
 }
 
-/// Returns `undefined` when the parameters are acceptable, or throws.
-#[wasm_bindgen(js_name = validateKdfParams)]
-pub fn validate_kdf_params(m_cost: u32, t_cost: u32, p_cost: u32) -> Result<(), JsError> {
-    c::KdfParams {
+fn kdf_params(alg: &str, m_cost: u32, t_cost: u32, p_cost: u32) -> Result<c::KdfParams, JsError> {
+    Ok(c::KdfParams {
+        alg: c::KdfAlg::parse(alg).map_err(js_err)?,
         m_cost,
         t_cost,
         p_cost,
-    }
-    .validate()
-    .map_err(js_err)
+    })
+}
+
+/// Returns `undefined` when the parameters are acceptable, or throws.
+#[wasm_bindgen(js_name = validateKdfParams)]
+pub fn validate_kdf_params(
+    alg: &str,
+    m_cost: u32,
+    t_cost: u32,
+    p_cost: u32,
+) -> Result<(), JsError> {
+    kdf_params(alg, m_cost, t_cost, p_cost)?
+        .validate()
+        .map_err(js_err)
 }
 
 /// Like `validateKdfParams`, for parameters a server returned at login: also
 /// rejects anything weaker than the defaults clients create accounts with.
 #[wasm_bindgen(js_name = validateLoginKdfParams)]
-pub fn validate_login_kdf_params(m_cost: u32, t_cost: u32, p_cost: u32) -> Result<(), JsError> {
-    c::KdfParams {
-        m_cost,
-        t_cost,
-        p_cost,
-    }
-    .validate_for_login()
-    .map_err(js_err)
+pub fn validate_login_kdf_params(
+    alg: &str,
+    m_cost: u32,
+    t_cost: u32,
+    p_cost: u32,
+) -> Result<(), JsError> {
+    kdf_params(alg, m_cost, t_cost, p_cost)?
+        .validate_for_login()
+        .map_err(js_err)
+}
+
+/// The algorithm new accounts and passphrases use; [`default_kdf_params`] gives its costs.
+#[wasm_bindgen(js_name = defaultKdfAlg)]
+pub fn default_kdf_alg() -> String {
+    c::KdfParams::default().alg.as_str().into()
 }
 
 #[wasm_bindgen(js_name = defaultKdfParams)]
@@ -57,6 +74,7 @@ impl LoginKeys {
     pub fn derive(
         passphrase: &str,
         salt: &[u8],
+        alg: &str,
         m_cost: u32,
         t_cost: u32,
         p_cost: u32,
@@ -64,11 +82,7 @@ impl LoginKeys {
         c::derive_login_keys(
             passphrase.as_bytes(),
             salt,
-            &c::KdfParams {
-                m_cost,
-                t_cost,
-                p_cost,
-            },
+            &kdf_params(alg, m_cost, t_cost, p_cost)?,
         )
         .map(LoginKeys)
         .map_err(js_err)

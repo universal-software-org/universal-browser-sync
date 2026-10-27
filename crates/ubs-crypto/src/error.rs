@@ -2,6 +2,8 @@
 pub enum Error {
     #[error("KDF parameters are below the allowed minimum")]
     WeakKdfParams,
+    #[error("unsupported KDF algorithm")]
+    UnsupportedKdf,
     #[error("invalid salt length")]
     InvalidSalt,
     #[error("key derivation failed")]

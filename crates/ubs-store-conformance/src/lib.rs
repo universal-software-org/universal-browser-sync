@@ -256,6 +256,7 @@ fn new_account(id: Uuid, login: &str) -> NewAccount {
         recovery_auth_hash: AUTH_HASH.into(),
         salt: vec![1; 16],
         kdf: KdfParams {
+            alg: "argon2id".into(),
             m_cost: 19 * 1024,
             t_cost: 2,
             p_cost: 1,

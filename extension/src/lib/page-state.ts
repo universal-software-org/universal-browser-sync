@@ -5,6 +5,8 @@ import { storage } from 'wxt/utils/storage';
 import type { DeviceInfo } from './device-meta';
 
 export interface KdfParams {
+  /** Which KDF, such as `argon2id`. */
+  alg: string;
   m_cost: number;
   t_cost: number;
   p_cost: number;

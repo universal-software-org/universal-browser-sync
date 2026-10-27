@@ -14,6 +14,7 @@ type AccountRow = (
     String,
     String,
     Vec<u8>,
+    String,
     i64,
     i64,
     i64,
@@ -41,8 +42,8 @@ impl MoveStore for SqliteStore {
         // One read transaction is one snapshot, so the parts agree.
         let mut tx = self.reader.begin().await?;
         let row: Option<AccountRow> = sqlx::query_as(
-            "SELECT id, login, auth_hash, recovery_auth_hash, kdf_salt, kdf_m_cost, kdf_t_cost,
-                    kdf_p_cost, wrapped_ak, wrapped_ak_recovery, last_modified, used_bytes,
+            "SELECT id, login, auth_hash, recovery_auth_hash, kdf_salt, kdf_alg, kdf_m_cost,
+                    kdf_t_cost, kdf_p_cost, wrapped_ak, wrapped_ak_recovery, last_modified, used_bytes,
                     sync_epoch, created_at
              FROM accounts WHERE login = $1",
         )
@@ -74,16 +75,17 @@ impl MoveStore for SqliteStore {
             auth_hash: row.2,
             recovery_auth_hash: row.3,
             kdf_salt: row.4,
-            kdf_m_cost: row.5,
-            kdf_t_cost: row.6,
-            kdf_p_cost: row.7,
-            wrapped_ak: row.8,
-            wrapped_ak_recovery: row.9,
-            last_modified: row.10,
-            used_bytes: (row.11 - blob_costs).max(0),
+            kdf_alg: row.5,
+            kdf_m_cost: row.6,
+            kdf_t_cost: row.7,
+            kdf_p_cost: row.8,
+            wrapped_ak: row.9,
+            wrapped_ak_recovery: row.10,
+            last_modified: row.11,
+            used_bytes: (row.12 - blob_costs).max(0),
             limits: limits_from_columns(limits)?,
-            sync_epoch: row.12,
-            created_at: row.13,
+            sync_epoch: row.13,
+            created_at: row.14,
         };
         let devices = sqlx::query_as(
             "SELECT id, meta, token_hash, last_seen FROM devices WHERE account_id = $1 ORDER BY id",
@@ -192,17 +194,19 @@ impl MoveStore for SqliteStore {
         // It arrives frozen, like the copy it came from: unfreeze it once
         // requests come here instead.
         sqlx::query(
-            "INSERT INTO accounts (id, login, auth_hash, recovery_auth_hash, kdf_salt, kdf_m_cost,
-                                   kdf_t_cost, kdf_p_cost, wrapped_ak, wrapped_ak_recovery,
+            "INSERT INTO accounts (id, login, auth_hash, recovery_auth_hash, kdf_salt, kdf_alg,
+                                   kdf_m_cost, kdf_t_cost, kdf_p_cost, wrapped_ak, wrapped_ak_recovery,
                                    last_modified, used_bytes, quota_bytes, denied_collections,
                                    retention_days, max_file_bytes, sync_epoch, frozen, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 1, $18)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 1,
+                     $19)",
         )
         .bind(a.id)
         .bind(&a.login)
         .bind(&a.auth_hash)
         .bind(&a.recovery_auth_hash)
         .bind(&a.kdf_salt)
+        .bind(&a.kdf_alg)
         .bind(a.kdf_m_cost)
         .bind(a.kdf_t_cost)
         .bind(a.kdf_p_cost)

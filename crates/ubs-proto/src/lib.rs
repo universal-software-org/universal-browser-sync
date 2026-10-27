@@ -28,9 +28,12 @@ pub type Timestamp = i64;
 
 // ---- accounts & auth (JSON) ----
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct KdfParams {
+    /// Which KDF, such as `argon2id`. Clients know the names; the server only
+    /// checks that it's one they know.
+    pub alg: String,
     pub m_cost: u32,
     pub t_cost: u32,
     pub p_cost: u32,
@@ -650,6 +653,7 @@ mod tests {
         let r = PreloginResponse {
             salt: vec![0, 1, 2, 255],
             kdf: KdfParams {
+                alg: "argon2id".into(),
                 m_cost: 1,
                 t_cost: 2,
                 p_cost: 3,

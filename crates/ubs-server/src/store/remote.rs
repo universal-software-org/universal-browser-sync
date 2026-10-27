@@ -190,7 +190,7 @@ impl<'a> Wire<'a> for NewAccount<'a> {
             auth_hash: self.auth_hash,
             recovery_auth_hash: self.recovery_auth_hash,
             salt: self.salt.to_vec(),
-            kdf: *self.kdf,
+            kdf: self.kdf.clone(),
             wrapped_ak: self.wrapped_ak.to_vec(),
             wrapped_ak_recovery: self.wrapped_ak_recovery.to_vec(),
         }

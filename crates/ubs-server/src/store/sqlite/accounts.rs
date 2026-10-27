@@ -9,16 +9,17 @@ use crate::store::{AccountLimits, AccountStore, Committed, LoginRow, NewAccount,
 
 impl AccountStore for SqliteStore {
     async fn prelogin(&self, login: &str) -> ApiResult<Option<(Vec<u8>, KdfParams)>> {
-        let row: Option<(Vec<u8>, i32, i32, i32)> = sqlx::query_as(
-            "SELECT kdf_salt, kdf_m_cost, kdf_t_cost, kdf_p_cost FROM accounts WHERE login = $1",
+        let row: Option<(Vec<u8>, String, i32, i32, i32)> = sqlx::query_as(
+            "SELECT kdf_salt, kdf_alg, kdf_m_cost, kdf_t_cost, kdf_p_cost FROM accounts WHERE login = $1",
         )
         .bind(login)
         .fetch_optional(&self.reader)
         .await?;
-        Ok(row.map(|(salt, m, t, p)| {
+        Ok(row.map(|(salt, alg, m, t, p)| {
             (
                 salt,
                 KdfParams {
+                    alg,
                     m_cost: m as u32,
                     t_cost: t as u32,
                     p_cost: p as u32,
@@ -61,14 +62,15 @@ impl AccountStore for SqliteStore {
             }
         }
         let inserted = sqlx::query(
-            "INSERT INTO accounts (id, login, auth_hash, kdf_salt, kdf_m_cost, kdf_t_cost, kdf_p_cost, wrapped_ak,
-                                   wrapped_ak_recovery, recovery_auth_hash, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (login) DO NOTHING",
+            "INSERT INTO accounts (id, login, auth_hash, kdf_salt, kdf_alg, kdf_m_cost, kdf_t_cost, kdf_p_cost,
+                                   wrapped_ak, wrapped_ak_recovery, recovery_auth_hash, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (login) DO NOTHING",
         )
         .bind(account.id)
         .bind(account.login)
         .bind(account.auth_hash)
         .bind(account.salt)
+        .bind(&account.kdf.alg)
         .bind(account.kdf.m_cost as i32)
         .bind(account.kdf.t_cost as i32)
         .bind(account.kdf.p_cost as i32)
@@ -245,16 +247,19 @@ pub(super) async fn account_keys(
     db: impl sqlx::SqliteExecutor<'_>,
     account_id: Uuid,
 ) -> ApiResult<AccountKeys> {
-    let (login, salt, m, t, p, wrapped_ak): (String, Vec<u8>, i32, i32, i32, Vec<u8>) = sqlx::query_as(
-        "SELECT login, kdf_salt, kdf_m_cost, kdf_t_cost, kdf_p_cost, wrapped_ak FROM accounts WHERE id = $1",
-    )
-    .bind(account_id)
-    .fetch_one(db)
-    .await?;
+    let (login, salt, alg, m, t, p, wrapped_ak): (String, Vec<u8>, String, i32, i32, i32, Vec<u8>) =
+        sqlx::query_as(
+            "SELECT login, kdf_salt, kdf_alg, kdf_m_cost, kdf_t_cost, kdf_p_cost, wrapped_ak
+             FROM accounts WHERE id = $1",
+        )
+        .bind(account_id)
+        .fetch_one(db)
+        .await?;
     Ok(AccountKeys {
         login,
         salt,
         kdf: KdfParams {
+            alg,
             m_cost: m as u32,
             t_cost: t as u32,
             p_cost: p as u32,
@@ -270,13 +275,14 @@ async fn set_passphrase(
     new: &NewPassphrase,
 ) -> ApiResult<()> {
     sqlx::query(
-        "UPDATE accounts SET auth_hash = $2, kdf_salt = $3, kdf_m_cost = $4, kdf_t_cost = $5, kdf_p_cost = $6,
-                             wrapped_ak = $7
+        "UPDATE accounts SET auth_hash = $2, kdf_salt = $3, kdf_alg = $4, kdf_m_cost = $5, kdf_t_cost = $6,
+                             kdf_p_cost = $7, wrapped_ak = $8
          WHERE id = $1",
     )
     .bind(account_id)
     .bind(auth_hash)
     .bind(&new.salt)
+    .bind(&new.kdf.alg)
     .bind(new.kdf.m_cost as i32)
     .bind(new.kdf.t_cost as i32)
     .bind(new.kdf.p_cost as i32)

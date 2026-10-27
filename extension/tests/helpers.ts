@@ -8,12 +8,12 @@ import type { Collection, Cursor, CursorStore, Incoming, Outgoing, RecordApi } f
 import { DEV_ADMIN_TOKEN } from './dev-server';
 
 /** Minimum allowed Argon2 cost, so tests that don't exercise the UI flow stay fast. */
-export const FAST_KDF = { m_cost: 19 * 1024, t_cost: 2, p_cost: 1 };
+export const FAST_KDF = { alg: 'argon2id', m_cost: 19 * 1024, t_cost: 2, p_cost: 1 };
 /**
  * What clients create accounts with. The account manager refuses anything weaker from the
  * server, so accounts it will adopt need these.
  */
-export const DEFAULT_KDF = { m_cost: 64 * 1024, t_cost: 3, p_cost: 1 };
+export const DEFAULT_KDF = { alg: 'argon2id', m_cost: 64 * 1024, t_cost: 3, p_cost: 1 };
 export const PASSPHRASE = 'correct horse battery staple';
 
 export function serverUrl(): string {
@@ -73,7 +73,7 @@ export interface TestDevice {
 /** Creates an account through the raw API and returns its first device. */
 export async function signupDevice(login = uniqueLogin(), kdf = FAST_KDF): Promise<TestDevice & { login: string }> {
   const salt = generateSalt();
-  const keys = LoginKeys.derive(PASSPHRASE, salt, kdf.m_cost, kdf.t_cost, kdf.p_cost);
+  const keys = LoginKeys.derive(PASSPHRASE, salt, kdf.alg, kdf.m_cost, kdf.t_cost, kdf.p_cost);
   const key = AccountKey.generate();
   const recovery = RecoveryKey.generate();
   const session = await new SyncClient(serverUrl()).signup({
@@ -94,7 +94,7 @@ export async function addDevice(first: { login: string }): Promise<TestDevice> {
   const client = new SyncClient(serverUrl());
   const pre = await client.prelogin(first.login);
   const salt = Uint8Array.from(atob(pre.salt), (c) => c.charCodeAt(0));
-  const keys = LoginKeys.derive(PASSPHRASE, salt, pre.kdf.m_cost, pre.kdf.t_cost, pre.kdf.p_cost);
+  const keys = LoginKeys.derive(PASSPHRASE, salt, pre.kdf.alg, pre.kdf.m_cost, pre.kdf.t_cost, pre.kdf.p_cost);
   const session = await client.login({
     login: first.login,
     auth_key: toBase64(keys.authKey()),

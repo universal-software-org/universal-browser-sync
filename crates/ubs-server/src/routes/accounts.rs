@@ -19,8 +19,10 @@ use crate::store::{AccountStore, LoginRow, NewAccount, RecoveryRow};
 const INVITE_THROTTLE_KEY: &str = "invite";
 const SALT_LEN: usize = 16;
 const AUTH_KEY_LEN: usize = 32;
-/// Envelope of a wrapped 32-byte key: version (1) + nonce (24) + key (32) + tag (16).
-const WRAPPED_KEY_LEN: usize = 73;
+/// A wrapped or sealed account key is opaque here, sized by whatever cipher
+/// clients use (73 bytes today: version, 24-byte nonce, 32-byte key, 16-byte
+/// tag). The bounds only refuse what can't be one.
+pub(crate) const WRAPPED_KEY_LEN: std::ops::RangeInclusive<usize> = 32..=1024;
 
 /// Logins are case-insensitive and trimmed.
 fn normalize_login(login: &str) -> ApiResult<String> {
@@ -34,7 +36,10 @@ fn normalize_login(login: &str) -> ApiResult<String> {
 }
 
 fn validate_kdf(kdf: &KdfParams) -> ApiResult<()> {
+    let alg = ubs_crypto::KdfAlg::parse(&kdf.alg)
+        .map_err(|_| ApiError::BadRequest("unsupported_kdf", "unknown KDF algorithm".into()))?;
     ubs_crypto::KdfParams {
+        alg,
         m_cost: kdf.m_cost,
         t_cost: kdf.t_cost,
         p_cost: kdf.p_cost,
@@ -52,7 +57,7 @@ fn validate_new_passphrase(new: &NewPassphrase) -> ApiResult<()> {
     validate_kdf(&new.kdf)?;
     if new.salt.len() != SALT_LEN
         || new.auth_key.len() != AUTH_KEY_LEN
-        || new.wrapped_ak.len() != WRAPPED_KEY_LEN
+        || !WRAPPED_KEY_LEN.contains(&new.wrapped_ak.len())
     {
         return Err(ApiError::bad_request(
             "salt, auth_key or wrapped key has the wrong length",
@@ -79,6 +84,7 @@ pub async fn prelogin(
             PreloginResponse {
                 salt: auth::fake_salt(&state.settings.server_secret, &login),
                 kdf: KdfParams {
+                    alg: d.alg.as_str().into(),
                     m_cost: d.m_cost,
                     t_cost: d.t_cost,
                     p_cost: d.p_cost,
@@ -112,8 +118,8 @@ pub async fn signup(
     validate_kdf(&req.kdf)?;
     if req.salt.len() != SALT_LEN
         || req.auth_key.len() != AUTH_KEY_LEN
-        || req.wrapped_ak.len() != WRAPPED_KEY_LEN
-        || req.wrapped_ak_recovery.len() != WRAPPED_KEY_LEN
+        || !WRAPPED_KEY_LEN.contains(&req.wrapped_ak.len())
+        || !WRAPPED_KEY_LEN.contains(&req.wrapped_ak_recovery.len())
         || req.recovery_auth_key.len() != AUTH_KEY_LEN
     {
         return Err(ApiError::bad_request(

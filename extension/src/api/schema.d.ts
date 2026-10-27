@@ -601,6 +601,11 @@ export interface components {
             message: string;
         };
         KdfParams: {
+            /**
+             * @description Which KDF, such as `argon2id`. Clients know the names; the server only
+             *     checks that it's one they know.
+             */
+            alg: string;
             /** Format: int32 */
             m_cost: number;
             /** Format: int32 */

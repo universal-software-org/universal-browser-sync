@@ -584,6 +584,7 @@ async fn invites(dbs: &Databases) {
                 login: format!("inv-{}@example.com", uuid::Uuid::new_v4().simple()),
                 salt: vec![0; 16],
                 kdf: KdfParams {
+                    alg: "argon2id".into(),
                     m_cost: 64 * 1024,
                     t_cost: 3,
                     p_cost: 1,
@@ -648,6 +649,7 @@ async fn invites_dont_reveal_logins(dbs: &Databases) {
             login: login.to_owned(),
             salt: vec![0; 16],
             kdf: KdfParams {
+                alg: "argon2id".into(),
                 m_cost: 64 * 1024,
                 t_cost: 3,
                 p_cost: 1,
@@ -1286,6 +1288,13 @@ async fn change_passphrase(dbs: &Databases) {
         Err(ClientError::Crypto(ubs_crypto::Error::WeakKdfParams))
     ));
     tampered("UPDATE accounts SET kdf_m_cost = 65536, kdf_t_cost = 3").await;
+    tampered("UPDATE accounts SET kdf_alg = 'scrypt'").await;
+    let unknown = a.change_passphrase(PASS, "new one", false).await;
+    assert!(matches!(
+        unknown,
+        Err(ClientError::Crypto(ubs_crypto::Error::UnsupportedKdf))
+    ));
+    tampered("UPDATE accounts SET kdf_alg = 'argon2id'").await;
 
     a.change_passphrase(PASS, "a brand new passphrase", false)
         .await
@@ -2328,6 +2337,7 @@ async fn signup_validation(dbs: &Databases) {
         login: "bob@example.com".into(),
         salt: vec![0; 16],
         kdf: KdfParams {
+            alg: "argon2id".into(),
             m_cost: 64 * 1024,
             t_cost: 3,
             p_cost: 1,
@@ -2343,9 +2353,20 @@ async fn signup_validation(dbs: &Databases) {
             "weak_kdf",
             SignupRequest {
                 kdf: KdfParams {
+                    alg: "argon2id".into(),
                     m_cost: 1024,
                     t_cost: 1,
                     p_cost: 1,
+                },
+                ..valid.clone()
+            },
+        ),
+        (
+            "unsupported_kdf",
+            SignupRequest {
+                kdf: KdfParams {
+                    alg: "scrypt".into(),
+                    ..valid.kdf.clone()
                 },
                 ..valid.clone()
             },
@@ -3170,6 +3191,7 @@ async fn servers_share_throttles(dbs: &Databases) {
             login: format!("inv-{}@example.com", uuid::Uuid::new_v4().simple()),
             salt: vec![0; 16],
             kdf: KdfParams {
+                alg: "argon2id".into(),
                 m_cost: 64 * 1024,
                 t_cost: 3,
                 p_cost: 1,
@@ -3696,6 +3718,7 @@ async fn permanent_invites(dbs: &Databases) {
             login: format!("perm-{}@example.com", uuid::Uuid::new_v4().simple()),
             salt: vec![0; 16],
             kdf: KdfParams {
+                alg: "argon2id".into(),
                 m_cost: 64 * 1024,
                 t_cost: 3,
                 p_cost: 1,

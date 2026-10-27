@@ -167,13 +167,14 @@ describe('recovery and passphrase changes', () => {
     const currentKeys = LoginKeys.derive(
       'another passphrase',
       fromBase64(current.salt),
+      current.kdf.alg,
       current.kdf.m_cost,
       current.kdf.t_cost,
       current.kdf.p_cost,
     );
     const salt = generateSalt();
-    const { m_cost, t_cost, p_cost } = DEFAULT_KDF;
-    const nextKeys = LoginKeys.derive('third passphrase!', salt, m_cost, t_cost, p_cost);
+    const { alg, m_cost, t_cost, p_cost } = DEFAULT_KDF;
+    const nextKeys = LoginKeys.derive('third passphrase!', salt, alg, m_cost, t_cost, p_cost);
     await client.changePassphrase(toBase64(currentKeys.authKey()), {
       salt: toBase64(salt),
       kdf: DEFAULT_KDF,

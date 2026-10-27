@@ -15,7 +15,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use ubs_crypto::pairing::{PairingChannel, PairingCode, PairingKeypair, Role};
 use ubs_crypto::{
-    AccountKey, FileKey, KdfParams as CryptoKdf, LoginKeys, RecoveryKey, derive_login_keys,
+    AccountKey, FileKey, KdfAlg, KdfParams as CryptoKdf, LoginKeys, RecoveryKey, derive_login_keys,
     generate_salt,
 };
 use ubs_proto::*;
@@ -582,11 +582,7 @@ impl Session {
             .signup(&SignupRequest {
                 login: login.into(),
                 salt: salt.to_vec(),
-                kdf: KdfParams {
-                    m_cost: kdf.m_cost,
-                    t_cost: kdf.t_cost,
-                    p_cost: kdf.p_cost,
-                },
+                kdf: wire_kdf(&kdf),
                 auth_key: keys.auth_key.to_vec(),
                 wrapped_ak: keys.kek.wrap(&account_key),
                 wrapped_ak_recovery: recovery.kek().wrap(&account_key),
@@ -612,11 +608,7 @@ impl Session {
         device: DeviceMeta,
     ) -> Result<Session> {
         let pre = client.prelogin(login).await?;
-        let kdf = CryptoKdf {
-            m_cost: pre.kdf.m_cost,
-            t_cost: pre.kdf.t_cost,
-            p_cost: pre.kdf.p_cost,
-        };
+        let kdf = crypto_kdf(&pre.kdf)?;
         // Refuse parameters a malicious server weakened to make the auth key cheaper to crack.
         kdf.validate_for_login()?;
         let keys = derive_login_keys(passphrase.as_bytes(), &pre.salt, &kdf)?;
@@ -716,11 +708,7 @@ impl Session {
     /// parameters or a salt the server swapped in.
     async fn prove_login_keys(&self, passphrase: &str) -> Result<LoginKeys> {
         let keys = self.client.me().await?;
-        let kdf = CryptoKdf {
-            m_cost: keys.kdf.m_cost,
-            t_cost: keys.kdf.t_cost,
-            p_cost: keys.kdf.p_cost,
-        };
+        let kdf = crypto_kdf(&keys.kdf)?;
         kdf.validate_for_login()?;
         let login_keys = derive_login_keys(passphrase.as_bytes(), &keys.salt, &kdf)?;
         match login_keys.kek.unwrap(&keys.wrapped_ak) {
@@ -1068,6 +1056,24 @@ impl Session {
     }
 }
 
+fn wire_kdf(kdf: &CryptoKdf) -> KdfParams {
+    KdfParams {
+        alg: kdf.alg.as_str().into(),
+        m_cost: kdf.m_cost,
+        t_cost: kdf.t_cost,
+        p_cost: kdf.p_cost,
+    }
+}
+
+fn crypto_kdf(kdf: &KdfParams) -> Result<CryptoKdf> {
+    Ok(CryptoKdf {
+        alg: KdfAlg::parse(&kdf.alg)?,
+        m_cost: kdf.m_cost,
+        t_cost: kdf.t_cost,
+        p_cost: kdf.p_cost,
+    })
+}
+
 /// Fresh salt, KDF parameters and wraps for `passphrase`.
 fn new_passphrase_material(account_key: &AccountKey, passphrase: &str) -> Result<NewPassphrase> {
     let kdf = CryptoKdf::default();
@@ -1075,11 +1081,7 @@ fn new_passphrase_material(account_key: &AccountKey, passphrase: &str) -> Result
     let keys = derive_login_keys(passphrase.as_bytes(), &salt, &kdf)?;
     Ok(NewPassphrase {
         salt: salt.to_vec(),
-        kdf: KdfParams {
-            m_cost: kdf.m_cost,
-            t_cost: kdf.t_cost,
-            p_cost: kdf.p_cost,
-        },
+        kdf: wire_kdf(&kdf),
         auth_key: keys.auth_key.to_vec(),
         wrapped_ak: keys.kek.wrap(account_key),
     })

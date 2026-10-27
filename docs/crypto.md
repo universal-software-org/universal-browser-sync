@@ -21,6 +21,10 @@ stored: wrapped_ak_recovery = seal(recovery kek, AK)
 AK ──HKDF("ubs/v1/coll/" ‖ name)──► 64 bytes = collection encryption key ‖ collection MAC key
 ```
 
+- **KDF algorithm.** Each account stores which KDF it uses (`alg`, today
+  always `argon2id`) beside its costs, so another can be added without
+  guessing which accounts use which. Clients refuse names they don't know, and
+  at login any algorithm other than the current default.
 - **KDF downgrade protection.** The server hands the salt and Argon2
   parameters back at login and after a passphrase change elsewhere. Every
   client creates accounts at the defaults (m=64 MiB, t=3, p=1), so clients

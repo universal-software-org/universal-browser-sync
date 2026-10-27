@@ -99,7 +99,7 @@ describe('AccountManager', () => {
       account.refreshKeys({
         ...keys,
         salt: toBase64(new Uint8Array(16)),
-        kdf: { m_cost: 19456, t_cost: 2, p_cost: 1 },
+        kdf: { alg: 'argon2id', m_cost: 19456, t_cost: 2, p_cost: 1 },
       }),
     ).rejects.toThrow();
     expect(await accountItem.getValue()).toEqual(stored);
@@ -171,7 +171,11 @@ describe('AccountManager', () => {
   });
 
   it('refuses KDF parameters a server weakened', () => {
-    expect(() => LoginKeys.derive('pw', new Uint8Array(16), 1024, 1, 1)).toThrow(/minimum/);
+    expect(() => LoginKeys.derive('pw', new Uint8Array(16), 'argon2id', 1024, 1, 1)).toThrow(/minimum/);
+  });
+
+  it('refuses a KDF it does not know', () => {
+    expect(() => LoginKeys.derive('pw', new Uint8Array(16), 'scrypt', 64 * 1024, 3, 1)).toThrow(/unsupported KDF/);
   });
 });
 

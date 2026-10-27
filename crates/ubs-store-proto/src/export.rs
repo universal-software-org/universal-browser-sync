@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// The version of [`AccountExport`] written now. Importers refuse others.
-pub const EXPORT_FORMAT: u16 = 2;
+pub const EXPORT_FORMAT: u16 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountExport {
@@ -33,6 +33,7 @@ pub struct Account {
     pub recovery_auth_hash: String,
     #[serde(with = "serde_bytes")]
     pub kdf_salt: Vec<u8>,
+    pub kdf_alg: String,
     pub kdf_m_cost: i64,
     pub kdf_t_cost: i64,
     pub kdf_p_cost: i64,
@@ -107,6 +108,7 @@ mod tests {
                 auth_hash: "$argon2id$...".into(),
                 recovery_auth_hash: "$argon2id$...".into(),
                 kdf_salt: vec![1; 16],
+                kdf_alg: "argon2id".into(),
                 kdf_m_cost: 65536,
                 kdf_t_cost: 3,
                 kdf_p_cost: 1,

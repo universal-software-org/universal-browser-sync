@@ -1,5 +1,5 @@
 use ubs_crypto::pairing::{PairingCode, PairingKeypair, Role};
-use ubs_crypto::{AccountKey, Error, FileKey, KdfParams, RecoveryKey, derive_login_keys};
+use ubs_crypto::{AccountKey, Error, FileKey, KdfAlg, KdfParams, RecoveryKey, derive_login_keys};
 
 const SALT: [u8; 16] = *b"0123456789abcdef";
 
@@ -50,6 +50,13 @@ fn weak_or_absurd_kdf_params_are_rejected() {
         );
     }
     assert!(KdfParams::default().validate().is_ok());
+}
+
+#[test]
+fn kdf_algorithms_are_named() {
+    assert_eq!(KdfAlg::parse("argon2id"), Ok(KdfAlg::Argon2id));
+    assert_eq!(KdfAlg::Argon2id.as_str(), "argon2id");
+    assert_eq!(KdfAlg::parse("scrypt"), Err(Error::UnsupportedKdf));
 }
 
 #[test]

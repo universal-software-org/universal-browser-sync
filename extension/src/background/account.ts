@@ -10,6 +10,7 @@ import {
   AccountKey,
   LoginKeys,
   RecoveryKey,
+  defaultKdfAlg,
   defaultKdfParams,
   generateSalt,
   initCrypto,
@@ -43,11 +44,22 @@ export class NotUnlockedError extends Error {
   }
 }
 
+/** The KDF new accounts and passphrases use. */
+function defaultKdf(): KdfParams {
+  const [m_cost = 0, t_cost = 0, p_cost = 0] = defaultKdfParams();
+  return { alg: defaultKdfAlg(), m_cost, t_cost, p_cost };
+}
+
+// Every client creates accounts at the default parameters, so anything weaker came from a
+// server wanting an auth key that is cheaper to crack.
+function validateLoginKdf(kdf: KdfParams): void {
+  validateLoginKdfParams(kdf.alg, kdf.m_cost, kdf.t_cost, kdf.p_cost);
+}
+
 function deriveKeys(passphrase: string, salt: Uint8Array, kdf: KdfParams): LoginKeys {
-  // Every client creates accounts at the default parameters, so anything weaker came from a
-  // server wanting an auth key that is cheaper to crack. This covers every path, not just login.
-  validateLoginKdfParams(kdf.m_cost, kdf.t_cost, kdf.p_cost);
-  return LoginKeys.derive(passphrase, salt, kdf.m_cost, kdf.t_cost, kdf.p_cost);
+  // This covers every path, not just login.
+  validateLoginKdf(kdf);
+  return LoginKeys.derive(passphrase, salt, kdf.alg, kdf.m_cost, kdf.t_cost, kdf.p_cost);
 }
 
 /**
@@ -97,8 +109,7 @@ function newPassphraseMaterial(
   accountKey: AccountKey,
   passphrase: string,
 ): { material: NewPassphrase; salt: Uint8Array } {
-  const [m_cost = 0, t_cost = 0, p_cost = 0] = defaultKdfParams();
-  const kdf = { m_cost, t_cost, p_cost };
+  const kdf = defaultKdf();
   const salt = generateSalt();
   const keys = deriveKeys(passphrase, salt, kdf);
   try {
@@ -154,8 +165,7 @@ export class AccountManager {
   async signup(c: Credentials): Promise<string> {
     await initCrypto();
     const serverUrl = normalizeServerUrl(c.serverUrl);
-    const [m_cost = 0, t_cost = 0, p_cost = 0] = defaultKdfParams();
-    const kdf = { m_cost, t_cost, p_cost };
+    const kdf = defaultKdf();
     const salt = generateSalt();
     const keys = deriveKeys(c.passphrase, salt, kdf);
     const accountKey = AccountKey.generate();
@@ -272,7 +282,7 @@ export class AccountManager {
     const account = await accountItem.getValue();
     if (!account) return;
     if (account.salt === keys.salt && account.wrappedAk === keys.wrapped_ak) return;
-    validateLoginKdfParams(keys.kdf.m_cost, keys.kdf.t_cost, keys.kdf.p_cost);
+    validateLoginKdf(keys.kdf);
     await this.updateAccount(account.deviceToken, { salt: keys.salt, kdf: keys.kdf, wrappedAk: keys.wrapped_ak });
   }
 
@@ -285,7 +295,7 @@ export class AccountManager {
     accountKey: AccountKey,
   ): Promise<void> {
     const url = normalizeServerUrl(serverUrl);
-    validateLoginKdfParams(keys.kdf.m_cost, keys.kdf.t_cost, keys.kdf.p_cost);
+    validateLoginKdf(keys.kdf);
     await this.store(
       { serverUrl: url, login: keys.login, deviceName, kdf: keys.kdf, salt: fromBase64(keys.salt), session },
       accountKey,
