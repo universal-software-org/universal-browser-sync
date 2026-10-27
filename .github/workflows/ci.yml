@@ -74,5 +74,6 @@ jobs:
       - run: npm test
       - run: npm run api:check
       - run: npx playwright install --with-deps chromium
+      - run: npx puppeteer browsers install firefox
       - run: npm run test:e2e
       - run: npm run build

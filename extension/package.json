@@ -13,7 +13,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "postinstall": "wxt prepare",
-    "test:e2e": "npm run -s wasm && wxt build --mode e2e && playwright test",
+    "test:e2e": "npm run -s wasm && wxt build --mode e2e && wxt build -b firefox --mv3 --mode e2e && playwright test",
     "store:screenshots": "npm run -s wasm && wxt build --mode e2e && UBS_STORE_SHOTS=1 playwright test e2e/store",
     "api:gen": "cargo run -q -p ubs-server -- openapi > src/api/openapi.json && openapi-typescript src/api/openapi.json -o src/api/schema.d.ts",
     "api:check": "npm run api:gen && git diff --exit-code -- src/api/openapi.json src/api/schema.d.ts",
@@ -28,6 +28,7 @@
     "fake-indexeddb": "^6.2.6",
     "openapi-typescript": "^7.13.0",
     "prettier": "3.9.9",
+    "puppeteer": "^25.16.0",
     "typescript": "~5.9",
     "vitest": "^5.0.5",
     "wxt": "^0.21.4"

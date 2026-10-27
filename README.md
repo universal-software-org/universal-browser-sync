@@ -144,7 +144,8 @@ npm run dev:server        # local server on http://localhost:8080 (data in targe
 npm run dev               # Chrome with the extension loaded; `npm run dev:firefox` for Firefox
 npm test                  # extension tests against a throwaway server
 npx playwright install --with-deps chromium
-npm run test:e2e          # real Chromium against the server and the Rust CLI
+npx puppeteer browsers install firefox
+npm run test:e2e          # real Chromium and Firefox against the server and the Rust CLI
 npm run api:check         # fails if the TypeScript API types are stale
 npm run build             # .output/chrome-mv3 and .output/firefox-mv3
 ```
