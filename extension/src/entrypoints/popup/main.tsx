@@ -6,6 +6,7 @@ import { browser, type Browser } from 'wxt/browser';
 import { isSyncableUrl } from '@/collections/tabs';
 import type { DeviceInfo } from '@/lib/device-meta';
 import { type SignedInStatus, type Status, send } from '@/lib/messages';
+import { isAndroid } from '@/lib/platform';
 import { isInsecureServer } from '@/lib/server-url';
 import {
   type ShareEntry,
@@ -242,4 +243,5 @@ function sentLabel(name: string, entry: ShareEntry | undefined): string {
   }
 }
 
+void isAndroid().then((android) => document.documentElement.classList.toggle('android', android));
 render(<Popup />, document.querySelector<HTMLElement>('#app')!);

@@ -12,6 +12,12 @@
         max-height: 560px;
         overflow-x: hidden;
       }
+      /* Firefox for Android shows the popup as a page of its own, not a panel sized by the body: fill the screen. */
+      html.android body {
+        width: auto;
+        min-width: 0;
+        max-height: none;
+      }
       #app {
         padding: 12px;
       }
