@@ -70,8 +70,11 @@ as `nobody:users`, who own appdata. Without it the image's own user
 repository `ghcr.io/ke-d/universal-browser-sync:latest`, extra parameters
 `--user 99:100`, a port from 8787 to container port 8080, a path from
 `/mnt/user/appdata/ubs-server` to `/data`, and the variable
-`UBS_SERVER_SECRET`, plus `UBS_REGISTRATION` and `UBS_TRUST_PROXY=true` as
-needed (see [Configuration](#configuration)).
+`UBS_SERVER_SECRET`, plus `UBS_REGISTRATION` as needed (see
+[Configuration](#configuration)). Leave `UBS_TRUST_PROXY` off unless the proxy
+or tunnel is the only thing that can reach port 8787: Unraid publishes it to
+the whole network, and with it on, anyone there could pick their own
+rate-limit address.
 
 Run admin commands from the container's **Console** (`ubs-server admin
 create-invite`, for example). The appdata backup plugin stops the container
