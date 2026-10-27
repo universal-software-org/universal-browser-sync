@@ -1,5 +1,5 @@
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -108,13 +108,33 @@ enum AdminCommand {
         #[arg(long)]
         cell: String,
     },
-    /// Take a backup now, as the server does every UBS_BACKUP_EVERY_HOURS.
+    /// Take, list and restore backups of the database.
     Backup {
-        #[arg(long, env = "UBS_BACKUP_DIR")]
-        dir: PathBuf,
+        /// Where the backups are (UBS_BACKUP_DIR, as the server uses).
+        #[arg(long, env = "UBS_BACKUP_DIR", global = true)]
+        dir: Option<PathBuf>,
+        #[command(subcommand)]
+        command: BackupCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum BackupCommand {
+    /// Take a backup now, as the server does every UBS_BACKUP_EVERY_HOURS.
+    Create {
         /// Backups to keep in the directory, this one included.
         #[arg(long, env = "UBS_BACKUP_KEEP", default_value_t = 14)]
         keep: usize,
+    },
+    /// List the backups, newest first.
+    List,
+    /// Replace the database with a backup. Stop the server first: this
+    /// refuses while one runs. The replaced database is kept beside it, and
+    /// every account starts a new sync epoch, so devices upload what the
+    /// backup lacks.
+    Restore {
+        /// `latest`, a name from `list`, or the path of any copy of the database.
+        backup: String,
     },
 }
 
@@ -142,7 +162,7 @@ struct StoreServeArgs {
     store_token: String,
     #[arg(long, env = "UBS_DB_READERS", default_value_t = 8)]
     db_readers: u32,
-    /// Back up the database into this directory (see `admin backup`). Unset: no backups.
+    /// Back up the database into this directory (see `admin backup create`). Unset: no backups.
     #[arg(long, env = "UBS_BACKUP_DIR")]
     backup_dir: Option<PathBuf>,
     #[arg(long, env = "UBS_BACKUP_EVERY_HOURS", default_value_t = 24)]
@@ -235,7 +255,7 @@ struct ServeArgs {
     /// Connections reading the database at once. Writes go through one more.
     #[arg(long, env = "UBS_DB_READERS", default_value_t = 8)]
     db_readers: u32,
-    /// Back up the database into this directory (see `admin backup`). Unset: no backups.
+    /// Back up the database into this directory (see `admin backup create`). Unset: no backups.
     #[arg(long, env = "UBS_BACKUP_DIR")]
     backup_dir: Option<PathBuf>,
     #[arg(long, env = "UBS_BACKUP_EVERY_HOURS", default_value_t = 24)]
@@ -262,14 +282,68 @@ async fn main() -> anyhow::Result<()> {
             database,
             server_secret,
             command,
-        } => {
-            if let AdminCommand::GenerateInviteCode = command {
+        } => match command {
+            AdminCommand::GenerateInviteCode => {
                 println!("{}", admin::new_invite_code(admin::PERMANENT_CODE_LEN));
-                return Ok(());
+                Ok(())
             }
-            run_admin(&Store::connect(&database, 2).await?, server_secret, command).await
+            AdminCommand::Backup { dir, command } => {
+                run_backup(&database, dir.as_deref(), command).await
+            }
+            command => {
+                run_admin(&Store::connect(&database, 2).await?, server_secret, command).await
+            }
+        },
+    }
+}
+
+/// Opens the database only to back it up: listing needs none, and a restore
+/// replaces it.
+async fn run_backup(
+    database: &Path,
+    dir: Option<&Path>,
+    command: BackupCommand,
+) -> anyhow::Result<()> {
+    let need_dir = || dir.context("set UBS_BACKUP_DIR or --dir");
+    match command {
+        BackupCommand::Create { keep } => {
+            let db = Store::connect(database, 2).await?;
+            println!("{}", backup::run(&db, need_dir()?, keep).await?.display());
+        }
+        BackupCommand::List => {
+            let dir = need_dir()?;
+            let backups =
+                backup::list(dir).with_context(|| format!("reading {}", dir.display()))?;
+            println!("{:<26} {:<23} {:>10} {:>6}", "name", "taken", "MiB", "age");
+            for path in backups.iter().rev() {
+                let meta = std::fs::metadata(path)?;
+                let age = meta.modified()?.elapsed().unwrap_or_default().as_secs();
+                println!(
+                    "{:<26} {:<23} {:>10.1} {:>6}",
+                    path.file_name().unwrap_or_default().to_string_lossy(),
+                    backup::taken_at(path).unwrap_or_default(),
+                    meta.len() as f64 / 1048576.0,
+                    match age {
+                        ..3600 => format!("{}m", age / 60),
+                        3600..86_400 => format!("{}h", age / 3600),
+                        _ => format!("{}d", age / 86_400),
+                    }
+                );
+            }
+        }
+        BackupCommand::Restore { backup: which } => {
+            let source = backup::resolve(dir, &which)?;
+            let restored = backup::restore(database, &source).await?;
+            println!("restored {} to {}", source.display(), database.display());
+            if let Some(previous) = restored.previous {
+                println!(
+                    "the database it replaced is now {}: delete it once the server works",
+                    previous.display()
+                );
+            }
         }
     }
+    Ok(())
 }
 
 /// A limit given on the command line: absent keeps it, `default` resets it.
@@ -371,9 +445,7 @@ async fn run_admin(
         }
         AdminCommand::ImportAccount { file } => admin::import_account(db, &file).await?,
         AdminCommand::MarkMoved { login, cell } => admin::mark_moved(db, &login, &cell).await?,
-        AdminCommand::Backup { dir, keep } => {
-            println!("{}", backup::run(db, &dir, keep).await?.display());
-        }
+        AdminCommand::Backup { .. } => unreachable!("handled by run_backup"),
     }
     Ok(())
 }

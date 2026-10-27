@@ -128,8 +128,10 @@ ubs-server admin set-limits alice@example.com --quota-mib 500 --deny "" --retent
                                                      # each takes `default` too; left out, it stays
 ubs-server admin delete-account alice@example.com
 ubs-server admin purge                               # run the hourly cleanup now
-ubs-server admin backup                              # back up now, into UBS_BACKUP_DIR
-ubs-server admin restored [--account <login>]        # after some restores; see Backups
+ubs-server admin backup create                       # back up now, into UBS_BACKUP_DIR
+ubs-server admin backup list                         # the backups there, newest first
+ubs-server admin backup restore latest               # with the server stopped; see Restoring
+ubs-server admin restored [--account <login>]        # after other restores; see Restoring
 ubs-server admin freeze-account alice@example.com    # see Moving an account
 ubs-server admin export-account alice@example.com --out alice.cbor
 ubs-server admin import-account alice.cbor
@@ -207,7 +209,7 @@ database into that directory when it starts and then every
 `UBS_BACKUP_EVERY_HOURS` (default 24), as `ubs-<UTC time>.db`. It keeps the
 newest `UBS_BACKUP_KEEP` (default 14) and logs a line for each. Each backup is
 a complete SQLite database, made without stopping writes. To take one now, run
-`ubs-server admin backup`.
+`ubs-server admin backup create`; `admin backup list` shows them all.
 
 Backups leave out `ubs.db-files`, the files on their way between devices.
 They are kept for days at most; after a restore, files sent before it can't
@@ -220,24 +222,35 @@ server keeps recent writes in `ubs.db-wal` beside it.
 
 ### Restoring
 
-Stop the server, put the backup in place of the database, and start it:
+Stop the server, restore a backup, and start it again:
 
 ```sh
 docker compose stop server
-rm -f data/ubs.db data/ubs.db-wal data/ubs.db-shm
-cp data/backups/ubs-<time>.db data/ubs.db
+docker compose run --rm server admin backup list      # pick one, or take the newest:
+docker compose run --rm server admin backup restore latest
 docker compose start server
 ```
 
-Migrations run when the server starts, so a backup from an older version comes
-up to date.
+On Unraid, stop the container, then in the Unraid terminal:
+
+```sh
+docker run --rm --user 99:100 -v /mnt/user/appdata/ubs-server:/data \
+  ghcr.io/ke-d/universal-browser-sync:latest admin backup restore latest
+```
+
+`restore` takes `latest`, a name from `list`, or the path of any copy of the
+database. It refuses while a server runs on the database (the server holds
+`ubs.db.lock`), checks that the copy is a UBS database, and moves the database
+it replaces aside as `ubs.db.before-restore-<time>`; delete that once the
+server works. Migrations run when the server starts, so a backup from an older
+version comes up to date.
 
 A restore puts back the state at the time of the backup, and devices that
 synced after it hold changes the server lost. To find them, devices watch
-their account's _sync epoch_, which changes on every restore. The server's
-backups are marked as backups, and a server started on one gives every account
-a new epoch. For anything else (a copy of `ubs.db`, a disk snapshot), start new
-epochs yourself before starting the server again:
+their account's _sync epoch_, which changes on every restore: a server started
+on a restored database gives every account a new epoch. Only when you put a
+database back another way (a disk snapshot, a file copied in by hand) start
+new epochs yourself before starting the server again:
 
 ```sh
 docker compose run --rm server admin restored
@@ -316,8 +329,9 @@ How many users one server holds, what runs out first and what to tune is in
   invites, moved accounts' old tokens after 90 days, and bookmark tombstones
   older than 90 days.
 - **Backups**: the server's own (see [Backups](#backups)), copied off the
-  machine. After restoring anything else, run `ubs-server admin restored`
-  before the server starts.
+  machine, restored with `ubs-server admin backup restore`. After putting a
+  database back any other way, run `ubs-server admin restored` before the
+  server starts.
 - **Metrics** (`UBS_METRICS_BIND`): response counts by status class,
   rate-limited requests, uploads, commands, sign-ups, open push connections,
   and totals of accounts, devices and stored bytes. No per-user labels.

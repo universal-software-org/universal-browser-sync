@@ -16,6 +16,7 @@ mod pairing;
 mod records;
 mod throttle;
 
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -53,6 +54,8 @@ pub struct SqliteStore {
     throttle: Arc<rules::Throttle>,
     /// Where the chunks of files in transit are kept: `<database>-files`.
     files: Arc<Path>,
+    /// A serving process's shared lock on [`lock_path`], held while it runs.
+    _serving: Option<Arc<File>>,
 }
 
 impl SqliteStore {
@@ -60,11 +63,7 @@ impl SqliteStore {
     /// with `readers` read-only connections.
     pub async fn connect(path: impl AsRef<Path>, readers: u32) -> anyhow::Result<Self> {
         let path = path.as_ref();
-        check_writable(
-            path.parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(Path::new(".")),
-        )?;
+        check_writable(parent_dir(path))?;
         let options = SqliteConnectOptions::new()
             .filename(path)
             .journal_mode(SqliteJournalMode::Wal)
@@ -100,12 +99,36 @@ impl SqliteStore {
             reader,
             throttle: Arc::default(),
             files: files_dir(path).into(),
+            _serving: None,
         };
         if store.start_sync_epoch(false).await? {
             tracing::info!(
                 "started new sync epochs: a new database, or one restored from a backup"
             );
         }
+        Ok(store)
+    }
+
+    /// Opens the database at `path` for a server to serve from: as
+    /// [`SqliteStore::connect`], holding a shared lock on [`lock_path`] for as
+    /// long as the store lives, so a restore can't replace the file under it.
+    pub async fn connect_to_serve(path: impl AsRef<Path>, readers: u32) -> anyhow::Result<Self> {
+        let path = path.as_ref();
+        check_writable(parent_dir(path))?;
+        let lock_path = lock_path(path);
+        let lock = File::create(&lock_path)
+            .with_context(|| format!("creating {}", lock_path.display()))?;
+        match lock.try_lock_shared() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                anyhow::bail!("a backup is being restored into {}", path.display())
+            }
+            Err(TryLockError::Error(e)) => {
+                return Err(e).with_context(|| format!("locking {}", lock_path.display()));
+            }
+        }
+        let mut store = SqliteStore::connect(path, readers).await?;
+        store._serving = Some(Arc::new(lock));
         Ok(store)
     }
 
@@ -190,6 +213,21 @@ impl SqliteStore {
 /// The share of the database file that must be free pages for a server's
 /// start to compact it.
 pub const COMPACT_FREE_SHARE: f64 = 0.25;
+
+/// The file beside the database at `path` that serving processes hold a
+/// shared lock on, and a restore an exclusive one: `<database>.lock`.
+pub fn lock_path(path: &Path) -> PathBuf {
+    let mut lock = path.as_os_str().to_owned();
+    lock.push(".lock");
+    lock.into()
+}
+
+/// The directory the database at `path` is in.
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
 
 /// The directory beside the database at `path` that holds file chunks.
 pub fn files_dir(path: &Path) -> PathBuf {

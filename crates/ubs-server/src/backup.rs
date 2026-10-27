@@ -3,13 +3,18 @@
 //! Each is a complete SQLite database named `ubs-<UTC time>.db`, marked as a
 //! backup: a server started on a restored one gives every account a new sync
 //! epoch, and devices upload what the backup lacks.
+//!
+//! [`restore`] puts one back, while no server runs on the database.
 
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use anyhow::Context;
+use sqlx::Connection;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
-use crate::store::Store;
+use crate::store::{Store, lock_path};
 
 const PREFIX: &str = "ubs-";
 const SUFFIX: &str = ".db";
@@ -73,8 +78,161 @@ fn create_private(path: &Path) -> std::io::Result<()> {
     options.open(path).map(drop)
 }
 
+/// The backup `which` names: `latest`, a backup in `dir` by name (with or
+/// without `ubs-` and `.db`), or the path of any copy of a database.
+pub fn resolve(dir: Option<&Path>, which: &str) -> anyhow::Result<PathBuf> {
+    if which.contains('/') || which.contains(std::path::MAIN_SEPARATOR) {
+        return Ok(PathBuf::from(which));
+    }
+    let dir = dir.context("set UBS_BACKUP_DIR or --dir, or give the backup's path")?;
+    let backups = list(dir).with_context(|| format!("reading {}", dir.display()))?;
+    if which == "latest" {
+        return backups
+            .last()
+            .cloned()
+            .with_context(|| format!("no backups in {}", dir.display()));
+    }
+    let stem = which.trim_start_matches(PREFIX).trim_end_matches(SUFFIX);
+    let name = format!("{PREFIX}{stem}{SUFFIX}");
+    backups
+        .into_iter()
+        .find(|p| p.file_name().is_some_and(|n| n == name.as_str()))
+        .with_context(|| {
+            format!(
+                "no backup {name} in {}; `admin backup list` shows them",
+                dir.display()
+            )
+        })
+}
+
+/// What [`restore`] did.
+pub struct Restored {
+    /// Where the database that was replaced now is, if there was one.
+    pub previous: Option<PathBuf>,
+}
+
+/// Replaces the database at `database` with a copy of `source`, which must
+/// be a UBS database. Refuses while a server runs on it (one holds a lock on
+/// [`lock_path`]). The database it replaces is renamed aside, not deleted.
+///
+/// The copy is marked as a backup whether or not `source` was, so a server
+/// started on it gives every account a new sync epoch.
+pub async fn restore(database: &Path, source: &Path) -> anyhow::Result<Restored> {
+    let lock_path = lock_path(database);
+    let lock =
+        File::create(&lock_path).with_context(|| format!("creating {}", lock_path.display()))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => anyhow::bail!(
+            "a server is running on {} (it holds {}): stop it first",
+            database.display(),
+            lock_path.display()
+        ),
+        Err(TryLockError::Error(e)) => {
+            return Err(e).with_context(|| format!("locking {}", lock_path.display()));
+        }
+    }
+
+    let tmp = with_suffix(database, ".restoring");
+    let prepared = prepare(source, &tmp).await;
+    if prepared.is_err() {
+        for leftover in [
+            tmp.clone(),
+            with_suffix(&tmp, "-wal"),
+            with_suffix(&tmp, "-shm"),
+        ] {
+            let _ = std::fs::remove_file(leftover);
+        }
+    }
+    prepared?;
+
+    let previous = if database.exists() {
+        let aside = with_suffix(
+            database,
+            &format!(".before-restore-{}", timestamp(SystemTime::now())),
+        );
+        // The log goes with it, so the pair still opens with all it held.
+        let wal = with_suffix(database, "-wal");
+        if wal.exists() {
+            std::fs::rename(&wal, with_suffix(&aside, "-wal"))
+                .with_context(|| format!("moving {} aside", wal.display()))?;
+        }
+        std::fs::rename(database, &aside)
+            .with_context(|| format!("moving {} aside", database.display()))?;
+        Some(aside)
+    } else {
+        None
+    };
+    let _ = std::fs::remove_file(with_suffix(database, "-shm"));
+    std::fs::rename(&tmp, database)
+        .with_context(|| format!("moving the copy to {}", database.display()))?;
+    Ok(Restored { previous })
+}
+
+/// Copies `source` to `tmp`, checks it is a UBS database and marks it as a
+/// backup.
+async fn prepare(source: &Path, tmp: &Path) -> anyhow::Result<()> {
+    let _ = std::fs::remove_file(tmp);
+    create_private(tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    let mut from = File::open(source).with_context(|| format!("opening {}", source.display()))?;
+    let mut to = std::fs::OpenOptions::new().write(true).open(tmp)?;
+    std::io::copy(&mut from, &mut to)
+        .with_context(|| format!("copying {} to {}", source.display(), tmp.display()))?;
+    drop(to);
+
+    // Checked on the copy, so the source is only ever read.
+    let not_ubs = || format!("{} is not a UBS database", source.display());
+    let mut copy = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(tmp))
+        .await
+        .with_context(not_ubs)?;
+    let check: String = sqlx::query_scalar("PRAGMA quick_check")
+        .fetch_one(&mut copy)
+        .await
+        .with_context(not_ubs)?;
+    anyhow::ensure!(check == "ok", "{} is damaged: {check}", source.display());
+    let marker: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'restore_marker'",
+    )
+    .fetch_one(&mut copy)
+    .await?;
+    anyhow::ensure!(marker == 1, not_ubs());
+    sqlx::query("DELETE FROM restore_marker")
+        .execute(&mut copy)
+        .await?;
+    copy.close().await?;
+    File::open(tmp)?.sync_all()?;
+    Ok(())
+}
+
+/// `path` with `suffix` added to its file name.
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+/// When the backup at `path` was taken, from its name: `2026-10-27 04:00:00 UTC`.
+pub fn taken_at(path: &Path) -> Option<String> {
+    let t = path
+        .file_name()?
+        .to_str()?
+        .strip_prefix(PREFIX)?
+        .strip_suffix(SUFFIX)?;
+    (t.len() == 16 && t.is_ascii()).then(|| {
+        format!(
+            "{}-{}-{} {}:{}:{} UTC",
+            &t[0..4],
+            &t[4..6],
+            &t[6..8],
+            &t[9..11],
+            &t[11..13],
+            &t[13..15]
+        )
+    })
+}
+
 /// The backups in `dir`, oldest first (the names sort by time).
-fn list(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+pub fn list(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut backups: Vec<PathBuf> = std::fs::read_dir(dir)?
         .filter_map(|entry| entry.ok().map(|e| e.path()))
         .filter(|p| {
@@ -142,6 +300,170 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::SqliteStore;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ubs-{name}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    async fn open(path: &Path) -> SqliteConnection {
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(path))
+            .await
+            .unwrap()
+    }
+
+    async fn count(path: &Path, table: &str) -> i64 {
+        let mut db = open(path).await;
+        let n = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+        n
+    }
+
+    /// A database with `notes` rows in a table of its own, and a backup taken
+    /// after the first.
+    async fn database_and_backup(dir: &Path, notes: usize) -> (PathBuf, PathBuf) {
+        let path = dir.join("ubs.db");
+        let store = SqliteStore::connect(&path, 1).await.unwrap();
+        let note = || sqlx::query("INSERT INTO notes VALUES (1)").execute(store.pool());
+        sqlx::query("CREATE TABLE notes (n INTEGER)")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        note().await.unwrap();
+        let backup = run(&Store::Sqlite(store.clone()), &dir.join("backups"), 14)
+            .await
+            .unwrap();
+        for _ in 1..notes {
+            note().await.unwrap();
+        }
+        store.close().await;
+        (path, backup)
+    }
+
+    #[tokio::test]
+    async fn restore_replaces_the_database_and_keeps_the_old_one() {
+        let dir = temp_dir("restore");
+        let (path, _) = database_and_backup(&dir, 2).await;
+        let latest = resolve(Some(&dir.join("backups")), "latest").unwrap();
+        let restored = restore(&path, &latest).await.unwrap();
+
+        assert_eq!(count(&path, "notes").await, 1);
+        // Marked as a backup: a server started on it starts new epochs.
+        assert_eq!(count(&path, "restore_marker").await, 0);
+        let previous = restored.previous.unwrap();
+        assert!(
+            previous
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("ubs.db.before-restore-")
+        );
+        assert_eq!(count(&previous, "notes").await, 2);
+        assert!(!with_suffix(&path, ".restoring").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn restore_marks_a_plain_copy_as_a_backup() {
+        let dir = temp_dir("restore-copy");
+        let (path, backup) = database_and_backup(&dir, 1).await;
+        let copy = dir.join("copy.db");
+        std::fs::copy(&backup, &copy).unwrap();
+        let mut db = open(&copy).await;
+        sqlx::query("INSERT INTO restore_marker (only_row) VALUES (1)")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+
+        restore(&path, &copy).await.unwrap();
+        assert_eq!(count(&path, "restore_marker").await, 0);
+        // The source is left as it was.
+        assert_eq!(count(&copy, "restore_marker").await, 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn restore_refuses_while_a_server_runs() {
+        let dir = temp_dir("restore-running");
+        let (path, backup) = database_and_backup(&dir, 2).await;
+        let server = Store::open_to_serve(&path, 1).await.unwrap();
+
+        let err = restore(&path, &backup).await.err().unwrap();
+        assert!(err.to_string().contains("stop it first"), "{err:#}");
+        assert_eq!(count(&path, "notes").await, 2);
+        server.close().await;
+        drop(server);
+
+        restore(&path, &backup).await.unwrap();
+        assert_eq!(count(&path, "notes").await, 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn restore_refuses_what_is_not_a_ubs_database() {
+        let dir = temp_dir("restore-foreign");
+        let (path, _) = database_and_backup(&dir, 2).await;
+        let junk = dir.join("junk.db");
+        std::fs::write(&junk, vec![7u8; 8192]).unwrap();
+        let foreign = dir.join("foreign.db");
+        let mut db = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(&foreign)
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE t (x)")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+
+        for source in [&junk, &foreign, &dir.join("missing.db")] {
+            assert!(
+                restore(&path, source).await.is_err(),
+                "{}",
+                source.display()
+            );
+            assert_eq!(count(&path, "notes").await, 2);
+            assert!(!with_suffix(&path, ".restoring").exists());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn resolve_finds_backups_by_name() {
+        let dir = temp_dir("resolve");
+        for name in ["ubs-20260101T000000Z.db", "ubs-20260102T000000Z.db"] {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        let found = |which| resolve(Some(&dir), which).unwrap();
+        assert_eq!(found("latest"), dir.join("ubs-20260102T000000Z.db"));
+        assert_eq!(
+            found("20260101T000000Z"),
+            dir.join("ubs-20260101T000000Z.db")
+        );
+        assert_eq!(
+            found("ubs-20260101T000000Z.db"),
+            dir.join("ubs-20260101T000000Z.db")
+        );
+        assert_eq!(found("./elsewhere.db"), PathBuf::from("./elsewhere.db"));
+        assert!(resolve(Some(&dir), "20250101T000000Z").is_err());
+        assert!(resolve(None, "latest").is_err());
+        assert!(resolve(Some(&dir.join("empty")), "latest").is_err());
+        assert_eq!(
+            taken_at(&dir.join("ubs-20260102T030405Z.db")).as_deref(),
+            Some("2026-01-02 03:04:05 UTC")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn timestamps_sort_by_time() {

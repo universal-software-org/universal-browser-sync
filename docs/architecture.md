@@ -133,7 +133,9 @@ have a command"; clients respond by syncing over HTTP.
 schedule (`VACUUM INTO`, which doesn't stop writes), marked as a backup so a
 server started on a restored copy gives every account a new sync epoch and
 devices upload what it lacks. The epoch belongs to the account, so one moved
-to another server keeps it.
+to another server keeps it. `admin backup restore` swaps a copy in only while
+no server holds a shared lock on `<database>.lock`, which serving processes
+keep for as long as they run.
 
 ## Extension
 
