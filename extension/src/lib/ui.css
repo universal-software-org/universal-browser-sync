@@ -393,8 +393,12 @@ button.icon-button.spinning {
   button.link {
     min-height: 44px;
   }
+  /* 44px including the padding; otherwise each row is 52px with one line of text in it. */
+  .tabs a {
+    box-sizing: border-box;
+  }
   /* Padding, not only min-height: a list-item can't centre its text, so the extra height would all sit under it. */
-  summary {
+  details summary {
     min-height: 44px;
     box-sizing: border-box;
     padding-block: 12px;
