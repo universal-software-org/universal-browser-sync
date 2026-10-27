@@ -12,6 +12,7 @@ workspace = true
 base64.workspace = true
 serde.workspace = true
 serde_bytes.workspace = true
+unicode-normalization.workspace = true
 utoipa = { workspace = true, optional = true }
 
 [features]

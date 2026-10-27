@@ -5,14 +5,22 @@
 //! as raw byte strings.
 
 use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization;
 
 pub mod cell;
 
-/// The form a login is stored and looked up in: trimmed and lowercased, so
-/// `Ann@Example.com ` and `ann@example.com` are one account. Anything that
-/// routes by login (a router in front of several cells) must agree.
+/// The form a login is stored and looked up in: lowercased, NFKC-normalized and
+/// trimmed, so `Ann@Example.com ` and `ann@example.com` are one account, and so
+/// are a name typed composed (`é`) or decomposed (`e` + accent). Anything that
+/// routes by login (a router in front of several cells) must agree, and so must
+/// the extension's copy of this rule.
 pub fn normalize_login(login: &str) -> String {
-    login.trim().to_lowercase()
+    login
+        .to_lowercase()
+        .nfkc()
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 pub mod collections {
@@ -672,5 +680,16 @@ mod tests {
         })
         .unwrap();
         assert_eq!(json, r#"{"type":"changed","collections":["tabs"]}"#);
+    }
+
+    #[test]
+    fn logins_are_one_account_however_typed() {
+        assert_eq!(normalize_login(" Ann@Example.com "), "ann@example.com");
+        // Composed and decomposed é, upper and lower case.
+        let composed = normalize_login("Jos\u{e9}");
+        assert_eq!(composed, "jos\u{e9}");
+        assert_eq!(normalize_login("JOSE\u{301}"), composed);
+        // Full-width letters fold to ASCII.
+        assert_eq!(normalize_login("\u{ff21}nn"), "ann");
     }
 }

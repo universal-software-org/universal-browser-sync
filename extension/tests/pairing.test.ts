@@ -139,7 +139,12 @@ describe('recovery and passphrase changes', () => {
     const recovered = new AccountManager('chrome');
     await expect(
       recovered.recover({ ...creds(login, 'new passphrase 123'), recoveryKey: 'AAAA-BBBB' }),
-    ).rejects.toThrow(/not a valid recovery key/);
+    ).rejects.toThrow(/Check it for typos/);
+    // One character off fails the checksum, before anything reaches the server.
+    const typo = (recoveryKey[0] === 'A' ? 'B' : 'A') + recoveryKey.slice(1);
+    await expect(recovered.recover({ ...creds(login, 'new passphrase 123'), recoveryKey: typo })).rejects.toThrow(
+      /Check it for typos/,
+    );
     await recovered.recover({ ...creds(login, 'new passphrase 123'), recoveryKey: recoveryKey.toLowerCase() });
     expect((await recovered.accountKey())!.toBytes()).toEqual(originalKey);
 

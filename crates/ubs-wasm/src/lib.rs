@@ -79,13 +79,9 @@ impl LoginKeys {
         t_cost: u32,
         p_cost: u32,
     ) -> Result<LoginKeys, JsError> {
-        c::derive_login_keys(
-            passphrase.as_bytes(),
-            salt,
-            &kdf_params(alg, m_cost, t_cost, p_cost)?,
-        )
-        .map(LoginKeys)
-        .map_err(js_err)
+        c::derive_login_keys(passphrase, salt, &kdf_params(alg, m_cost, t_cost, p_cost)?)
+            .map(LoginKeys)
+            .map_err(js_err)
     }
 
     #[wasm_bindgen(js_name = authKey)]

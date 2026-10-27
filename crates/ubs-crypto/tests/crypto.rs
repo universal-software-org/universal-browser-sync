@@ -9,9 +9,9 @@ fn fast_params() -> KdfParams {
 
 #[test]
 fn login_keys_are_deterministic_and_separated() {
-    let a = derive_login_keys(b"correct horse", &SALT, &fast_params()).unwrap();
-    let b = derive_login_keys(b"correct horse", &SALT, &fast_params()).unwrap();
-    let c = derive_login_keys(b"wrong horse", &SALT, &fast_params()).unwrap();
+    let a = derive_login_keys("correct horse", &SALT, &fast_params()).unwrap();
+    let b = derive_login_keys("correct horse", &SALT, &fast_params()).unwrap();
+    let c = derive_login_keys("wrong horse", &SALT, &fast_params()).unwrap();
     assert_eq!(*a.auth_key, *b.auth_key);
     assert_ne!(*a.auth_key, *c.auth_key);
 
@@ -20,6 +20,18 @@ fn login_keys_are_deterministic_and_separated() {
     let wrapped = a.kek.wrap(&ak);
     assert_eq!(b.kek.unwrap(&wrapped).unwrap().as_bytes(), ak.as_bytes());
     assert_eq!(c.kek.unwrap(&wrapped).unwrap_err(), Error::Decrypt);
+}
+
+#[test]
+fn passphrases_are_normalized_before_hashing() {
+    // "café" composed (U+00E9) and decomposed (e + U+0301) is the same passphrase.
+    let composed = derive_login_keys("caf\u{e9} horse", &SALT, &fast_params()).unwrap();
+    let decomposed = derive_login_keys("cafe\u{301} horse", &SALT, &fast_params()).unwrap();
+    assert_eq!(*composed.auth_key, *decomposed.auth_key);
+    // NFKC also folds compatibility forms, such as full-width letters.
+    let full_width = derive_login_keys("\u{ff43}orrect horse", &SALT, &fast_params()).unwrap();
+    let plain = derive_login_keys("correct horse", &SALT, &fast_params()).unwrap();
+    assert_eq!(*full_width.auth_key, *plain.auth_key);
 }
 
 #[test]
@@ -44,7 +56,7 @@ fn weak_or_absurd_kdf_params_are_rejected() {
     ];
     for params in weak {
         assert_eq!(
-            derive_login_keys(b"pw", &SALT, &params).err(),
+            derive_login_keys("pw", &SALT, &params).err(),
             Some(Error::WeakKdfParams),
             "{params:?}"
         );
@@ -103,7 +115,7 @@ fn login_refuses_parameters_weaker_than_the_defaults() {
 #[test]
 fn rejects_wrong_salt_length() {
     assert_eq!(
-        derive_login_keys(b"pw", &SALT[..8], &fast_params()).err(),
+        derive_login_keys("pw", &SALT[..8], &fast_params()).err(),
         Some(Error::InvalidSalt)
     );
 }
@@ -112,7 +124,7 @@ fn rejects_wrong_salt_length() {
 fn recovery_key_roundtrip_and_wrap() {
     let rk = RecoveryKey::generate();
     let display = rk.to_display();
-    assert_eq!(display.len(), 52 + 12, "52 base32 chars plus 12 dashes");
+    assert_eq!(display.len(), 56 + 13, "56 base32 chars plus 13 dashes");
 
     let messy = display.to_lowercase().replace('-', " ");
     let parsed = RecoveryKey::parse(&messy).unwrap();
@@ -124,6 +136,18 @@ fn recovery_key_roundtrip_and_wrap() {
         ak.as_bytes()
     );
     assert!(RecoveryKey::parse("not-a-key").is_err());
+
+    // One mistyped character fails the checksum, wherever it is.
+    for i in (0..display.len()).filter(|&i| display.as_bytes()[i] != b'-') {
+        let mut typo = display.clone().into_bytes();
+        typo[i] = if typo[i] == b'A' { b'B' } else { b'A' };
+        let typo = String::from_utf8(typo).unwrap();
+        assert_eq!(
+            RecoveryKey::parse(&typo).err(),
+            Some(Error::MalformedKey),
+            "{typo}"
+        );
+    }
 
     // The auth key is stable, and independent of the wrapping key.
     assert_eq!(*rk.auth_key(), *parsed.auth_key());
@@ -344,7 +368,7 @@ fn pairing_code_parsing() {
 /// Pinned known-answer vectors. The WASM build is checked against the same values,
 /// so a change here is a breaking protocol change.
 pub mod vectors {
-    pub const PASSPHRASE: &[u8] = b"correct horse battery staple";
+    pub const PASSPHRASE: &str = "correct horse battery staple";
     pub const SALT: [u8; 16] = *b"0123456789abcdef";
     pub const ACCOUNT_KEY: [u8; 32] = [0x42; 32];
     pub const AUTH_KEY_HEX: &str =

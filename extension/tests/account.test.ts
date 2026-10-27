@@ -22,7 +22,7 @@ describe('AccountManager', () => {
   it('signs up, locks, unlocks and rejects a wrong passphrase', async () => {
     const account = new AccountManager('firefox');
     const recovery = await account.signup(creds(uniqueLogin()));
-    expect(recovery).toMatch(/^([A-Z2-7]{4}-){12}[A-Z2-7]{4}$/);
+    expect(recovery).toMatch(/^([A-Z2-7]{4}-){13}[A-Z2-7]{4}$/);
     expect((await account.status()).state).toBe('unlocked');
     // The unlocked key lives only in session storage.
     expect(await accountKeyItem.getValue()).not.toBeNull();

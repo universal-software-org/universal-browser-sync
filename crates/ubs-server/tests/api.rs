@@ -2294,6 +2294,13 @@ async fn signup_login_and_unlock(dbs: &Databases) {
     let second = srv.login("  alice@example.COM ").await;
     assert_eq!(first.account_key.as_bytes(), second.account_key.as_bytes());
     assert_ne!(first.device_token, second.device_token);
+    // So is the Unicode form: a name typed decomposed signs in typed composed.
+    let decomposed = srv.signup("Jose\u{301}@example.com").await;
+    let composed = srv.login("JOS\u{c9}@example.com").await;
+    assert_eq!(
+        decomposed.account_key.as_bytes(),
+        composed.account_key.as_bytes()
+    );
 
     let wrong = Session::login(srv.client(), "alice@example.com", "wrong", device("x"))
         .await
@@ -2948,7 +2955,7 @@ async fn device_details_are_end_to_end_encrypted(dbs: &Databases) {
         .login(&LoginRequest {
             login: "named@example.com".into(),
             auth_key: ubs_crypto::derive_login_keys(
-                PASS.as_bytes(),
+                PASS,
                 &srv.client()
                     .prelogin("named@example.com")
                     .await

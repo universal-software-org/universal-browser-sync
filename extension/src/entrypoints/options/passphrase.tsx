@@ -18,7 +18,9 @@ export interface Strength {
 const KINDS = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^a-zA-Z0-9]/];
 
 /** `related`: values an attacker would try first for this account, such as the login. */
-export function passphraseStrength(passphrase: string, related: string[] = []): Strength {
+export function passphraseStrength(typed: string, related: string[] = []): Strength {
+  // Judged as it is hashed: the KDF normalizes to NFKC first.
+  const passphrase = typed.normalize('NFKC');
   if (passphrase.length < MIN_PASSPHRASE) {
     return { strong: false, advice: `Use at least ${MIN_PASSPHRASE} characters.` };
   }
@@ -50,7 +52,7 @@ function relatedWords(value: string): string[] {
 export function checkNewPassphrase(passphrase: string, confirmation: string, related: string[] = []): void {
   const { strong, advice } = passphraseStrength(passphrase, related);
   if (!strong) throw new Error(`That passphrase is too easy to guess. ${advice}`);
-  if (passphrase !== confirmation) throw new Error('Passphrases do not match');
+  if (passphrase.normalize('NFKC') !== confirmation.normalize('NFKC')) throw new Error('Passphrases do not match');
 }
 
 /** A line under a new passphrase field that says, as it is typed, whether it is strong enough. */

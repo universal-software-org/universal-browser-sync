@@ -7,13 +7,14 @@ below.
 ## Keys
 
 ```text
-passphrase ──Argon2id(salt, m=64 MiB, t=3, p=1)──► master
+NFKC(passphrase) ──Argon2id(salt, m=64 MiB, t=3, p=1)──► master
 master ──HKDF-SHA256("ubs/v1/auth")──► auth_key      sent to the server, which stores Argon2id(auth_key)
 master ──HKDF-SHA256("ubs/v1/kek")───► kek           never leaves the client
 account key (AK): 32 random bytes, created at sign-up
 stored: wrapped_ak = seal(kek, AK)
 
-recovery key: 32 random bytes, shown once as 13 groups of 4 base32 characters
+recovery key: 32 random bytes, shown once with a 3-byte checksum
+              (SHA-256("ubs/v1/recovery-check" ‖ key)) as 14 groups of 4 base32 characters
 recovery key ──HKDF("ubs/v1/recovery-kek")──► recovery kek
 recovery key ──HKDF("ubs/v1/recovery-auth")─► recovery auth key   server stores Argon2id of it
 stored: wrapped_ak_recovery = seal(recovery kek, AK)
@@ -21,6 +22,10 @@ stored: wrapped_ak_recovery = seal(recovery kek, AK)
 AK ──HKDF("ubs/v1/coll/" ‖ name)──► 64 bytes = collection encryption key ‖ collection MAC key
 ```
 
+- **Normalization.** The passphrase is normalized to Unicode NFKC before
+  Argon2id, so the same characters typed composed on one system and decomposed
+  on another (or in full-width forms) unlock the same account. Logins are
+  lowercased and normalized the same way before the server stores them.
 - **KDF algorithm.** Each account stores which KDF it uses (`alg`, today
   always `argon2id`) beside its costs, so another can be added without
   guessing which accounts use which. Clients refuse names they don't know, and

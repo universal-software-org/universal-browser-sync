@@ -4,6 +4,7 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use unicode_normalization::UnicodeNormalization;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::keys::Kek;
@@ -123,11 +124,18 @@ pub fn generate_salt() -> [u8; SALT_LEN] {
     salt
 }
 
-pub fn derive_login_keys(passphrase: &[u8], salt: &[u8], params: &KdfParams) -> Result<LoginKeys> {
+/// Normalizes a passphrase to NFKC, so the same characters typed on another
+/// system (composed on one, decomposed on another) give the same keys.
+fn normalize_passphrase(passphrase: &str) -> Zeroizing<String> {
+    Zeroizing::new(passphrase.nfkc().collect())
+}
+
+pub fn derive_login_keys(passphrase: &str, salt: &[u8], params: &KdfParams) -> Result<LoginKeys> {
     params.validate()?;
     if salt.len() != SALT_LEN {
         return Err(Error::InvalidSalt);
     }
+    let passphrase = normalize_passphrase(passphrase);
     let mut master = Zeroizing::new([0u8; KEY_LEN]);
     match params.alg {
         KdfAlg::Argon2id => Argon2::new(
@@ -136,7 +144,7 @@ pub fn derive_login_keys(passphrase: &[u8], salt: &[u8], params: &KdfParams) -> 
             Params::new(params.m_cost, params.t_cost, params.p_cost, Some(KEY_LEN))
                 .map_err(|_| Error::Kdf)?,
         )
-        .hash_password_into(passphrase, salt, master.as_mut())
+        .hash_password_into(passphrase.as_bytes(), salt, master.as_mut())
         .map_err(|_| Error::Kdf)?,
     }
 

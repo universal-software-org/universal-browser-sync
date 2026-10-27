@@ -20,11 +20,11 @@ to another cell keeps its tokens with the new cell in front.
   generation, the server's release and the oldest client it accepts.
 - Clients send `X-UBS-Client: extension/<version>` (or `cli/<version>`). A client
   older than `min_client` gets `426` with the error code `client_too_old`. A
-  missing or unreadable header is always allowed, so curl, scripts and clients
-  that predate the header keep working.
+  missing or unreadable header is always allowed, so curl and scripts keep
+  working.
 - The extension compares `api` with the generation it supports and says whether
-  the extension or the server needs updating. A server without `/v1/info` is
-  treated as older, and works until a call actually fails.
+  the extension or the server needs updating. It refuses a server that doesn't
+  answer `/v1/info`.
 
 Rules that keep mismatches harmless:
 

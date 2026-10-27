@@ -53,36 +53,40 @@ export async function probeServer(origin: string, fetchImpl: typeof fetch = fetc
 
 /**
  * Reads `/v1/info`: compares the server's protocol generation with ours, and
- * picks up how sign-up works. A server without `/v1/info` predates the
- * handshake, and anything unreadable is not worth blocking sign-in over, so
- * only a clear answer from the server counts.
+ * picks up how sign-up works. Every sync server answers it, so one that
+ * doesn't, or answers something unreadable, isn't one this extension can use.
+ * A failed request throws, for `probeServer` to report.
  */
 async function readInfo(
   origin: string,
   fetchImpl: typeof fetch,
   signal: AbortSignal,
 ): Promise<{ mismatch: ServerCheck | null; registration?: Registration }> {
+  const unknown = {
+    state: 'error',
+    message: 'The server did not say which version it runs. Update the server.',
+  } as const;
+  const resp = await fetchImpl(`${origin}/v1/info`, { cache: 'no-store', redirect: 'manual', signal });
+  if (!resp.ok) return { mismatch: unknown };
+  let info: { api?: unknown; registration?: unknown };
   try {
-    const resp = await fetchImpl(`${origin}/v1/info`, { cache: 'no-store', redirect: 'manual', signal });
-    if (!resp.ok) return { mismatch: null };
-    const info = JSON.parse(await resp.text()) as { api?: unknown; registration?: unknown };
-    const registration = ['open', 'invite', 'closed'].includes(info.registration as string)
-      ? (info.registration as Registration)
-      : undefined;
-    if (typeof info.api !== 'number') return { mismatch: null, registration };
-    if (info.api > SUPPORTED_API) {
-      return {
-        mismatch: { state: 'error', message: 'This server is newer than this extension. Update the extension.' },
-      };
-    }
-    if (info.api < SUPPORTED_API) {
-      return { mismatch: { state: 'error', message: 'This server is older than this extension. Update the server.' } };
-    }
-    return { mismatch: null, registration };
+    info = JSON.parse(await resp.text()) as typeof info;
   } catch {
-    // Not reporting a version is not an error.
-    return { mismatch: null };
+    return { mismatch: unknown };
   }
+  if (typeof info.api !== 'number') return { mismatch: unknown };
+  if (info.api > SUPPORTED_API) {
+    return {
+      mismatch: { state: 'error', message: 'This server is newer than this extension. Update the extension.' },
+    };
+  }
+  if (info.api < SUPPORTED_API) {
+    return { mismatch: { state: 'error', message: 'This server is older than this extension. Update the server.' } };
+  }
+  const registration = ['open', 'invite', 'closed'].includes(info.registration as string)
+    ? (info.registration as Registration)
+    : undefined;
+  return { mismatch: null, registration };
 }
 
 /** Checks `serverUrl`. Needs the browser's permission for the origin first. */

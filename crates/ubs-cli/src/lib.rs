@@ -575,7 +575,7 @@ impl Session {
     ) -> Result<(Session, String)> {
         let kdf = CryptoKdf::default();
         let salt = generate_salt();
-        let keys = derive_login_keys(passphrase.as_bytes(), &salt, &kdf)?;
+        let keys = derive_login_keys(passphrase, &salt, &kdf)?;
         let account_key = AccountKey::generate();
         let recovery = RecoveryKey::generate();
         let resp = client
@@ -611,7 +611,7 @@ impl Session {
         let kdf = crypto_kdf(&pre.kdf)?;
         // Refuse parameters a malicious server weakened to make the auth key cheaper to crack.
         kdf.validate_for_login()?;
-        let keys = derive_login_keys(passphrase.as_bytes(), &pre.salt, &kdf)?;
+        let keys = derive_login_keys(passphrase, &pre.salt, &kdf)?;
         let resp = client
             .login(&LoginRequest {
                 login: login.into(),
@@ -710,7 +710,7 @@ impl Session {
         let keys = self.client.me().await?;
         let kdf = crypto_kdf(&keys.kdf)?;
         kdf.validate_for_login()?;
-        let login_keys = derive_login_keys(passphrase.as_bytes(), &keys.salt, &kdf)?;
+        let login_keys = derive_login_keys(passphrase, &keys.salt, &kdf)?;
         match login_keys.kek.unwrap(&keys.wrapped_ak) {
             Ok(ak) if ak.as_bytes() == self.account_key.as_bytes() => Ok(login_keys),
             _ => Err(ClientError::WrongPassphrase),
@@ -1078,7 +1078,7 @@ fn crypto_kdf(kdf: &KdfParams) -> Result<CryptoKdf> {
 fn new_passphrase_material(account_key: &AccountKey, passphrase: &str) -> Result<NewPassphrase> {
     let kdf = CryptoKdf::default();
     let salt = generate_salt();
-    let keys = derive_login_keys(passphrase.as_bytes(), &salt, &kdf)?;
+    let keys = derive_login_keys(passphrase, &salt, &kdf)?;
     Ok(NewPassphrase {
         salt: salt.to_vec(),
         kdf: wire_kdf(&kdf),

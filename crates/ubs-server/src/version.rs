@@ -26,7 +26,7 @@ fn client_version(header: &str) -> Option<(u32, u32, u32)> {
     parse(header.rsplit('/').next()?.trim())
 }
 
-/// A missing or unreadable header is allowed: curl, scripts and clients from before this header exist.
+/// A missing or unreadable header is allowed, so curl and scripts keep working.
 pub fn client_allowed(header: Option<&str>, min: &str) -> bool {
     let (Some(client), Some(min)) = (header.and_then(client_version), parse(min)) else {
         return true;

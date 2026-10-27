@@ -880,14 +880,13 @@ export class Controller {
       const { key, client } = await this.account.requireUnlocked();
       await this.account.refreshKeys(await client.me());
       let raw = await client.devices();
-      // A device whose name upload failed (or that signed in before names were encrypted) repairs itself.
+      // A device whose name upload failed repairs itself.
       if (raw.some((d) => d.current && !d.meta)) {
         await this.account.uploadOwnDeviceMeta();
         raw = await client.devices();
       }
       let devices = openDevices(key, raw);
-      // This device's files setting didn't reach the server (offline, locked, or changed by an
-      // older client renaming it): publish it again.
+      // This device's files setting didn't reach the server (offline or locked): publish it again.
       const self = devices.find((d) => d.current);
       if (self && self.receivesFiles !== (await receiveFilesItem.getValue())) {
         await this.account.uploadOwnDeviceMeta();

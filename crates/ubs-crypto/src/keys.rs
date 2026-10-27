@@ -2,13 +2,16 @@
 
 use data_encoding::BASE32_NOPAD;
 use hkdf::Hkdf;
-use sha2::Sha256;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use sha2::{Digest, Sha256};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::record::CollectionKeys;
 use crate::{Error, KEY_LEN, Result, aead};
 
 const WRAP_AAD_LABEL: &str = "ubs/v1/wrap/ak";
+const RECOVERY_CHECK_LABEL: &[u8] = b"ubs/v1/recovery-check";
+/// Checksum bytes after the recovery key: 32 + 3 bytes is exactly 56 base32 characters.
+const RECOVERY_CHECK_LEN: usize = 3;
 
 /// Root secret of an account. Every data key is derived from it.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
@@ -67,7 +70,8 @@ impl Kek {
     }
 }
 
-/// Random 256-bit recovery secret, shown to the user once as grouped base32.
+/// Random 256-bit recovery secret, shown to the user once as grouped base32
+/// with a checksum, so a mistyped key is caught before it is sent anywhere.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct RecoveryKey([u8; KEY_LEN]);
 
@@ -78,9 +82,23 @@ impl RecoveryKey {
         RecoveryKey(key)
     }
 
-    /// Formats as `XXXX-XXXX-...` (52 base32 characters in groups of four).
+    fn checksum(key: &[u8; KEY_LEN]) -> [u8; RECOVERY_CHECK_LEN] {
+        let digest = Sha256::new()
+            .chain_update(RECOVERY_CHECK_LABEL)
+            .chain_update(key)
+            .finalize();
+        digest[..RECOVERY_CHECK_LEN]
+            .try_into()
+            .expect("SHA-256 is longer than the checksum")
+    }
+
+    /// Formats as `XXXX-XXXX-...`: the key and a 24-bit checksum, 56 base32
+    /// characters in 14 groups of four.
     pub fn to_display(&self) -> String {
-        let encoded = BASE32_NOPAD.encode(&self.0);
+        let mut bytes = Zeroizing::new([0u8; KEY_LEN + RECOVERY_CHECK_LEN]);
+        bytes[..KEY_LEN].copy_from_slice(&self.0);
+        bytes[KEY_LEN..].copy_from_slice(&Self::checksum(&self.0));
+        let encoded = Zeroizing::new(BASE32_NOPAD.encode(bytes.as_ref()));
         encoded
             .as_bytes()
             .chunks(4)
@@ -89,19 +107,31 @@ impl RecoveryKey {
             .join("-")
     }
 
-    /// Parses user input, ignoring case, spaces and dashes.
+    /// Parses user input, ignoring case, spaces and dashes. A typo fails the
+    /// checksum with [`Error::MalformedKey`].
     pub fn parse(input: &str) -> Result<Self> {
-        let normalized: String = input
-            .chars()
-            .filter(|c| !c.is_whitespace() && *c != '-')
-            .map(|c| c.to_ascii_uppercase())
-            .collect();
-        let mut bytes = BASE32_NOPAD
-            .decode(normalized.as_bytes())
-            .map_err(|_| Error::MalformedKey)?;
-        let key = bytes.as_slice().try_into().map_err(|_| Error::MalformedKey);
-        bytes.zeroize();
-        Ok(RecoveryKey(key?))
+        let normalized: Zeroizing<String> = Zeroizing::new(
+            input
+                .chars()
+                .filter(|c| !c.is_whitespace() && *c != '-')
+                .map(|c| c.to_ascii_uppercase())
+                .collect(),
+        );
+        let bytes = Zeroizing::new(
+            BASE32_NOPAD
+                .decode(normalized.as_bytes())
+                .map_err(|_| Error::MalformedKey)?,
+        );
+        if bytes.len() != KEY_LEN + RECOVERY_CHECK_LEN {
+            return Err(Error::MalformedKey);
+        }
+        let (key, check) = bytes.split_at(KEY_LEN);
+        let key: [u8; KEY_LEN] = key.try_into().expect("split at the key length");
+        let out = RecoveryKey(key);
+        if Self::checksum(&out.0)[..] != *check {
+            return Err(Error::MalformedKey);
+        }
+        Ok(out)
     }
 
     /// Proves possession of the recovery key to the server (which stores only

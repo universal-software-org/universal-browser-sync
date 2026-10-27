@@ -96,6 +96,11 @@ function signInError(err: unknown, wrong: string): unknown {
   return err;
 }
 
+/** The form the server stores a login in (`ubs_proto::normalize_login`): lowercased, NFKC, trimmed. */
+function normalizeLogin(login: string): string {
+  return login.toLowerCase().normalize('NFKC').trim();
+}
+
 function normalizeServerUrl(url: string): string {
   const parsed = new URL(url.trim());
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isPrivateHost(parsed.hostname))) {
@@ -229,7 +234,7 @@ export class AccountManager {
     try {
       recovery = RecoveryKey.parse(c.recoveryKey);
     } catch {
-      throw new Error('That is not a valid recovery key');
+      throw new Error('That isn’t a valid recovery key. Check it for typos.');
     }
     try {
       const recoveryAuthKey = toBase64(recovery.authKey());
@@ -384,7 +389,7 @@ export class AccountManager {
   /** Deletes the account on the server, then everything local. Needs the passphrase, not just this device's session. */
   async deleteAccount(confirmLogin: string, passphrase: string): Promise<void> {
     const { account, key, client } = await this.requireUnlocked();
-    if (confirmLogin.trim().toLowerCase() !== account.login) throw new Error('Type your login to confirm');
+    if (normalizeLogin(confirmLogin) !== account.login) throw new Error('Type your login to confirm');
     const keys = proveLoginKeys(passphrase, account, key, 'Wrong passphrase');
     try {
       await this.signOutHere(() =>
@@ -538,7 +543,7 @@ export class AccountManager {
       await signOutNoticeItem.setValue(null);
       await accountItem.setValue({
         serverUrl: s.serverUrl,
-        login: s.login.trim().toLowerCase(),
+        login: normalizeLogin(s.login),
         accountId: s.session.account_id,
         deviceId: s.session.device_id,
         deviceName: s.deviceName,

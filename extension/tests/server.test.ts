@@ -44,12 +44,19 @@ describe('probeServer version handshake', () => {
         : ({ status: 200, ok: true, type: 'basic', text: async () => JSON.stringify(info) } as Response);
     }) as typeof fetch;
 
-  it('accepts a server speaking the same API, or one that predates /v1/info', async () => {
+  it('accepts a server speaking the same API', async () => {
     expect((await probeServer('https://x', serverWith({ api: 1, server: '0.1.0', min_client: '0.1.0' }))).state).toBe(
       'ok',
     );
-    expect((await probeServer('https://x', serverWith(404))).state).toBe('ok');
-    expect((await probeServer('https://x', serverWith({ nonsense: true }))).state).toBe('ok');
+  });
+
+  it('refuses a server that does not report its API', async () => {
+    for (const info of [404, { nonsense: true }]) {
+      expect(await probeServer('https://x', serverWith(info))).toMatchObject({
+        state: 'error',
+        message: expect.stringContaining('did not say which version') as string,
+      });
+    }
   });
 
   it('says which side to update', async () => {
@@ -67,7 +74,6 @@ describe('probeServer version handshake', () => {
     expect(
       (await probeServer('https://x', serverWith({ api: 1, registration: 'maybe' }))).registration,
     ).toBeUndefined();
-    expect((await probeServer('https://x', serverWith(404))).registration).toBeUndefined();
     // The real dev server is open.
     expect((await probeServer(serverUrl())).registration).toBe('open');
   });

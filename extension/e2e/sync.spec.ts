@@ -110,7 +110,7 @@ async function signUpInBrowser(server: string, login: string): Promise<string> {
   await options.getByLabel('Confirm passphrase').fill(PASSPHRASE);
   await options.getByLabel('Name for this device').fill('E2E Chromium');
   await options.getByRole('button', { name: 'Create account' }).click();
-  await expect(options.locator('.recovery')).toHaveText(/^([A-Z2-7]{4}-){12}[A-Z2-7]{4}$/, { timeout: 30_000 });
+  await expect(options.locator('.recovery')).toHaveText(/^([A-Z2-7]{4}-){13}[A-Z2-7]{4}$/, { timeout: 30_000 });
   await options.getByRole('button', { name: 'I saved it' }).click();
   await expect(options.getByText(`Signed in as ${login}`)).toBeVisible();
   // A new device syncs nothing until the user opts in.
@@ -625,7 +625,9 @@ for (const entry of ['typed', 'scanned'] as const) {
 }
 
 test('the sign-in form marks the server reachable or not', async () => {
-  const stub = createServer((_req, res) => res.end('ok'));
+  const stub = createServer((req, res) =>
+    res.end(req.url === '/v1/info' ? JSON.stringify({ api: 1, server: '0.1.0', min_client: '0.1.0' }) : 'ok'),
+  );
   await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
   try {
     const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));

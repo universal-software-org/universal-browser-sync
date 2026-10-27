@@ -9,6 +9,7 @@ use std::io::Write as _;
 use std::path::Path;
 
 use anyhow::Context as _;
+use ubs_proto::normalize_login;
 
 use crate::store::{LimitsChange, MoveStore, OpsStore, Store};
 
@@ -102,9 +103,7 @@ pub async fn create_invites(
 
 /// Changes an account's limits (quota, denied collections, retention).
 pub async fn set_limits(store: &Store, login: &str, change: &LimitsChange) -> anyhow::Result<()> {
-    let updated = store
-        .set_limits(&login.trim().to_lowercase(), change)
-        .await?;
+    let updated = store.set_limits(&normalize_login(login), change).await?;
     anyhow::ensure!(updated, "no account with login {login}");
     Ok(())
 }
@@ -115,7 +114,7 @@ pub async fn list_accounts(store: &Store) -> anyhow::Result<Vec<AccountSummary>>
 
 pub async fn delete_account(store: &Store, login: &str) -> anyhow::Result<()> {
     let deleted = store
-        .delete_account_by_login(&login.trim().to_lowercase())
+        .delete_account_by_login(&normalize_login(login))
         .await?;
     anyhow::ensure!(deleted, "no account with login {login}");
     Ok(())
@@ -128,9 +127,7 @@ pub async fn delete_account(store: &Store, login: &str) -> anyhow::Result<()> {
 pub async fn restored(store: &Store, login: Option<&str>) -> anyhow::Result<()> {
     match login {
         Some(login) => {
-            let found = store
-                .start_account_epoch(&login.trim().to_lowercase())
-                .await?;
+            let found = store.start_account_epoch(&normalize_login(login)).await?;
             anyhow::ensure!(found, "no account with login {login}");
         }
         None => {
@@ -184,10 +181,6 @@ pub async fn mark_moved(store: &Store, login: &str, cell: &str) -> anyhow::Resul
     let found = store.mark_moved(&normalize_login(login), cell).await?.value;
     anyhow::ensure!(found, "no account with login {login}");
     Ok(())
-}
-
-fn normalize_login(login: &str) -> String {
-    login.trim().to_lowercase()
 }
 
 #[cfg(test)]
