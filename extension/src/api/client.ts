@@ -149,7 +149,76 @@ function apiError(status: number, body: ErrorJson): ApiError {
 }
 
 async function toApiError(resp: Response): Promise<ApiError> {
-  return apiError(resp.status, (await resp.json().catch(() => ({}))) as ErrorJson);
+  const body = await readCapped(resp, MAX_ERROR_BYTES)
+    .then((bytes) => JSON.parse(new TextDecoder().decode(bytes)) as unknown)
+    .catch(() => ({}));
+  return apiError(resp.status, (body ?? {}) as ErrorJson);
+}
+
+// The largest response bodies the client reads, so a hostile or broken server can't exhaust the
+// extension's memory with an endless one. Each is well above what a server sends: its own limits
+// (`ubs_server::config::Limits`) are fixed.
+const MAX_ERROR_BYTES = 64 * 1024;
+/** JSON replies: device lists, account details, pairing messages. */
+const MAX_JSON_BYTES = 4 * 1024 * 1024;
+/**
+ * A page of records. Pages hold up to 1,000 records by default, and nothing the extension writes is
+ * near the server's 256 KiB per record: a page of the largest bookmarks is about 10 MiB, and every
+ * tabs record of a full account about the same.
+ */
+const MAX_PAGE_BYTES = 64 * 1024 * 1024;
+/** Waiting commands: the server keeps at most 8 MiB of them per account. */
+const MAX_COMMANDS_BYTES = 16 * 1024 * 1024;
+/** One sealed file chunk: 1 MiB (`FILE_CHUNK_LEN`) and 41 bytes of envelope. */
+const MAX_CHUNK_BYTES = 1024 * 1024 + 64;
+
+/** A response body was larger than the client accepts for that request. */
+export class ResponseTooLargeError extends Error {
+  constructor(readonly max: number) {
+    super(`The server sent a reply larger than ${max} bytes`);
+    this.name = 'ResponseTooLargeError';
+  }
+}
+
+/** Reads `resp`'s body, failing as soon as it passes `max` bytes instead of buffering all of it. */
+export async function readCapped(resp: Response, max: number): Promise<Uint8Array> {
+  if (Number(resp.headers.get('Content-Length')) > max) {
+    await resp.body?.cancel().catch(() => {});
+    throw new ResponseTooLargeError(max);
+  }
+  if (!resp.body) return new Uint8Array();
+  const reader = resp.body.getReader();
+  const parts: Uint8Array[] = [];
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.byteLength;
+    if (length > max) {
+      await reader.cancel().catch(() => {});
+      throw new ResponseTooLargeError(max);
+    }
+    parts.push(value);
+  }
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const part of parts) {
+    bytes.set(part, offset);
+    offset += part.byteLength;
+  }
+  return bytes;
+}
+
+/** `resp` with its body read through `readCapped`, for code that reads the body itself. */
+async function capped(resp: Response, max: number): Promise<Response> {
+  // These statuses can't carry a body, and `new Response` refuses one.
+  if (!resp.body || [204, 205, 304].includes(resp.status)) return resp;
+  const body = await readCapped(resp, max);
+  return new Response(body as Uint8Array<ArrayBuffer>, {
+    status: resp.status,
+    statusText: resp.statusText,
+    headers: resp.headers,
+  });
 }
 
 export class SyncClient {
@@ -167,7 +236,7 @@ export class SyncClient {
   ) {
     this.json = createClient<paths>({
       baseUrl: baseUrl.replace(/\/+$/, ''),
-      fetch: (request) => withTimeout(fetch, REQUEST_TIMEOUT_MS)(request, NO_CACHE),
+      fetch: async (request) => capped(await withTimeout(fetch, REQUEST_TIMEOUT_MS)(request, NO_CACHE), MAX_JSON_BYTES),
     });
     this.json.use({
       onRequest: ({ request }) => {
@@ -336,9 +405,9 @@ export class SyncClient {
     return resp;
   }
 
-  private async cbor<T>(path: string, init: RequestInit = {}): Promise<T> {
+  private async cbor<T>(path: string, init: RequestInit = {}, max = MAX_JSON_BYTES): Promise<T> {
     const resp = await this.raw(path, init);
-    return decoder.decode(new Uint8Array(await resp.arrayBuffer())) as T;
+    return decoder.decode(await readCapped(resp, max)) as T;
   }
 
   private cborBody(value: unknown): RequestInit {
@@ -353,12 +422,13 @@ export class SyncClient {
   async sendCommand(targetDevice: string, payload: Uint8Array): Promise<string> {
     // CBOR request (raw ciphertext), JSON response.
     const resp = await this.raw(`/devices/${encodeURIComponent(targetDevice)}/commands`, this.cborBody({ payload }));
-    return ((await resp.json()) as Schemas['CommandCreated']).id;
+    const body = new TextDecoder().decode(await readCapped(resp, MAX_JSON_BYTES));
+    return (JSON.parse(body) as Schemas['CommandCreated']).id;
   }
 
   /** Commands waiting for this device, oldest first. */
   commands(): Promise<Command[]> {
-    return this.cbor('/commands');
+    return this.cbor('/commands', {}, MAX_COMMANDS_BYTES);
   }
 
   async ackCommand(id: string): Promise<void> {
@@ -385,7 +455,7 @@ export class SyncClient {
   /** One sealed chunk of a complete blob sent to this device. */
   async getBlobChunk(id: string, index: number): Promise<Uint8Array> {
     const resp = await this.raw(`/blobs/${encodeURIComponent(id)}/chunks/${index}`);
-    return new Uint8Array(await resp.arrayBuffer());
+    return readCapped(resp, MAX_CHUNK_BYTES);
   }
 
   async deleteBlob(id: string): Promise<void> {
@@ -402,7 +472,7 @@ export class SyncClient {
     if (query.after_id != null) params.set('after_id', query.after_id);
     if (query.limit != null) params.set('limit', String(query.limit));
     if (query.order != null) params.set('order', query.order);
-    return this.cbor(`/collections/${encodeURIComponent(collection)}?${params}`);
+    return this.cbor(`/collections/${encodeURIComponent(collection)}?${params}`, {}, MAX_PAGE_BYTES);
   }
 
   uploadRecords(collection: string, records: RecordUpload[], ifUnmodifiedSince?: number): Promise<UploadResult> {

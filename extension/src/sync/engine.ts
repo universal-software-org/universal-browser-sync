@@ -19,6 +19,10 @@
 // past the restored state holds writes the server lost: the collection forgets
 // what it believed the server had, the pull starts over, and everything local
 // is uploaded again. A device that hadn't read that far lost nothing and goes on.
+//
+// A pull trusts the server only so far: pages larger than asked for, more
+// restarts than a restore explains, or a feed that never ends stop the sync
+// with an error rather than letting a hostile server keep the device busy.
 import { ApiError, type RecordPage, type RecordQuery, type RecordUpload, type UploadResult } from '@/api/client';
 import type { AccountKey, CollectionKeys } from '@/crypto';
 import { decodeJson, encodeJson } from '@/lib/bytes';
@@ -108,7 +112,12 @@ export interface EngineOptions {
   pageSize?: number;
   batchSize?: number;
   maxConflictRetries?: number;
+  /** Pages one pull reads before giving up: 10,000 holds 10 million records at the default page size. */
+  maxPages?: number;
 }
+
+/** Times one pull may start over (a restore, forgotten tombstones) before giving up. */
+const MAX_RESTARTS = 3;
 
 export class SyncConflictError extends Error {
   constructor(collection: string) {
@@ -135,6 +144,7 @@ export class SyncEngine {
   private readonly pageSize: number;
   private readonly batchSize: number;
   private readonly maxConflictRetries: number;
+  private readonly maxPages: number;
 
   constructor(
     private readonly api: RecordApi,
@@ -147,6 +157,7 @@ export class SyncEngine {
     this.pageSize = options.pageSize ?? 1000;
     this.batchSize = options.batchSize ?? 500;
     this.maxConflictRetries = options.maxConflictRetries ?? 5;
+    this.maxPages = options.maxPages ?? 10_000;
   }
 
   sync(collection: Collection, options: SyncOptions = {}): Promise<SyncResult> {
@@ -192,13 +203,23 @@ export class SyncEngine {
     }
     const live = new Set<string>();
     const deleted = new Set<string>();
+    let pages = 0;
+    let restarts = 0;
     for (;;) {
+      if (++pages > this.maxPages) throw new Error(`${collection.name}: server sent more than ${this.maxPages} pages`);
       const page = await this.api.getRecords(collection.name, {
         since: cursor.since,
         after_id: cursor.afterId,
         limit: this.pageSize,
       });
+      if (page.records.length > this.pageSize) {
+        throw new Error(`${collection.name}: server sent more records than asked for`);
+      }
+      const restart = () => {
+        if (++restarts > MAX_RESTARTS) throw new Error(`${collection.name}: server restarted the pull too often`);
+      };
       if (cursor.epoch !== undefined && cursor.epoch !== page.epoch) {
+        restart();
         const lostWrites = readUpTo(cursor) > page.restored_until;
         if (lostWrites) await collection.forgetRemote?.();
         cursor = lostWrites ? { ...fromStart, epoch: page.epoch } : { ...cursor, epoch: page.epoch };
@@ -208,12 +229,14 @@ export class SyncEngine {
       if (!cursor.full && cursor.epoch !== undefined && page.last_modified < readUpTo(cursor)) {
         // The collection is older than what was already read: it was emptied or restored
         // without a new epoch. Records this device has already seen are no longer there.
+        restart();
         await collection.forgetRemote?.();
         cursor = { ...fromStart, epoch: page.epoch };
         await this.cursors.set(collection.name, cursor);
         continue;
       }
       if (!cursor.full && page.tombstones_purged_until > readUpTo(cursor)) {
+        restart();
         cursor = { ...fromStart, epoch: page.epoch };
         await this.cursors.set(collection.name, cursor);
         continue;

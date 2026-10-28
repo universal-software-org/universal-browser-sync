@@ -208,6 +208,15 @@ locally; they are kept and uploaded again. The same rule means a genuine
 deletion of most bookmarks at once is brought back by any device that re-reads
 everything. Records the server lists as deleted are always applied.
 
+It can try to keep a device busy, which the client limits rather than
+prevents. Response bodies are read up to a cap per kind of request (64 MiB for
+a page of records, 16 MiB for waiting commands, a sealed 1 MiB chunk for a file
+chunk, 4 MiB for anything else) and refused past it, so an endless reply can't
+exhaust memory. A pull stops with an error on a page holding more records than
+asked for, on a cursor that doesn't advance, after three restarts (a restore or
+forgotten tombstones) or after 10,000 pages. Push messages over the WebSocket
+are not capped.
+
 ## Device names
 
 Each device's name and browser, and whether it accepts files, are one small JSON object, sealed with the

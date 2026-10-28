@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ApiError, isNetworkError, withTimeout } from '@/api/client';
+import { ApiError, ResponseTooLargeError, isNetworkError, readCapped, withTimeout } from '@/api/client';
 
 describe('withTimeout', () => {
   it('abandons a request that gets no answer', async () => {
@@ -49,5 +49,35 @@ describe('isNetworkError', () => {
     expect(isNetworkError(new ApiError(401, 'unauthorized', ''))).toBe(false);
     expect(isNetworkError(new TypeError("Cannot read properties of undefined (reading 'x')"))).toBe(false);
     expect(isNetworkError(new Error('Failed to fetch'))).toBe(false);
+  });
+});
+
+describe('readCapped', () => {
+  it('reads a body within the cap', async () => {
+    expect(await readCapped(new Response(new Uint8Array([1, 2, 3])), 3)).toEqual(new Uint8Array([1, 2, 3]));
+  });
+
+  it('refuses a body that declares itself too large without reading it', async () => {
+    let pulled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull() {
+        pulled = true;
+      },
+    });
+    const resp = new Response(body, { headers: { 'Content-Length': '1000' } });
+    await expect(readCapped(resp, 999)).rejects.toBeInstanceOf(ResponseTooLargeError);
+    expect(pulled).toBe(false);
+  });
+
+  it('stops reading an endless body once it passes the cap', async () => {
+    let sent = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += 1024;
+        controller.enqueue(new Uint8Array(1024));
+      },
+    });
+    await expect(readCapped(new Response(endless), 10 * 1024)).rejects.toBeInstanceOf(ResponseTooLargeError);
+    expect(sent).toBeLessThan(16 * 1024);
   });
 });

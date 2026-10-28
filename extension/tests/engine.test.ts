@@ -363,6 +363,77 @@ describe('SyncEngine against a misbehaving server', () => {
     );
   });
 
+  it('aborts when a page holds more records than asked for', async () => {
+    const flooding: RecordApi = {
+      getRecords: async (_, query): Promise<RecordPage> => ({
+        records: Array.from({ length: query.limit! + 1 }, (_, i) => ({
+          id: `r${i}`,
+          modified: 1,
+          schema: 1,
+          deleted: true,
+          payload: new Uint8Array(),
+        })),
+        last_modified: 1,
+        tombstones_purged_until: 0,
+        epoch: 'e',
+        restored_until: 0,
+        next: null,
+      }),
+      uploadRecords: async () => ({ modified: 1 }),
+    };
+    const engine = new SyncEngine(flooding, key(), memoryCursors(), { pageSize: 10 });
+    await expect(engine.sync(new MemoryCollection('tabs'))).rejects.toThrow(/more records than asked for/);
+  });
+
+  it('gives up on a feed that never ends', async () => {
+    let since = 0;
+    const endless: RecordApi = {
+      getRecords: async (): Promise<RecordPage> => {
+        since += 1;
+        return {
+          records: [],
+          last_modified: since,
+          tombstones_purged_until: 0,
+          epoch: 'e',
+          restored_until: 0,
+          next: { since, after_id: '' },
+        };
+      },
+      uploadRecords: async () => ({ modified: 1 }),
+    };
+    const engine = new SyncEngine(endless, key(), memoryCursors(), { maxPages: 50 });
+    await expect(engine.sync(new MemoryCollection('tabs'))).rejects.toThrow(/more than 50 pages/);
+    expect(since).toBe(50);
+  });
+
+  it('gives up when the epoch keeps changing', async () => {
+    let pulls = 0;
+    const c = new MemoryCollection('tabs');
+    let forgotten = 0;
+    c.forgetRemote = async () => {
+      forgotten += 1;
+    };
+    const flipping: RecordApi = {
+      getRecords: async (): Promise<RecordPage> => {
+        pulls += 1;
+        return {
+          records: [],
+          last_modified: 10,
+          tombstones_purged_until: 0,
+          epoch: pulls % 2 ? 'a' : 'b',
+          restored_until: 0,
+          next: null,
+        };
+      },
+      uploadRecords: async () => ({ modified: 1 }),
+    };
+    const cursors = memoryCursors();
+    await cursors.set('tabs', { since: 5, lastModified: 5, complete: true, epoch: 'b' });
+    await expect(new SyncEngine(flipping, key(), cursors).sync(c)).rejects.toThrow(/restarted the pull too often/);
+    expect(pulls).toBe(4);
+    expect(forgotten).toBeLessThanOrEqual(3);
+  });
+
   it('gives up after repeated conflicts', async () => {
     let uploads = 0;
     const alwaysConflict: RecordApi = {
