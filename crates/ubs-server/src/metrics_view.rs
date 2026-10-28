@@ -217,6 +217,20 @@ pub fn render(
         opt(gauge("ubs_stored_bytes"), bytes),
         opt(gauge("ubs_push_connections"), count),
     );
+    if let Some(free) = gauge("ubs_disk_free_bytes") {
+        let reserve = gauge("ubs_disk_reserve_bytes").unwrap_or(0.0);
+        let full = if free < reserve {
+            " (full: writes that add data are refused)"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            o,
+            "  disk free {}, keeping {} back{full}",
+            bytes(free),
+            bytes(reserve)
+        );
+    }
 
     section(o, "Traffic", true);
     let class = |c: &'static str| [("class", c)];
@@ -604,6 +618,8 @@ ubs_http_request_duration_seconds_bucket{method="POST",route="/v1/collections/{n
 ubs_accounts 3
 ubs_backup_last_success_timestamp_seconds 4600
 ubs_backup_last_bytes 1048576
+ubs_disk_free_bytes 524288000
+ubs_disk_reserve_bytes 1073741824
 "#;
 
     fn line<'a>(screen: &'a str, start: &str) -> &'a str {
@@ -646,6 +662,7 @@ ubs_backup_last_bytes 1048576
             line(&screen, "last backup").contains("none yet"),
             "{screen}"
         );
+        assert!(!screen.contains("disk free"), "{screen}");
     }
 
     #[test]
@@ -675,6 +692,10 @@ ubs_backup_last_bytes 1048576
         assert!(
             line(&screen, "last backup").contains("6m 40s ago, 1.0 MiB"),
             "{screen}"
+        );
+        assert_eq!(
+            line(&screen, "disk free").trim(),
+            "disk free 500.0 MiB, keeping 1.0 GiB back (full: writes that add data are refused)"
         );
     }
 

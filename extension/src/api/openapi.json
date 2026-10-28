@@ -532,6 +532,16 @@
                 }
               }
             }
+          },
+          "507": {
+            "description": "`server_full`: the disk filled up before the file did",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -710,6 +720,16 @@
           },
           "412": {
             "description": "Collection is not at the given time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "`server_full`: the server's disk is out of space; reads and deletes still work",
             "content": {
               "application/json": {
                 "schema": {
@@ -1004,6 +1024,16 @@
                 }
               }
             }
+          },
+          "507": {
+            "description": "`server_full`: the server's disk is out of space; reads and deletes still work",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1064,6 +1094,16 @@
           },
           "409": {
             "description": "Target has too many pending commands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "`server_full`: the server's disk is out of space; reads and deletes still work",
             "content": {
               "application/json": {
                 "schema": {

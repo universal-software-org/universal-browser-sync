@@ -52,11 +52,17 @@ impl Store {
     }
 
     /// Opens a SQLite database for a server to serve from, holding its lock
-    /// (see [`SqliteStore::connect_to_serve`]) and compacting it first when
-    /// that is worth it (see [`SqliteStore::compact_on_start`]). Admin
+    /// (see [`SqliteStore::connect_to_serve`]), keeping `keep_free` bytes of
+    /// its disk free (see [`SqliteStore::keep_free`]) and compacting it first
+    /// when that is worth it (see [`SqliteStore::compact_on_start`]). Admin
     /// commands, which may run beside a server, use [`Store::connect`].
-    pub async fn open_to_serve(path: impl AsRef<Path>, readers: u32) -> anyhow::Result<Self> {
-        let store = SqliteStore::connect_to_serve(path, readers).await?;
+    pub async fn open_to_serve(
+        path: impl AsRef<Path>,
+        readers: u32,
+        keep_free: u64,
+    ) -> anyhow::Result<Self> {
+        let mut store = SqliteStore::connect_to_serve(path, readers).await?;
+        store.keep_free(keep_free);
         store.compact_on_start().await?;
         Ok(Store::Sqlite(store))
     }

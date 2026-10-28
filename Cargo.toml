@@ -33,6 +33,7 @@ unicode-normalization = "0.1"
 anyhow = "1"
 governor = "0.10"
 futures-util = "0.3"
+fs4 = { version = "1", default-features = false }
 axum = { version = "0.8", features = ["ws"] }
 ciborium = "0.2"
 clap = { version = "4", features = ["derive", "env"] }

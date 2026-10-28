@@ -137,6 +137,7 @@ pub async fn get_records(
         (status = 200, body = UploadResult, content_type = "application/cbor"),
         (status = 403, body = ErrorBody, description = "`collection_denied`: the account's limits don't let this collection grow"),
         (status = 412, body = ErrorBody, description = "Collection is not at the given time"),
+        (status = 507, body = ErrorBody, description = "`server_full`: the server's disk is out of space; reads and deletes still work"),
     ))]
 pub async fn upload_records(
     State(state): State<AppState>,

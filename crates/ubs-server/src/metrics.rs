@@ -377,6 +377,22 @@ pub async fn render(State(state): State<AppState>) -> String {
             load(&m.backup_last_bytes),
         );
     }
+    if let Some(disk) = state.store.sqlite().and_then(|s| s.disk()) {
+        if let Some(free) = disk.refresh() {
+            out.single(
+                "ubs_disk_free_bytes",
+                "gauge",
+                "Free space on the database's disk.",
+                free,
+            );
+        }
+        out.single(
+            "ubs_disk_reserve_bytes",
+            "gauge",
+            "Free space kept back (UBS_MIN_FREE_MIB): below it, writes that add data get 507.",
+            disk.reserve(),
+        );
+    }
     let totals = state.store.totals().await;
     if let Ok(Totals {
         accounts,

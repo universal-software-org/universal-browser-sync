@@ -37,6 +37,7 @@ services:
       # Backups go to ./data/backups at start and then every so many hours.
       UBS_BACKUP_EVERY_HOURS: ${UBS_BACKUP_EVERY_HOURS:-24}
       UBS_BACKUP_KEEP: ${UBS_BACKUP_KEEP:-14}
+      UBS_MIN_FREE_MIB: ${UBS_MIN_FREE_MIB:-1024}
       UBS_BIND: 0.0.0.0:8080
       # Clients always come through a reverse proxy (a Cloudflare Tunnel or
       # your own). Trust its X-Forwarded-For, or every user shares

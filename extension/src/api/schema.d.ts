@@ -1263,6 +1263,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `server_full`: the disk filled up before the file did */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     list_collections: {
@@ -1350,6 +1359,15 @@ export interface operations {
             };
             /** @description Collection is not at the given time */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `server_full`: the server's disk is out of space; reads and deletes still work */
+            507: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1562,6 +1580,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `server_full`: the server's disk is out of space; reads and deletes still work */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     send_command: {
@@ -1600,6 +1627,15 @@ export interface operations {
             };
             /** @description Target has too many pending commands */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `server_full`: the server's disk is out of space; reads and deletes still work */
+            507: {
                 headers: {
                     [name: string]: unknown;
                 };

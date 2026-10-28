@@ -57,6 +57,19 @@ pub fn spawn(store: Store, dir: PathBuf, every: Duration, keep: usize, metrics: 
 /// least this one). Returns the new backup's path.
 pub async fn run(store: &Store, dir: &Path, keep: usize) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    // A copy that can't fit would fill the disk halfway and then be deleted.
+    if let Some(sqlite) = store.sqlite() {
+        let need = sqlite.used_bytes().await?;
+        let free = crate::disk::available_space(dir)
+            .with_context(|| format!("reading the free space in {}", dir.display()))?;
+        anyhow::ensure!(
+            free >= need,
+            "not enough free space in {}: a backup needs about {} MiB and {} MiB is free",
+            dir.display(),
+            need.div_ceil(1024 * 1024),
+            free / (1024 * 1024)
+        );
+    }
     let name = format!("{PREFIX}{}{SUFFIX}", timestamp(SystemTime::now()));
     let path = dir.join(&name);
     // Written under another name and renamed when complete, so a backup that
@@ -426,7 +439,7 @@ mod tests {
     async fn restore_refuses_while_a_server_runs() {
         let dir = temp_dir("restore-running");
         let (path, backup) = database_and_backup(&dir, 2).await;
-        let server = Store::open_to_serve(&path, 1).await.unwrap();
+        let server = Store::open_to_serve(&path, 1, 0).await.unwrap();
 
         let err = restore(&path, &backup).await.err().unwrap();
         assert!(err.to_string().contains("stop it first"), "{err:#}");

@@ -656,6 +656,7 @@ export class Controller {
         ? 'Larger than this account allows'
         : 'Not enough storage left on the server';
     }
+    if (err instanceof ApiError && err.code === 'server_full') return 'The server is out of storage space';
     if (err instanceof ApiError && err.status === 404) return 'That device is no longer in the account';
     return err instanceof Error ? err.message : String(err);
   }

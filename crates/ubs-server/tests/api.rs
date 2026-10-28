@@ -309,6 +309,7 @@ scenarios!(
     purge,
     health_metrics_admin,
     metrics_off,
+    disk_full,
     push_rechecks_revocation,
     last_seen_refreshes,
     pairing_token_reuse,
@@ -321,6 +322,82 @@ scenarios!(
     slow_clients,
     unauthenticated_push_cap,
 );
+
+/// A disk without `UBS_MIN_FREE_MIB` left takes no more data, whatever the
+/// quotas allow, but reads and deletes go on.
+async fn disk_full(dbs: &Databases) {
+    let Store::Sqlite(mut sqlite) = dbs.fresh_db().await else {
+        unreachable!()
+    };
+    sqlite.keep_free(0);
+    let disk = sqlite.disk().unwrap().clone();
+    let srv = TestServer::serve(Store::Sqlite(sqlite), Registration::Open, test_limits()).await;
+    let login = "full@example.com";
+    let a = srv.signup(login).await;
+    let b = srv.login(login).await;
+    let raw = |id: &str, n: usize, deleted: bool| RecordUpload {
+        id: id.into(),
+        schema: 1,
+        deleted,
+        payload: vec![7; n],
+        ttl_secs: None,
+    };
+    a.client
+        .upload_records("history", &[raw("a", 100, false)], None)
+        .await
+        .unwrap();
+
+    // More than any disk has.
+    disk.set_reserve(u64::MAX / 2);
+    let full = |r: ubs_client::Result<()>| r.err().and_then(|e| e.code().map(str::to_owned));
+    assert_eq!(
+        full(
+            a.client
+                .upload_records("history", &[raw("b", 100, false)], None)
+                .await
+                .map(drop)
+        ),
+        Some("server_full".into())
+    );
+    assert_eq!(
+        full(
+            a.client
+                .send_command(&b.device_id, b"open-tab".to_vec())
+                .await
+                .map(drop)
+        ),
+        Some("server_full".into())
+    );
+    let sent = a
+        .send_file(
+            &b.device_id,
+            "f.bin",
+            "application/octet-stream",
+            10,
+            &[1u8; 10][..],
+            "laptop",
+        )
+        .await;
+    assert!(sent.is_err(), "a file can't start on a full disk");
+    // Reading and deleting still work.
+    a.client
+        .upload_records("history", &[raw("a", 0, true)], None)
+        .await
+        .unwrap();
+    a.client.delete_collection("history").await.unwrap();
+    a.client.usage().await.unwrap();
+
+    disk.set_reserve(0);
+    a.client
+        .upload_records("history", &[raw("b", 100, false)], None)
+        .await
+        .unwrap();
+    if std::env::var("UBS_TEST_STORE").as_deref() != Ok("remote") {
+        let metrics = srv.metrics().await;
+        assert!(metrics.contains("ubs_disk_free_bytes "), "{metrics}");
+        assert!(metrics.contains("ubs_disk_reserve_bytes 0\n"), "{metrics}");
+    }
+}
 
 /// With `UBS_METRICS` off nothing times or counts requests.
 async fn metrics_off(dbs: &Databases) {

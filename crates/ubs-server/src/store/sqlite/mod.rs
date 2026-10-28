@@ -29,6 +29,7 @@ use sqlx::sqlite::{
 use sqlx::{Sqlite, Transaction};
 use uuid::Uuid;
 
+use crate::disk::Disk;
 use crate::error::{ApiError, ApiResult};
 use crate::store::{AccountLimits, OpsStore, rules};
 
@@ -56,6 +57,9 @@ pub struct SqliteStore {
     files: Arc<Path>,
     /// A serving process's shared lock on [`lock_path`], held while it runs.
     _serving: Option<Arc<File>>,
+    /// A serving process's free disk space, which writes that add data check
+    /// (see [`crate::disk`]). Admin commands don't hold space back.
+    disk: Option<Arc<Disk>>,
 }
 
 impl SqliteStore {
@@ -100,6 +104,7 @@ impl SqliteStore {
             throttle: Arc::default(),
             files: files_dir(path).into(),
             _serving: None,
+            disk: None,
         };
         if store.start_sync_epoch(false).await? {
             tracing::info!(
@@ -138,7 +143,14 @@ impl SqliteStore {
     /// which only a rewrite turns off. `VACUUM` holds the writer for as long as
     /// it takes and needs free disk the size of the database, so it runs only
     /// while nothing waits on it: never beside a running server.
+    /// Skipped, with a warning, while the disk has less free space than the
+    /// database takes: a server low on disk must still start.
     pub async fn compact_on_start(&self) -> anyhow::Result<()> {
+        let free = crate::disk::available_space(self.data_dir()).ok();
+        self.compact_if_room(free).await
+    }
+
+    async fn compact_if_room(&self, disk_free: Option<u64>) -> anyhow::Result<()> {
         let pragma = |name: &'static str| async move {
             sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!("PRAGMA {name}")))
                 .fetch_one(&self.writer)
@@ -154,6 +166,14 @@ impl SqliteStore {
         }
         let page_size = pragma("page_size").await?;
         let mib = |pages: i64| pages * page_size / (1024 * 1024);
+        if disk_free.is_some_and(|free| free < (pages * page_size) as u64) {
+            tracing::warn!(
+                size_mib = mib(pages),
+                disk_free_mib = disk_free.unwrap_or(0) / (1024 * 1024),
+                "not compacting the database: compacting needs free disk the size of the database"
+            );
+            return Ok(());
+        }
         tracing::info!(
             size_mib = mib(pages),
             free_mib = mib(free),
@@ -171,6 +191,41 @@ impl SqliteStore {
             "compacted the database"
         );
         Ok(())
+    }
+
+    /// Holds `reserve` bytes of the disk back from writes that add data,
+    /// reading its free space every [`crate::disk::REFRESH`].
+    pub fn keep_free(&mut self, reserve: u64) {
+        let disk = Disk::new(self.data_dir(), reserve);
+        disk.spawn_refresh();
+        self.disk = Some(disk);
+    }
+
+    /// The disk this serving process keeps space free on.
+    pub fn disk(&self) -> Option<&Arc<Disk>> {
+        self.disk.as_ref()
+    }
+
+    /// Refuses a write adding about `bytes` while the disk is too full for it.
+    fn check_disk(&self, bytes: u64) -> ApiResult<()> {
+        self.disk.as_ref().map_or(Ok(()), |d| d.check(bytes))
+    }
+
+    /// The directory the database and its files are in.
+    fn data_dir(&self) -> &Path {
+        parent_dir(&self.files)
+    }
+
+    /// Bytes a copy of the database takes (without its free pages, as a backup leaves them out).
+    pub async fn used_bytes(&self) -> anyhow::Result<u64> {
+        let (pages, free, size): (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT page_count FROM pragma_page_count()),
+                    (SELECT freelist_count FROM pragma_freelist_count()),
+                    (SELECT page_size FROM pragma_page_size())",
+        )
+        .fetch_one(&self.reader)
+        .await?;
+        Ok(((pages - free) * size).max(0) as u64)
     }
 
     /// The writer connection, for tests that reach into the database.
@@ -448,11 +503,13 @@ mod tests {
             .unwrap();
         store.compact_on_start().await.unwrap();
         assert_eq!(pragma(pool, "page_count").await, full);
-        // Most of it free, a start gives it back.
+        // Most of it free, a start gives it back, but only with room to rewrite it.
         sqlx::query("DELETE FROM filler")
             .execute(pool)
             .await
             .unwrap();
+        store.compact_if_room(Some(1024 * 1024)).await.unwrap();
+        assert_eq!(pragma(pool, "page_count").await, full);
         store.compact_on_start().await.unwrap();
         assert_eq!(pragma(pool, "freelist_count").await, 0);
         assert!(pragma(pool, "page_count").await < full / 4);

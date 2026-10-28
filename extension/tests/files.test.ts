@@ -258,6 +258,7 @@ describe('sending files through the real server', () => {
     for (const [failure, tries] of [
       [new TypeError('Failed to fetch'), chunkRetry.delaysMs.length + 1],
       [new ApiError(413, 'too_large', 'too large'), 1],
+      [new ApiError(507, 'server_full', 'the server is out of storage space'), 1],
     ] as const) {
       const { api } = watched(a);
       let blobId = '';

@@ -181,6 +181,10 @@ struct StoreServeArgs {
     store_token: String,
     #[arg(long, env = "UBS_DB_READERS", default_value_t = 8)]
     db_readers: u32,
+    /// Free disk to keep, in MiB: writes that add data are refused (507 server_full)
+    /// rather than leave less. 0 holds nothing back.
+    #[arg(long, env = "UBS_MIN_FREE_MIB", default_value_t = 1024)]
+    min_free_mib: u64,
     /// Back up the database into this directory (see `admin backup create`). Unset: no backups.
     #[arg(long, env = "UBS_BACKUP_DIR")]
     backup_dir: Option<PathBuf>,
@@ -277,6 +281,10 @@ struct ServeArgs {
     /// Connections reading the database at once. Writes go through one more.
     #[arg(long, env = "UBS_DB_READERS", default_value_t = 8)]
     db_readers: u32,
+    /// Free disk to keep, in MiB: writes that add data are refused (507 server_full)
+    /// rather than leave less. 0 holds nothing back.
+    #[arg(long, env = "UBS_MIN_FREE_MIB", default_value_t = 1024)]
+    min_free_mib: u64,
     /// Back up the database into this directory (see `admin backup create`). Unset: no backups.
     #[arg(long, env = "UBS_BACKUP_DIR")]
     backup_dir: Option<PathBuf>,
@@ -531,6 +539,31 @@ fn init_logging(json: bool) {
     }
 }
 
+/// Says at start when the disk is already too full for writes, or smaller than one account's quota.
+fn warn_about_disk(store: &Store, quota_bytes: Option<u64>) {
+    let Some(disk) = store.sqlite().and_then(|s| s.disk()) else {
+        return;
+    };
+    let Some(free) = disk.free() else { return };
+    let mib = |b: u64| b / (1024 * 1024);
+    if free < disk.reserve() {
+        tracing::warn!(
+            free_mib = mib(free),
+            min_free_mib = mib(disk.reserve()),
+            "the disk has less free space than UBS_MIN_FREE_MIB: writes that add data are \
+             refused until some is freed"
+        );
+    } else if let Some(quota) = quota_bytes.filter(|&q| q > free - disk.reserve()) {
+        tracing::warn!(
+            free_mib = mib(free),
+            min_free_mib = mib(disk.reserve()),
+            quota_mib = mib(quota),
+            "UBS_QUOTA_MIB is more than the free disk: accounts can fill it before their quotas, \
+             and then get 507 server_full; see \"Disk space\" in docs/self-hosting.md"
+        );
+    }
+}
+
 async fn serve_store(args: StoreServeArgs) -> anyhow::Result<()> {
     init_logging(args.log_json);
     anyhow::ensure!(
@@ -538,7 +571,13 @@ async fn serve_store(args: StoreServeArgs) -> anyhow::Result<()> {
         "UBS_STORE_TOKEN must be at least {} characters",
         store_serve::MIN_TOKEN_LEN
     );
-    let store = Store::open_to_serve(&args.database, args.db_readers).await?;
+    let store = Store::open_to_serve(
+        &args.database,
+        args.db_readers,
+        args.min_free_mib * 1024 * 1024,
+    )
+    .await?;
+    warn_about_disk(&store, None);
     if let Some(dir) = args.backup_dir {
         let every = Duration::from_secs(args.backup_every_hours.max(1) * 3600);
         tracing::info!(dir = %dir.display(), hours = args.backup_every_hours, keep = args.backup_keep, "backing up");
@@ -608,7 +647,16 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     }
 
     let db = match args.store {
-        StoreKind::Sqlite => Store::open_to_serve(&args.database, args.db_readers).await?,
+        StoreKind::Sqlite => {
+            let store = Store::open_to_serve(
+                &args.database,
+                args.db_readers,
+                args.min_free_mib * 1024 * 1024,
+            )
+            .await?;
+            warn_about_disk(&store, Some(args.quota_mib as u64 * 1024 * 1024));
+            store
+        }
         StoreKind::Remote => {
             let url = args
                 .store_url

@@ -116,6 +116,11 @@ impl RecordStore for SqliteStore {
             defaults,
         } = upload;
         let now = now_ms();
+        // A batch that only deletes frees space, so it goes through on a full disk.
+        let adding: usize = batch.iter().map(|r| r.payload.len()).sum();
+        if adding > 0 {
+            self.check_disk(adding as u64)?;
+        }
         // Writes take turns, which keeps timestamps monotonic and makes the
         // precondition check race-free. Each statement is a trip to the
         // connection's thread that every other write waits behind, so the

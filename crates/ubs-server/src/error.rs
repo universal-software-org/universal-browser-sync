@@ -44,6 +44,10 @@ pub enum ApiError {
     TooManyAttempts,
     #[error("server is busy; retry shortly")]
     Busy,
+    /// The server's disk is too full to take more data (see [`crate::disk`]).
+    /// Reads, deletes and everything else still work.
+    #[error("the server is out of storage space; try again later")]
+    ServerFull,
     /// The account is being moved to another cell; writes resume once it has.
     #[error("this account is moving to another server; retry shortly")]
     AccountMoving,
@@ -87,6 +91,7 @@ impl ApiError {
             ApiError::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             ApiError::TooManyAttempts => (StatusCode::TOO_MANY_REQUESTS, "too_many_attempts"),
             ApiError::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
+            ApiError::ServerFull => (StatusCode::INSUFFICIENT_STORAGE, "server_full"),
             ApiError::AccountMoving => (StatusCode::SERVICE_UNAVAILABLE, "account_moving"),
             ApiError::AccountMoved(_) => (StatusCode::MISDIRECTED_REQUEST, "account_moved"),
             ApiError::ClientTooOld(_) => (StatusCode::UPGRADE_REQUIRED, "client_too_old"),
@@ -114,6 +119,7 @@ impl From<StoreError> for ApiError {
             StoreError::CollectionDenied => ApiError::CollectionDenied,
             StoreError::FileTooLarge => ApiError::FileTooLarge,
             StoreError::Busy => ApiError::Busy,
+            StoreError::Full => ApiError::ServerFull,
             StoreError::AccountMoving => ApiError::AccountMoving,
             StoreError::AccountMoved(cell) => ApiError::AccountMoved(cell),
             StoreError::NotFound => ApiError::NotFound,
@@ -149,6 +155,7 @@ impl From<ApiError> for StoreError {
             ApiError::CollectionDenied => StoreError::CollectionDenied,
             ApiError::FileTooLarge => StoreError::FileTooLarge,
             ApiError::Busy => StoreError::Busy,
+            ApiError::ServerFull => StoreError::Full,
             ApiError::AccountMoving => StoreError::AccountMoving,
             ApiError::AccountMoved(cell) => StoreError::AccountMoved(cell),
             ApiError::NotFound => StoreError::NotFound,
@@ -166,6 +173,12 @@ impl From<ApiError> for StoreError {
 
 impl From<sqlx::Error> for ApiError {
     fn from(e: sqlx::Error) -> Self {
+        // SQLITE_FULL, in any of its extended codes.
+        let full = matches!(&e, sqlx::Error::Database(db)
+            if db.code().and_then(|c| c.parse::<i32>().ok()).is_some_and(|c| c & 0xff == 13));
+        if full {
+            return ApiError::ServerFull;
+        }
         // Contention, not a fault: the client should retry.
         let retryable = match &e {
             sqlx::Error::PoolTimedOut => true,

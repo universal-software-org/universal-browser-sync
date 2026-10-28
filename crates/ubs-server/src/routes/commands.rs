@@ -18,6 +18,7 @@ use crate::store::CommandStore;
         (status = 201, body = CommandCreated),
         (status = 404, body = ErrorBody, description = "No such device on this account"),
         (status = 409, body = ErrorBody, description = "Target has too many pending commands"),
+        (status = 507, body = ErrorBody, description = "`server_full`: the server's disk is out of space; reads and deletes still work"),
     ))]
 pub async fn send(
     State(state): State<AppState>,

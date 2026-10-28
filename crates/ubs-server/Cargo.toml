@@ -19,6 +19,7 @@ base64.workspace = true
 ciborium.workspace = true
 clap.workspace = true
 data-encoding.workspace = true
+fs4.workspace = true
 futures-util.workspace = true
 governor.workspace = true
 hmac.workspace = true

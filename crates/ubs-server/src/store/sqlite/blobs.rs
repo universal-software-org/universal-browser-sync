@@ -58,6 +58,17 @@ impl BlobStore for SqliteStore {
         rules::check_file_size(blob.size, account.max_file_bytes(defaults))?;
         let cost = rules::blob_cost(blob.size);
         let used_after = rules::usage_after(used, 0, cost, account.quota_bytes(defaults))?;
+        // The disk must hold this file on top of what files already started still have to send.
+        let promised: i64 = sqlx::query_scalar(
+            "SELECT coalesce(sum(max(b.size - $2 * (SELECT count(*) FROM blob_chunks c
+                                                    WHERE c.blob_id = b.id), 0)), 0)
+             FROM blobs b WHERE NOT b.complete AND b.expires_at > $1",
+        )
+        .bind(now)
+        .bind(ubs_proto::FILE_CHUNK_LEN as i64)
+        .fetch_one(&mut *tx)
+        .await?;
+        self.check_disk(promised.max(0) as u64 + blob.size)?;
 
         let id = Uuid::new_v4();
         sqlx::query(
@@ -340,13 +351,18 @@ fn blob_complete() -> ApiError {
 
 /// Writes chunk `index` whole or not at all: a reader never sees half of it.
 async fn write_chunk(dir: &Path, index: u32, data: &[u8]) -> ApiResult<()> {
+    let part = dir.join(format!("{index}.{}.part", Uuid::new_v4().simple()));
     let write = async {
         tokio::fs::create_dir_all(dir).await?;
-        let part = dir.join(format!("{index}.{}.part", Uuid::new_v4().simple()));
         tokio::fs::write(&part, data).await?;
         tokio::fs::rename(&part, dir.join(index.to_string())).await
     };
     write.await.map_err(|e| {
+        // What a failed write left would only take more of the disk.
+        let _ = std::fs::remove_file(&part);
+        if e.kind() == ErrorKind::StorageFull {
+            return ApiError::ServerFull;
+        }
         anyhow::Error::from(e)
             .context("writing a file chunk")
             .into()

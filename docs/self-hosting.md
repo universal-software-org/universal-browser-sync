@@ -110,6 +110,7 @@ backups are in the `backups` folder beside it.
 | `UBS_ADMIN_BIND`                   | off                                 | Address for the admin API, which moves accounts between servers (see [Moving an account](#moving-an-account)). Keep it private.                                                                                                                                                                                                                                                                                                                                     |
 | `UBS_ADMIN_TOKEN`                  | none                                | At least 32 characters; the admin API's bearer token. Required with `UBS_ADMIN_BIND`.                                                                                                                                                                                                                                                                                                                                                                               |
 | `UBS_DB_READERS`                   | `8`                                 | Connections reading the database at once. Writes go one at a time through a connection of their own.                                                                                                                                                                                                                                                                                                                                                                |
+| `UBS_MIN_FREE_MIB`                 | `1024`                              | Free space kept on the database's disk. Uploads of records, commands and new files get `507 server_full` rather than leave less; reading, deleting and the cleanup go on. `0` holds nothing back. See [Disk space](#disk-space).                                                                                                                                                                                                                                    |
 | `UBS_BACKUP_DIR`                   | none (`/data/backups` in the image) | Back up the database here; unset, no backups. See [Backups](#backups).                                                                                                                                                                                                                                                                                                                                                                                              |
 | `UBS_BACKUP_EVERY_HOURS`           | `24`                                | How often. One is taken at start unless the newest is younger than this.                                                                                                                                                                                                                                                                                                                                                                                            |
 | `UBS_BACKUP_KEEP`                  | `14`                                | Backups kept; older ones are deleted.                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -192,6 +193,37 @@ Short codes are safe for two reasons:
   be used to try codes offline. The flip side: changing `UBS_SERVER_SECRET`
   makes outstanding single-use codes stop working. Permanent codes are read
   from the environment, so they keep working.
+
+## Disk space
+
+Quotas are per account and nothing adds them up, so they may promise more
+than the disk holds: ten accounts with the default 2 GiB share a 5 GiB disk
+fine until they all fill their quotas. The disk holds:
+
+- the database, `ubs.db` (and `ubs.db-wal` while the server runs): about what
+  the accounts store (`ubs_stored_bytes`), plus space freed by deleted records
+  that later ones reuse;
+- files on their way between devices, in `ubs.db-files`, for a week at most;
+- the backups: `UBS_BACKUP_KEEP` copies of the database without its free
+  space, and room for one more while it is written;
+- room to compact: a start rewrites the database once a quarter of it is free,
+  which needs free space its size. A start with less skips that and says so.
+
+When the disk runs low, the server keeps `UBS_MIN_FREE_MIB` (1 GiB by default)
+free. Uploads of records, commands and new files then get `507 server_full`,
+and the extension says the server is out of storage space instead of
+retrying. Reading, deleting, the hourly cleanup and backups go on, so devices
+keep their data and the disk never fills up so far that the database can't
+write. A backup that wouldn't fit fails and logs why. The server warns at
+start when the disk is already below `UBS_MIN_FREE_MIB`, or when one account's
+quota is more than the free space.
+
+To get space back, lower `UBS_BACKUP_KEEP`, lower quotas (`admin set-limits`:
+accounts over theirs keep what they have but can't add to it), delete accounts
+or move some to another server (see [Moving an account](#moving-an-account)).
+Watch `ubs_disk_free_bytes` (see [Monitoring](#monitoring)). With
+`UBS_STORE=remote` the storage service keeps the space instead: `store-serve`
+reads `UBS_MIN_FREE_MIB` too.
 
 ## Backups
 
@@ -284,8 +316,8 @@ To look without any other tools, run `ubs-server admin metrics` on the same
 machine (`docker compose exec server ubs-server admin metrics`, or the Unraid
 console). It reads `/metrics` every 2 seconds (`--every`) and shows
 requests per second, the 5xx share, p50/p95/p99 latency of the busiest
-routes, sync activity, throttled guesses, and when the last backup and cleanup
-ran, until Ctrl-C. `--once`, or output that isn't a terminal, prints one
+routes, sync activity, throttled guesses, the free disk, and when the last
+backup and cleanup ran, until Ctrl-C. `--once`, or output that isn't a terminal, prints one
 snapshot. `--url` or `UBS_METRICS_URL` points it at another address.
 
 For dashboards and alerts, scrape it with Prometheus, Grafana Agent, VictoriaMetrics or
@@ -294,24 +326,25 @@ Nothing in it names a user: requests are labelled by route template
 (`/v1/collections/{name}`), never by the path sent, and no label holds a
 login, collection or device.
 
-| Metric                                                                                            | Type                  | What                                                                                                               |
-| ------------------------------------------------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `ubs_build_info{version}`                                                                         | gauge                 | Always 1; the server's version.                                                                                    |
-| `ubs_process_start_time_seconds`                                                                  | gauge                 | When the server started.                                                                                           |
-| `ubs_http_responses_total{class}`                                                                 | counter               | Responses by status class, `1xx` to `5xx`.                                                                         |
-| `ubs_http_request_duration_seconds{method,route}`                                                 | histogram             | Time until the response starts, 5 ms to 10 s buckets. A push connection counts until it is upgraded.               |
-| `ubs_rate_limited_total`                                                                          | counter               | Requests refused with 429.                                                                                         |
-| `ubs_guesses_throttled_total{kind}`                                                               | counter               | Attempts refused by the guessing caps: `login`, `passphrase`, `recovery`, `invite`.                                |
-| `ubs_records_uploaded_total`, `ubs_bytes_uploaded_total`                                          | counter               | Records uploaded, and their encrypted bytes.                                                                       |
-| `ubs_files_created_total`                                                                         | counter               | Files reserved for sending to a device.                                                                            |
-| `ubs_file_bytes_uploaded_total`, `ubs_file_bytes_downloaded_total`                                | counter               | Encrypted file bytes in and out.                                                                                   |
-| `ubs_commands_sent_total`                                                                         | counter               | Commands queued for devices, such as a sent tab or file.                                                           |
-| `ubs_signups_total`                                                                               | counter               | Accounts created.                                                                                                  |
-| `ubs_push_connections`                                                                            | gauge                 | Open push connections.                                                                                             |
-| `ubs_accounts`, `ubs_devices`, `ubs_stored_bytes`                                                 | gauge                 | Totals, read from the database at each scrape.                                                                     |
-| `ubs_purged_total{kind}`                                                                          | counter               | What the hourly cleanup removed: `records`, `commands`, `pairing_channels`, `files`.                               |
-| `ubs_purge_failures_total`, `ubs_purge_last_success_timestamp_seconds`                            | counter, gauge        | Failed cleanups, and when one last succeeded (absent until then).                                                  |
-| `ubs_backup_failures_total`, `ubs_backup_last_success_timestamp_seconds`, `ubs_backup_last_bytes` | counter, gauge, gauge | Failed backups, and when the newest backup in `UBS_BACKUP_DIR` was taken and its size (absent until there is one). |
+| Metric                                                                                            | Type                  | What                                                                                                                     |
+| ------------------------------------------------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `ubs_build_info{version}`                                                                         | gauge                 | Always 1; the server's version.                                                                                          |
+| `ubs_process_start_time_seconds`                                                                  | gauge                 | When the server started.                                                                                                 |
+| `ubs_http_responses_total{class}`                                                                 | counter               | Responses by status class, `1xx` to `5xx`.                                                                               |
+| `ubs_http_request_duration_seconds{method,route}`                                                 | histogram             | Time until the response starts, 5 ms to 10 s buckets. A push connection counts until it is upgraded.                     |
+| `ubs_rate_limited_total`                                                                          | counter               | Requests refused with 429.                                                                                               |
+| `ubs_guesses_throttled_total{kind}`                                                               | counter               | Attempts refused by the guessing caps: `login`, `passphrase`, `recovery`, `invite`.                                      |
+| `ubs_records_uploaded_total`, `ubs_bytes_uploaded_total`                                          | counter               | Records uploaded, and their encrypted bytes.                                                                             |
+| `ubs_files_created_total`                                                                         | counter               | Files reserved for sending to a device.                                                                                  |
+| `ubs_file_bytes_uploaded_total`, `ubs_file_bytes_downloaded_total`                                | counter               | Encrypted file bytes in and out.                                                                                         |
+| `ubs_commands_sent_total`                                                                         | counter               | Commands queued for devices, such as a sent tab or file.                                                                 |
+| `ubs_signups_total`                                                                               | counter               | Accounts created.                                                                                                        |
+| `ubs_push_connections`                                                                            | gauge                 | Open push connections.                                                                                                   |
+| `ubs_accounts`, `ubs_devices`, `ubs_stored_bytes`                                                 | gauge                 | Totals, read from the database at each scrape.                                                                           |
+| `ubs_purged_total{kind}`                                                                          | counter               | What the hourly cleanup removed: `records`, `commands`, `pairing_channels`, `files`.                                     |
+| `ubs_purge_failures_total`, `ubs_purge_last_success_timestamp_seconds`                            | counter, gauge        | Failed cleanups, and when one last succeeded (absent until then).                                                        |
+| `ubs_backup_failures_total`, `ubs_backup_last_success_timestamp_seconds`, `ubs_backup_last_bytes` | counter, gauge, gauge | Failed backups, and when the newest backup in `UBS_BACKUP_DIR` was taken and its size (absent until there is one).       |
+| `ubs_disk_free_bytes`, `ubs_disk_reserve_bytes`                                                   | gauge, gauge          | Free space on the database's disk, and how much of it is kept back (`UBS_MIN_FREE_MIB`). Absent with `UBS_STORE=remote`. |
 
 Counters start from zero when the server restarts; `rate()` and `increase()`
 allow for that.
@@ -327,6 +360,9 @@ sum(rate(ubs_http_responses_total{class="5xx"}[5m])) / sum(rate(ubs_http_respons
 
 # Hours since the last backup; alert above twice UBS_BACKUP_EVERY_HOURS
 (time() - ubs_backup_last_success_timestamp_seconds) / 3600
+
+# Writes stop below the reserve; alert at twice it
+ubs_disk_free_bytes < 2 * ubs_disk_reserve_bytes
 
 # Cleanup should succeed hourly; alert above 3 hours
 (time() - ubs_purge_last_success_timestamp_seconds) / 3600
@@ -397,6 +433,9 @@ How many users one server holds, what runs out first and what to tune is in
   machine, restored with `ubs-server admin backup restore`. After putting a
   database back any other way, run `ubs-server admin restored` before the
   server starts.
+- **Disk**: quotas may add up to more than the disk; the server keeps
+  `UBS_MIN_FREE_MIB` free and refuses new data below it (see
+  [Disk space](#disk-space)).
 - **Metrics**: turn on `UBS_METRICS` and alert on them (see
   [Monitoring](#monitoring)).
 - Users who forget both passphrase and recovery key cannot be helped. That

@@ -27,6 +27,7 @@ const OCTET_STREAM: &str = "application/octet-stream";
         (status = 201, body = BlobCreated),
         (status = 404, body = ErrorBody, description = "No such device on this account"),
         (status = 413, body = ErrorBody, description = "`file_too_large`: over the account's `max_file_bytes`; `quota_exceeded`: no room left"),
+        (status = 507, body = ErrorBody, description = "`server_full`: the server's disk is out of space; reads and deletes still work"),
     ))]
 pub async fn create(
     State(state): State<AppState>,
@@ -68,6 +69,7 @@ pub async fn create(
         (status = 404, body = ErrorBody, description = "No such unfinished blob from this device"),
         (status = 409, body = ErrorBody, description = "`blob_complete`: every chunk has arrived"),
         (status = 429, body = ErrorBody, description = "`rate_limited`: the account is uploading too fast; a chunk waits up to 10 s for its turn first"),
+        (status = 507, body = ErrorBody, description = "`server_full`: the disk filled up before the file did"),
     ))]
 pub async fn put_chunk(
     State(state): State<AppState>,

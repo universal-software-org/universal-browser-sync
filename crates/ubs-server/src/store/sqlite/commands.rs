@@ -18,6 +18,7 @@ impl CommandStore for SqliteStore {
         limits: CommandLimits,
     ) -> ApiResult<Committed<Uuid>> {
         let now = now_ms();
+        self.check_disk(payload.len() as u64)?;
         let mut tx = self.write_account(account_id).await?;
         let found: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM devices WHERE id = $1 AND account_id = $2)",

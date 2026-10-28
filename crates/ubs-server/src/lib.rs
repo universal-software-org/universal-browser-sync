@@ -10,6 +10,7 @@ pub mod backup;
 pub mod bus;
 pub mod cbor;
 pub mod config;
+pub mod disk;
 pub mod error;
 pub mod limits;
 pub mod maintenance;

@@ -59,9 +59,13 @@ async function inFlight(from: number, to: number, limit: number, task: (i: numbe
   if (failure) throw failure.err;
 }
 
-/** Worth trying again: the network, the server or something in front of it failing for now. */
+/**
+ * Worth trying again: the network, the server or something in front of it failing for now. A server
+ * whose disk is full (`server_full`) isn't: that lasts until someone frees space.
+ */
 export function isPassing(err: unknown): boolean {
-  return isNetworkError(err) || (err instanceof ApiError && (err.status === 429 || err.status >= 500));
+  if (err instanceof ApiError) return err.code !== 'server_full' && (err.status === 429 || err.status >= 500);
+  return isNetworkError(err);
 }
 
 /** Runs `attempt` (one chunk's request), trying again while it fails for passing reasons. */

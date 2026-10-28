@@ -143,6 +143,9 @@ pub enum StoreError {
     /// Contention: the caller should retry shortly.
     #[error("storage is busy; retry shortly")]
     Busy,
+    /// The backend's disk is too full to take more data.
+    #[error("storage is out of space")]
+    Full,
     #[error("this account is moving to another server; retry shortly")]
     AccountMoving,
     #[error("this account has moved to cell {0}")]

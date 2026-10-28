@@ -73,7 +73,9 @@ before it, even if the server clock goes backwards.
   batch (records or tombstones). 412 unless `<ms>` is the collection's
   current `last_modified`: another device wrote since then, or the server
   was restored from a backup and lost writes. 413 `quota_exceeded` or 403
-  `collection_denied` if the account's limits refuse it.
+  `collection_denied` if the account's limits refuse it. 507 `server_full`
+  if the server's disk is too full for new data; a batch of tombstones only
+  still goes through.
 - `DELETE /collections/{name}`.
 
 ### Account limits
@@ -133,7 +135,8 @@ Receivers validate every payload and ignore what they cannot use. Only
 - `POST /devices/{id}/commands` (CBOR `{payload}`), `GET /commands` (CBOR),
   `DELETE /commands/{id}` to acknowledge.
 - Payload: `{kind: "openTab", id, url, title, senderDeviceId, senderName, sent}`.
-- Commands expire after 14 days; at most 200 may wait per device.
+- Commands expire after 14 days; at most 200 may wait per device. Sending
+  one gets `507 server_full` while the server's disk is too full.
 
 ## Send files
 
@@ -142,8 +145,8 @@ command telling that device where it is and how to open it.
 
 | Endpoint | |
 |---|---|
-| `POST /devices/{id}/blobs` (JSON `{size}`) | `201 {id, chunks}`. `size` is the plaintext size. `404` for an unknown device, `413 file_too_large` over `max_file_bytes`, `413 quota_exceeded` if it doesn't fit the quota. |
-| `PUT /blobs/{id}/chunks/{n}` (`application/octet-stream`) | The sender only, until the last chunk is in. Each chunk's sealed length is fixed by the size: 1 MiB of plaintext (the last one less) plus 41 bytes. `204`, or `201` once every chunk is there. Putting a chunk again replaces it; after `201`, `409 blob_complete`. An account's chunks may be paced (`UBS_FILE_MIB_PER_SEC`, after a first 32 at once): a chunk waits for its turn, and only one that would wait over 10 s gets `429 rate_limited` with `Retry-After`. |
+| `POST /devices/{id}/blobs` (JSON `{size}`) | `201 {id, chunks}`. `size` is the plaintext size. `404` for an unknown device, `413 file_too_large` over `max_file_bytes`, `413 quota_exceeded` if it doesn't fit the quota, `507 server_full` if the server's disk can't hold it. |
+| `PUT /blobs/{id}/chunks/{n}` (`application/octet-stream`) | The sender only, until the last chunk is in. Each chunk's sealed length is fixed by the size: 1 MiB of plaintext (the last one less) plus 41 bytes. `204`, or `201` once every chunk is there. Putting a chunk again replaces it; after `201`, `409 blob_complete`. An account's chunks may be paced (`UBS_FILE_MIB_PER_SEC`, after a first 32 at once): a chunk waits for its turn, and only one that would wait over 10 s gets `429 rate_limited` with `Retry-After`. `507 server_full` if the disk filled up meanwhile. |
 | `GET /blobs/{id}/chunks/{n}` | The target only, once complete. |
 | `DELETE /blobs/{id}` | The sender or the target. The target deletes it once the file is saved. |
 
