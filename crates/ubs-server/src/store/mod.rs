@@ -13,6 +13,7 @@
 //! write produced, for [`crate::bus::Bus`] to deliver once the transaction
 //! has committed.
 
+pub mod backup;
 mod methods;
 mod remote;
 mod sqlite;

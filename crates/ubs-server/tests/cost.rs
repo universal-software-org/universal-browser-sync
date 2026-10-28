@@ -22,17 +22,38 @@ use ubs_proto::{Browser, DeviceMeta, RecordUpload};
 use ubs_server::config::{Limits, Registration};
 use ubs_server::{AppState, Settings, Store};
 
-/// Statements sqlx ran, from its `sqlx::query` events.
+/// Statements sqlx ran, from its `sqlx::query` events. Not the pragmas that
+/// set up a connection: the read pool opens one when reads overlap, which
+/// depends on timing, and requests run no pragmas of their own.
 static STATEMENTS: AtomicU64 = AtomicU64::new(0);
 
 struct CountStatements;
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CountStatements {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        if event.metadata().target() == "sqlx::query" {
+        if event.metadata().target() != "sqlx::query" {
+            return;
+        }
+        let mut summary = Summary(String::new());
+        event.record(&mut summary);
+        if !summary.0.starts_with("PRAGMA") {
             STATEMENTS.fetch_add(1, Ordering::Relaxed);
         }
     }
+}
+
+/// A `sqlx::query` event's `summary`: the start of its SQL.
+struct Summary(String);
+
+impl tracing::field::Visit for Summary {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "summary" {
+            self.0 = value.into();
+        }
+    }
+
+    // sqlx gives `summary` as a string; the other fields don't matter.
+    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
 }
 
 /// The most each request may cost: statements, and WAL pages.

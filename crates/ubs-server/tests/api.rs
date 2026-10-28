@@ -1191,7 +1191,7 @@ async fn backup_and_restore(dbs: &Databases) {
         .unwrap();
 
     let dir = dbs.fresh_path().with_extension("backups");
-    let path = ubs_server::backup::run(&srv.store(), &dir, 3)
+    let path = ubs_server::store::backup::run(&srv.store(), &dir, 3)
         .await
         .unwrap();
     let name = path.file_name().unwrap().to_str().unwrap();
@@ -3821,7 +3821,7 @@ async fn background_maintenance(dbs: &Databases) {
     let backups = dbs
         .dir
         .join(format!("bg-backups-{}", uuid::Uuid::new_v4().simple()));
-    ubs_server::backup::spawn(
+    ubs_server::store::backup::spawn(
         srv.store(),
         backups,
         std::time::Duration::from_secs(3600),

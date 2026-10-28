@@ -360,8 +360,11 @@ async fn write_chunk(dir: &Path, index: u32, data: &[u8]) -> ApiResult<()> {
     write.await.map_err(|e| {
         // What a failed write left would only take more of the disk.
         let _ = std::fs::remove_file(&part);
-        if e.kind() == ErrorKind::StorageFull {
-            return ApiError::ServerFull;
+        match e.kind() {
+            ErrorKind::StorageFull => return ApiError::ServerFull,
+            // The blob was deleted meanwhile, its directory with it: not worth trying again.
+            ErrorKind::NotFound => return ApiError::NotFound,
+            _ => {}
         }
         anyhow::Error::from(e)
             .context("writing a file chunk")

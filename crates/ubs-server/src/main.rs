@@ -6,9 +6,9 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 use ubs_server::config::{Limits, Registration};
-use ubs_server::store::{DefaultLimits, LimitChange, LimitsChange, RemoteStore};
+use ubs_server::store::{DefaultLimits, LimitChange, LimitsChange, RemoteStore, backup};
 use ubs_server::{
-    AppState, Settings, Store, admin, admin_api, backup, maintenance, metrics_view, store_serve,
+    AppState, Settings, Store, admin, admin_api, maintenance, metrics_view, store_serve,
 };
 
 #[derive(Parser)]

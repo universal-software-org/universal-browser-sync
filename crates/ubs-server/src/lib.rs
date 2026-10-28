@@ -6,7 +6,6 @@
 pub mod admin;
 pub mod admin_api;
 pub mod auth;
-pub mod backup;
 pub mod bus;
 pub mod cbor;
 pub mod config;

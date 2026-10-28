@@ -15,8 +15,8 @@ use anyhow::Context;
 use sqlx::Connection;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
+use super::{Store, lock_path};
 use crate::metrics::Metrics;
-use crate::store::{Store, lock_path};
 
 const PREFIX: &str = "ubs-";
 const SUFFIX: &str = ".db";
