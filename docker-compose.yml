@@ -42,6 +42,8 @@ services:
       # your own). Trust its X-Forwarded-For, or every user shares
       # the proxy's rate-limit budget.
       UBS_TRUST_PROXY: "true"
+      # Off unless .env sets UBS_METRICS=true; see docs/self-hosting.md#monitoring.
+      UBS_METRICS: ${UBS_METRICS:-false}
       UBS_METRICS_BIND: 0.0.0.0:9100
     ports:
       # Localhost only by default. A tunnel or proxy on another machine needs

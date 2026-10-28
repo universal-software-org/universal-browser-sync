@@ -206,6 +206,7 @@ fn test_settings(limits: Limits) -> Settings {
         registration: Registration::Open,
         limits,
         trust_proxy: false,
+        metrics: true,
         invite_codes: vec![],
     }
 }
@@ -307,6 +308,7 @@ scenarios!(
     push_connection_cap,
     purge,
     health_metrics_admin,
+    metrics_off,
     push_rechecks_revocation,
     last_seen_refreshes,
     pairing_token_reuse,
@@ -319,6 +321,22 @@ scenarios!(
     slow_clients,
     unauthenticated_push_cap,
 );
+
+/// With `UBS_METRICS` off nothing times or counts requests.
+async fn metrics_off(dbs: &Databases) {
+    let settings = Settings {
+        metrics: false,
+        ..test_settings(test_limits())
+    };
+    let srv = TestServer::serve_with(dbs.fresh_db().await, settings).await;
+    srv.signup("quiet@example.com").await;
+    let metrics = srv.metrics().await;
+    assert!(
+        metrics.contains("ubs_http_responses_total{class=\"2xx\"} 0\n"),
+        "{metrics}"
+    );
+    assert!(!metrics.contains("ubs_http_request_duration_seconds_count"));
+}
 
 async fn used_bytes(db: &SqlitePool, login: &str) -> i64 {
     sqlx::query_scalar("SELECT used_bytes FROM accounts WHERE login = $1")
@@ -1137,32 +1155,70 @@ async fn health_metrics_admin(dbs: &Databases) {
         "ok"
     );
     let a = srv.signup("admin@example.com").await;
-    a.push("tabs", &[rec("t", "x")], None).await.unwrap();
+    a.push("secret-collection", &[rec("t", "x")], None)
+        .await
+        .unwrap();
 
-    let state = AppState::new(
-        srv.store(),
-        Settings {
-            cell: CELL.into(),
-            server_secret: vec![0; 32],
-            registration: Registration::Open,
-            limits: test_limits(),
-            trust_proxy: false,
-            invite_codes: vec![],
-        },
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/metrics", listener.local_addr().unwrap());
-    tokio::spawn(async move {
-        axum::serve(listener, ubs_server::metrics_app(state))
-            .await
-            .unwrap()
-    });
-    let metrics = reqwest::get(url).await.unwrap().text().await.unwrap();
+    let metrics = srv.metrics().await;
     assert!(metrics.contains("ubs_accounts 1"), "{metrics}");
     assert!(metrics.contains("# TYPE ubs_http_responses_total counter"));
+    assert!(metrics.contains(&format!(
+        "ubs_build_info{{version=\"{}\"}} 1\n",
+        env!("CARGO_PKG_VERSION")
+    )));
+    // Labelled by route template, never by the path a client sent.
+    let upload = "method=\"POST\",route=\"/v1/collections/{name}\"";
     assert!(
-        !metrics.contains("admin@example.com"),
-        "no user data in metrics"
+        metrics.contains(&format!(
+            "ubs_http_request_duration_seconds_count{{{upload}}} 1\n"
+        )),
+        "{metrics}"
+    );
+    assert!(metrics.contains(&format!(
+        "ubs_http_request_duration_seconds_bucket{{{upload},le=\"+Inf\"}} 1\n"
+    )));
+    for secret in ["admin@example.com", "secret-collection"] {
+        assert!(!metrics.contains(secret), "no user data in metrics");
+    }
+
+    // What `ubs-server admin metrics` shows of it.
+    let client = reqwest::Client::new();
+    let first = ubs_server::metrics_view::fetch(&client, &srv.metrics_url)
+        .await
+        .unwrap();
+    a.push("secret-collection", &[rec("u", "y")], None)
+        .await
+        .unwrap();
+    let second = ubs_server::metrics_view::fetch(&client, &srv.metrics_url)
+        .await
+        .unwrap();
+    let screen = ubs_server::metrics_view::render(
+        &second,
+        Some((&first, std::time::Duration::from_secs(1))),
+        std::time::SystemTime::now(),
+        &srv.metrics_url,
+    );
+    for part in [
+        "Server",
+        "Traffic",
+        "Latency, last 1s",
+        "Sync",
+        "Housekeeping",
+    ] {
+        assert!(screen.contains(part), "{part} in\n{screen}");
+    }
+    let route = screen
+        .lines()
+        .find(|l| l.trim_start().starts_with("POST /v1/collections/{name}"))
+        .unwrap_or_else(|| panic!("upload latency in\n{screen}"));
+    assert_eq!(route.split_whitespace().nth(2), Some("1"), "{screen}");
+    let records = screen
+        .lines()
+        .find(|l| l.trim_start().starts_with("records uploaded"))
+        .unwrap();
+    assert_eq!(
+        records.split_whitespace().collect::<Vec<_>>(),
+        ["records", "uploaded", "1.0", "2"]
     );
 
     let accounts = ubs_server::admin::list_accounts(&srv.store())
@@ -1906,6 +1962,20 @@ async fn files(dbs: &Databases) {
     let mut received = Vec::new();
     b.receive_file(&file, &mut received).await.unwrap();
     assert_eq!(received, data);
+    let metrics = srv.metrics().await;
+    let sealed: u64 = (0..ubs_proto::file_chunk_count(data.len() as u64))
+        .map(|n| ubs_proto::sealed_chunk_len(data.len() as u64, n).unwrap())
+        .sum();
+    for line in [
+        "ubs_files_created_total 1".to_owned(),
+        format!("ubs_file_bytes_uploaded_total {sealed}"),
+        format!("ubs_file_bytes_downloaded_total {sealed}"),
+    ] {
+        assert!(
+            metrics.contains(&format!("{line}\n")),
+            "{line} in\n{metrics}"
+        );
+    }
     assert_eq!(
         used_bytes(&srv.db, login).await,
         before,
@@ -3670,18 +3740,40 @@ async fn background_maintenance(dbs: &Databases) {
         .await
         .unwrap();
     let state = AppState::new(srv.store(), test_settings(test_limits()));
-    ubs_server::maintenance::spawn(state, std::time::Duration::from_millis(50));
+    ubs_server::maintenance::spawn(state.clone(), std::time::Duration::from_millis(50));
+    let backups = dbs
+        .dir
+        .join(format!("bg-backups-{}", uuid::Uuid::new_v4().simple()));
+    ubs_server::backup::spawn(
+        srv.store(),
+        backups,
+        std::time::Duration::from_secs(3600),
+        3,
+        state.metrics.clone(),
+    );
+    // Both run at start, and say so in the metrics.
+    let mut metrics = String::new();
     for _ in 0..100 {
-        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM records")
-            .fetch_one(&srv.db)
-            .await
-            .unwrap();
-        if left == 0 {
+        metrics = ubs_server::metrics::render(axum::extract::State(state.clone())).await;
+        if metrics.contains("ubs_purged_total{kind=\"records\"} 1\n")
+            && metrics.contains("ubs_purge_last_success_timestamp_seconds ")
+            && metrics.contains("ubs_backup_last_success_timestamp_seconds ")
+        {
+            let left: i64 = sqlx::query_scalar("SELECT count(*) FROM records")
+                .fetch_one(&srv.db)
+                .await
+                .unwrap();
+            assert_eq!(left, 0, "the background job purged the expired record");
+            assert!(
+                metrics.contains("ubs_backup_failures_total 0\n"),
+                "{metrics}"
+            );
+            assert!(!metrics.contains("ubs_backup_last_bytes 0\n"), "{metrics}");
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    panic!("the background job did not purge the expired record");
+    panic!("the background jobs did not purge and back up:\n{metrics}");
 }
 
 async fn health_without_db(dbs: &Databases) {

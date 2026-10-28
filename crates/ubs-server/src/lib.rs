@@ -14,6 +14,7 @@ pub mod error;
 pub mod limits;
 pub mod maintenance;
 pub mod metrics;
+pub mod metrics_view;
 pub mod push;
 pub mod routes;
 pub mod serve;
@@ -148,11 +149,16 @@ pub fn app(state: AppState) -> (Router, utoipa::openapi::OpenApi) {
         .layer(middleware::from_fn_with_state(
             state.clone(),
             limits::rate_limit,
-        ))
-        .layer(middleware::from_fn_with_state(
+        ));
+    let router = if state.settings.metrics {
+        router.layer(middleware::from_fn_with_state(
             state.clone(),
             metrics::track,
         ))
+    } else {
+        router
+    };
+    let router = router
         .layer(DefaultBodyLimit::max(
             state.settings.limits.max_request_bytes,
         ))

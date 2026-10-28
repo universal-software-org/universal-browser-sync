@@ -19,9 +19,16 @@ pub fn spawn(state: AppState, every: Duration) {
         loop {
             tick.tick().await;
             match purge(&state.store).await {
-                Ok(r) if r != PurgeReport::default() => tracing::info!(?r, "purged expired data"),
-                Ok(_) => {}
-                Err(e) => tracing::warn!(error = format!("{e:#}"), "purge failed"),
+                Ok(r) => {
+                    state.metrics.purged(&r);
+                    if r != PurgeReport::default() {
+                        tracing::info!(?r, "purged expired data");
+                    }
+                }
+                Err(e) => {
+                    state.metrics.purge_failed();
+                    tracing::warn!(error = format!("{e:#}"), "purge failed");
+                }
             }
             state.limits.prune();
         }

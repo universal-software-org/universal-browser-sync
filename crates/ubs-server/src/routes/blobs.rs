@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::DeviceAuth;
 use crate::error::{ApiError, ApiResult, ErrorBody};
+use crate::metrics::Metrics;
 use crate::store::{BlobStore, NewBlob};
 
 const OCTET_STREAM: &str = "application/octet-stream";
@@ -44,6 +45,7 @@ pub async fn create(
         .store
         .create_blob(&blob, &limits.account_defaults, limits.blobs)
         .await?;
+    Metrics::inc(&state.metrics.files_created, 1);
     Ok((
         StatusCode::CREATED,
         Json(BlobCreated {
@@ -93,6 +95,7 @@ pub async fn put_chunk(
             state.settings.limits.blobs,
         )
         .await?;
+    Metrics::inc(&state.metrics.file_bytes_uploaded, body.len() as u64);
     Ok(if complete {
         StatusCode::CREATED
     } else {
@@ -117,7 +120,9 @@ pub async fn get_chunk(
         .get_blob_chunk(auth.device_id, id, n)
         .await?
         .ok_or(ApiError::NotFound)?;
-    Ok(([(header::CONTENT_TYPE, OCTET_STREAM)], data.into_vec()))
+    let data = data.into_vec();
+    Metrics::inc(&state.metrics.file_bytes_downloaded, data.len() as u64);
+    Ok(([(header::CONTENT_TYPE, OCTET_STREAM)], data))
 }
 
 /// Deletes a blob the caller sent or was sent, giving its storage back.

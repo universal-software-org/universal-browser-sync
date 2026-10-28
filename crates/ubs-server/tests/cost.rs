@@ -136,6 +136,7 @@ async fn serve(store: Store) -> String {
             ..Limits::default()
         },
         trust_proxy: false,
+        metrics: true,
         invite_codes: vec![],
     };
     let (router, _) = ubs_server::app(AppState::new(store, settings));

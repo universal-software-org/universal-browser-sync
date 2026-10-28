@@ -54,6 +54,7 @@ async fn main() -> anyhow::Result<()> {
             ..Limits::default()
         },
         trust_proxy: false,
+        metrics: false,
         invite_codes: vec![],
     };
     let (router, _) = ubs_server::app(AppState::new(store, settings));

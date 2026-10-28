@@ -8,12 +8,14 @@
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Context;
 use sqlx::Connection;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
+use crate::metrics::Metrics;
 use crate::store::{Store, lock_path};
 
 const PREFIX: &str = "ubs-";
@@ -21,11 +23,15 @@ const SUFFIX: &str = ".db";
 
 /// Backs up into `dir` at start (unless the newest backup is younger than `every`) and then
 /// every `every`, keeping the newest `keep`.
-pub fn spawn(store: Store, dir: PathBuf, every: Duration, keep: usize) {
+pub fn spawn(store: Store, dir: PathBuf, every: Duration, keep: usize, metrics: Arc<Metrics>) {
     tokio::spawn(async move {
+        let newest = newest(&dir);
+        if let Some((at, bytes)) = newest {
+            metrics.backed_up(at, bytes);
+        }
         // A restart soon after a backup must not take another: a crash loop would
         // otherwise replace every older backup with copies of the current state.
-        let first = match newest_age(&dir) {
+        let first = match newest.and_then(|(at, _)| at.elapsed().ok()) {
             Some(age) if age < every => every - age,
             _ => Duration::ZERO,
         };
@@ -33,8 +39,15 @@ pub fn spawn(store: Store, dir: PathBuf, every: Duration, keep: usize) {
         loop {
             tick.tick().await;
             match run(&store, &dir, keep).await {
-                Ok(path) => tracing::info!(path = %path.display(), "backed up"),
-                Err(e) => tracing::warn!(error = format!("{e:#}"), "backup failed"),
+                Ok(path) => {
+                    let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
+                    metrics.backed_up(SystemTime::now(), bytes);
+                    tracing::info!(path = %path.display(), "backed up");
+                }
+                Err(e) => {
+                    metrics.backup_failed();
+                    tracing::warn!(error = format!("{e:#}"), "backup failed");
+                }
             }
         }
     });
@@ -258,14 +271,10 @@ pub fn list(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
 }
 
 /// How long ago the newest backup in `dir` was written, if there is one.
-fn newest_age(dir: &Path) -> Option<Duration> {
-    let newest = list(dir).ok()?.pop()?;
-    std::fs::metadata(newest)
-        .ok()?
-        .modified()
-        .ok()?
-        .elapsed()
-        .ok()
+/// When the newest backup in `dir` was written, and its size.
+fn newest(dir: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(list(dir).ok()?.pop()?).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 /// Deletes all but the newest `keep` backups in `dir`.

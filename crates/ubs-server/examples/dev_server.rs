@@ -73,6 +73,7 @@ async fn main() -> anyhow::Result<()> {
             ..Limits::default()
         },
         trust_proxy: false,
+        metrics: env::<u16>("UBS_DEV_METRICS_PORT").is_some(),
         invite_codes: vec![],
     };
     let state = AppState::new(store, settings);

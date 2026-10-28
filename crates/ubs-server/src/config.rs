@@ -126,6 +126,8 @@ pub struct Settings {
     pub limits: Limits,
     /// Take the client IP from `X-Forwarded-For` (only behind a trusted reverse proxy).
     pub trust_proxy: bool,
+    /// Time and count requests for `/metrics` (`UBS_METRICS`).
+    pub metrics: bool,
     /// Hashes of reusable invite codes (`UBS_INVITE_CODES`), accepted besides
     /// the single-use ones in the database. Only used with `Registration::Invite`.
     pub invite_codes: Vec<[u8; 32]>,

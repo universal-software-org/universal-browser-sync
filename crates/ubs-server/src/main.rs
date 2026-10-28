@@ -7,7 +7,9 @@ use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 use ubs_server::config::{Limits, Registration};
 use ubs_server::store::{DefaultLimits, LimitChange, LimitsChange, RemoteStore};
-use ubs_server::{AppState, Settings, Store, admin, admin_api, backup, maintenance, store_serve};
+use ubs_server::{
+    AppState, Settings, Store, admin, admin_api, backup, maintenance, metrics_view, store_serve,
+};
 
 #[derive(Parser)]
 #[command(version, about = "Universal Browser Sync server")]
@@ -107,6 +109,23 @@ enum AdminCommand {
         login: String,
         #[arg(long)]
         cell: String,
+    },
+    /// Show a running server's metrics (UBS_METRICS) live, refreshing until Ctrl-C.
+    /// Needs no database or secret.
+    Metrics {
+        /// The server's /metrics, at UBS_METRICS_BIND.
+        #[arg(
+            long,
+            env = "UBS_METRICS_URL",
+            default_value = "http://127.0.0.1:9100/metrics"
+        )]
+        url: String,
+        /// Seconds between refreshes.
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u64).range(1..))]
+        every: u64,
+        /// Print one snapshot and exit (also what happens when not on a terminal).
+        #[arg(long)]
+        once: bool,
     },
     /// Take, list and restore backups of the database.
     Backup {
@@ -242,9 +261,12 @@ struct ServeArgs {
     /// Wrong invite codes per minute across servers sharing a store, from any address.
     #[arg(long, env = "UBS_INVITE_FAILURES_PER_MIN", default_value_t = 60)]
     invite_failures_per_min: u32,
-    /// Serve Prometheus metrics on this address (keep it private), e.g. 127.0.0.1:9100.
-    #[arg(long, env = "UBS_METRICS_BIND")]
-    metrics_bind: Option<SocketAddr>,
+    /// Count requests and serve Prometheus metrics on UBS_METRICS_BIND.
+    #[arg(long, env = "UBS_METRICS")]
+    metrics: bool,
+    /// Where to serve metrics, with UBS_METRICS (keep it private).
+    #[arg(long, env = "UBS_METRICS_BIND", default_value = "127.0.0.1:9100")]
+    metrics_bind: SocketAddr,
     /// Serve the admin API, for moving accounts between cells, on this address
     /// (keep it private). Needs UBS_ADMIN_TOKEN.
     #[arg(long, env = "UBS_ADMIN_BIND")]
@@ -286,6 +308,9 @@ async fn main() -> anyhow::Result<()> {
             AdminCommand::GenerateInviteCode => {
                 println!("{}", admin::new_invite_code(admin::PERMANENT_CODE_LEN));
                 Ok(())
+            }
+            AdminCommand::Metrics { url, every, once } => {
+                metrics_view::watch(&url, Duration::from_secs(every), once).await
             }
             AdminCommand::Backup { dir, command } => {
                 run_backup(&database, dir.as_deref(), command).await
@@ -417,7 +442,9 @@ async fn run_admin(
     command: AdminCommand,
 ) -> anyhow::Result<()> {
     match command {
-        AdminCommand::GenerateInviteCode => unreachable!("handled without a database"),
+        AdminCommand::GenerateInviteCode | AdminCommand::Metrics { .. } => {
+            unreachable!("handled without a database")
+        }
         AdminCommand::CreateInvite { count, days } => {
             let secret = server_secret.context(
                 "set UBS_SERVER_SECRET to the server's own: invite codes are keyed with it",
@@ -515,7 +542,14 @@ async fn serve_store(args: StoreServeArgs) -> anyhow::Result<()> {
     if let Some(dir) = args.backup_dir {
         let every = Duration::from_secs(args.backup_every_hours.max(1) * 3600);
         tracing::info!(dir = %dir.display(), hours = args.backup_every_hours, keep = args.backup_keep, "backing up");
-        backup::spawn(store.clone(), dir, every, args.backup_keep);
+        // Nothing serves metrics here.
+        backup::spawn(
+            store.clone(),
+            dir,
+            every,
+            args.backup_keep,
+            Default::default(),
+        );
     }
     let listener = tokio::net::TcpListener::bind(args.bind).await?;
     tracing::info!(addr = %args.bind, "serving the store");
@@ -613,6 +647,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             ..Limits::default()
         },
         trust_proxy: args.trust_proxy,
+        metrics: args.metrics,
         invite_codes,
     };
     let state = AppState::new(db, settings);
@@ -620,10 +655,17 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     if let Some(dir) = args.backup_dir {
         let every = Duration::from_secs(args.backup_every_hours.max(1) * 3600);
         tracing::info!(dir = %dir.display(), hours = args.backup_every_hours, keep = args.backup_keep, "backing up");
-        backup::spawn(state.store.clone(), dir, every, args.backup_keep);
+        backup::spawn(
+            state.store.clone(),
+            dir,
+            every,
+            args.backup_keep,
+            state.metrics.clone(),
+        );
     }
 
-    if let Some(addr) = args.metrics_bind {
+    if args.metrics {
+        let addr = args.metrics_bind;
         let listener = tokio::net::TcpListener::bind(addr).await?;
         tracing::info!(%addr, "metrics listening");
         let app = ubs_server::metrics_app(state.clone());

@@ -22,8 +22,9 @@ server stops with `cannot write to /data`; fix it with
 `sudo chown -R 1000:1000 data`, or set `UBS_UID` and `UBS_GID` in `.env` to
 the folder's owner (`id -u`, `id -g`).
 
-This runs the server with the API on `127.0.0.1:8787` and metrics on
-`127.0.0.1:9100`. The extension requires HTTPS for any server except
+This runs the server with the API on `127.0.0.1:8787`, and with
+`UBS_METRICS=true` in `.env`, metrics on `127.0.0.1:9100` (see
+[Monitoring](#monitoring)). The extension requires HTTPS for any server except
 `localhost` and local-network addresses (see below), so put a reverse proxy
 or a Cloudflare Tunnel in front of port 8787.
 
@@ -104,7 +105,8 @@ backups are in the `backups` folder beside it.
 | `UBS_FILE_CHUNKS_PER_MIN`          | `12000`                             | Per-IP limit on file chunks, 1 MiB each, apart from the one above so sending a file doesn't use up syncing's: 12,000 a minute is about 200 MiB/s.                                                                                                                                                                                                                                                                                                                   |
 | `UBS_FILE_MIB_PER_SEC`             | `0`                                 | How fast one account may upload files, after a first 32 MiB at full speed; `0` doesn't limit it. Faster uploads are slowed down rather than refused, so one account can't take the disk from everyone: worth setting on a server many people share.                                                                                                                                                                                                                 |
 | `UBS_LOGIN_FAILURES_PER_MIN`       | `10`                                | Failed passphrase or recovery checks per login per minute, counted across every server sharing a remote store; further attempts are refused until the minute is up, from any address.                                                                                                                                                                                                                                                                               |
-| `UBS_METRICS_BIND`                 | off                                 | Address for Prometheus `/metrics`. Keep it private.                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `UBS_METRICS`                      | off                                 | Count requests and serve Prometheus `/metrics` on `UBS_METRICS_BIND` (see [Monitoring](#monitoring)).                                                                                                                                                                                                                                                                                                                                                               |
+| `UBS_METRICS_BIND`                 | `127.0.0.1:9100`                    | Address for `/metrics`, with `UBS_METRICS`. Keep it private.                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `UBS_ADMIN_BIND`                   | off                                 | Address for the admin API, which moves accounts between servers (see [Moving an account](#moving-an-account)). Keep it private.                                                                                                                                                                                                                                                                                                                                     |
 | `UBS_ADMIN_TOKEN`                  | none                                | At least 32 characters; the admin API's bearer token. Required with `UBS_ADMIN_BIND`.                                                                                                                                                                                                                                                                                                                                                                               |
 | `UBS_DB_READERS`                   | `8`                                 | Connections reading the database at once. Writes go one at a time through a connection of their own.                                                                                                                                                                                                                                                                                                                                                                |
@@ -128,6 +130,7 @@ ubs-server admin set-limits alice@example.com --quota-mib 500 --deny "" --retent
                                                      # each takes `default` too; left out, it stays
 ubs-server admin delete-account alice@example.com
 ubs-server admin purge                               # run the hourly cleanup now
+ubs-server admin metrics [--once]                    # the running server's metrics, live (no database needed)
 ubs-server admin backup create                       # back up now, into UBS_BACKUP_DIR
 ubs-server admin backup list                         # the backups there, newest first
 ubs-server admin backup restore latest               # with the server stopped; see Restoring
@@ -270,6 +273,68 @@ anyway:
 - Devices revoked since the backup (a stolen laptop, say) work again. Open the
   device list after a restore and revoke them again.
 
+## Monitoring
+
+With `UBS_METRICS=true` the server serves Prometheus metrics at
+`http://UBS_METRICS_BIND/metrics` (default `127.0.0.1:9100`), on a listener of
+its own so they never reach the public port. Keep that address private. Off,
+the server neither listens there nor times requests.
+
+To look without any other tools, run `ubs-server admin metrics` on the same
+machine (`docker compose exec server ubs-server admin metrics`, or the Unraid
+console). It reads `/metrics` every 2 seconds (`--every`) and shows
+requests per second, the 5xx share, p50/p95/p99 latency of the busiest
+routes, sync activity, throttled guesses, and when the last backup and cleanup
+ran, until Ctrl-C. `--once`, or output that isn't a terminal, prints one
+snapshot. `--url` or `UBS_METRICS_URL` points it at another address.
+
+For dashboards and alerts, scrape it with Prometheus, Grafana Agent, VictoriaMetrics or
+anything else that reads the format; no dashboard ships with the server.
+Nothing in it names a user: requests are labelled by route template
+(`/v1/collections/{name}`), never by the path sent, and no label holds a
+login, collection or device.
+
+| Metric                                                                                            | Type                  | What                                                                                                               |
+| ------------------------------------------------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `ubs_build_info{version}`                                                                         | gauge                 | Always 1; the server's version.                                                                                    |
+| `ubs_process_start_time_seconds`                                                                  | gauge                 | When the server started.                                                                                           |
+| `ubs_http_responses_total{class}`                                                                 | counter               | Responses by status class, `1xx` to `5xx`.                                                                         |
+| `ubs_http_request_duration_seconds{method,route}`                                                 | histogram             | Time until the response starts, 5 ms to 10 s buckets. A push connection counts until it is upgraded.               |
+| `ubs_rate_limited_total`                                                                          | counter               | Requests refused with 429.                                                                                         |
+| `ubs_guesses_throttled_total{kind}`                                                               | counter               | Attempts refused by the guessing caps: `login`, `passphrase`, `recovery`, `invite`.                                |
+| `ubs_records_uploaded_total`, `ubs_bytes_uploaded_total`                                          | counter               | Records uploaded, and their encrypted bytes.                                                                       |
+| `ubs_files_created_total`                                                                         | counter               | Files reserved for sending to a device.                                                                            |
+| `ubs_file_bytes_uploaded_total`, `ubs_file_bytes_downloaded_total`                                | counter               | Encrypted file bytes in and out.                                                                                   |
+| `ubs_commands_sent_total`                                                                         | counter               | Commands queued for devices, such as a sent tab or file.                                                           |
+| `ubs_signups_total`                                                                               | counter               | Accounts created.                                                                                                  |
+| `ubs_push_connections`                                                                            | gauge                 | Open push connections.                                                                                             |
+| `ubs_accounts`, `ubs_devices`, `ubs_stored_bytes`                                                 | gauge                 | Totals, read from the database at each scrape.                                                                     |
+| `ubs_purged_total{kind}`                                                                          | counter               | What the hourly cleanup removed: `records`, `commands`, `pairing_channels`, `files`.                               |
+| `ubs_purge_failures_total`, `ubs_purge_last_success_timestamp_seconds`                            | counter, gauge        | Failed cleanups, and when one last succeeded (absent until then).                                                  |
+| `ubs_backup_failures_total`, `ubs_backup_last_success_timestamp_seconds`, `ubs_backup_last_bytes` | counter, gauge, gauge | Failed backups, and when the newest backup in `UBS_BACKUP_DIR` was taken and its size (absent until there is one). |
+
+Counters start from zero when the server restarts; `rate()` and `increase()`
+allow for that.
+
+Queries to start a dashboard or alerts from:
+
+```promql
+# p95 latency per route, over 5 minutes
+histogram_quantile(0.95, sum by (route, le) (rate(ubs_http_request_duration_seconds_bucket[5m])))
+
+# Share of 5xx responses; alert above 0.05 for 10 minutes
+sum(rate(ubs_http_responses_total{class="5xx"}[5m])) / sum(rate(ubs_http_responses_total[5m]))
+
+# Hours since the last backup; alert above twice UBS_BACKUP_EVERY_HOURS
+(time() - ubs_backup_last_success_timestamp_seconds) / 3600
+
+# Cleanup should succeed hourly; alert above 3 hours
+(time() - ubs_purge_last_success_timestamp_seconds) / 3600
+
+# Someone guessing a passphrase, or keeping an owner from signing in on a new browser (see TODO.md)
+increase(ubs_guesses_throttled_total{kind="login"}[1h]) > 0
+```
+
 ## Exposure and abuse
 
 The server limits what each client can cost it:
@@ -332,12 +397,7 @@ How many users one server holds, what runs out first and what to tune is in
   machine, restored with `ubs-server admin backup restore`. After putting a
   database back any other way, run `ubs-server admin restored` before the
   server starts.
-- **Metrics** (`UBS_METRICS_BIND`): response counts by status class,
-  rate-limited requests, uploads, commands, sign-ups, open push connections,
-  and totals of accounts, devices and stored bytes. No per-user labels.
-  `ubs_guesses_throttled_total` counts attempts refused by the guessing caps,
-  by `kind` (`login`, `passphrase`, `recovery`, `invite`); a steady `login`
-  count means someone is guessing a passphrase or keeping an owner from
-  signing in on a new browser (see `TODO.md`).
+- **Metrics**: turn on `UBS_METRICS` and alert on them (see
+  [Monitoring](#monitoring)).
 - Users who forget both passphrase and recovery key cannot be helped. That
   is the point of end-to-end encryption; say so in your sign-up page.
