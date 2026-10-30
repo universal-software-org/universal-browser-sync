@@ -146,7 +146,8 @@ export class OfferFlow {
 }
 
 export type JoinProgress =
-  { state: 'waiting' } | { state: 'done'; session: SessionResponse; keys: AccountKeys; accountKey: AccountKey };
+  | { state: 'waiting' }
+  | { state: 'done'; session: SessionResponse; keys: AccountKeys; accountKey: AccountKey };
 
 /** The device being added: joins an offer, shows its number, then receives the account key. */
 export class JoinFlow {

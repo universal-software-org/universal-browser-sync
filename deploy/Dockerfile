@@ -2,7 +2,7 @@
 # Build context: repository root.
 #   docker build -f deploy/Dockerfile -t ubs-server .
 # Same Debian release as the runtime image below: the binary needs the glibc it was built against.
-FROM rust:1.99-slim-bookworm AS build
+FROM rust:1.99-slim-trixie AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
@@ -20,7 +20,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 RUN mkdir /data
 
 # SQLite is compiled in, so the image needs only libc/libgcc.
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM gcr.io/distroless/cc-debian13:nonroot
 LABEL org.opencontainers.image.source=https://github.com/ke-d/universal-browser-sync \
       org.opencontainers.image.description="Universal Browser Sync server" \
       org.opencontainers.image.licenses=AGPL-3.0-or-later \

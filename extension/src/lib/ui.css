@@ -34,7 +34,7 @@
    beat anything inherited. Relative sizes keep the browser's font-size setting working. */
 body {
   font:
-    0.875rem/1.4 system-ui,
+    0.875rem / 1.4 system-ui,
     -apple-system,
     'Segoe UI',
     sans-serif;
@@ -211,7 +211,7 @@ button:disabled {
 }
 .recovery {
   font:
-    13px/1.6 ui-monospace,
+    13px / 1.6 ui-monospace,
     monospace;
   padding: 10px;
   border: 1px dashed var(--accent);
@@ -222,7 +222,7 @@ button:disabled {
 .sas,
 .pairing-code {
   font:
-    600 22px/1.4 ui-monospace,
+    600 22px / 1.4 ui-monospace,
     monospace;
   letter-spacing: 0.08em;
   text-align: center;

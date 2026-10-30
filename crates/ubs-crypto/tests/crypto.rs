@@ -383,7 +383,7 @@ fn known_answer_vectors() {
     let id = ak
         .collection_keys("history")
         .record_id("https://example.com/");
-    assert_eq!(hex::encode(*keys.auth_key), vectors::AUTH_KEY_HEX);
+    assert_eq!(data_encoding::HEXLOWER.encode(&*keys.auth_key), vectors::AUTH_KEY_HEX);
     assert_eq!(id, vectors::HISTORY_RECORD_ID);
 }
 

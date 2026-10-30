@@ -19,15 +19,18 @@
     "api:check": "npm run api:gen && git diff --exit-code -- src/api/openapi.json src/api/schema.d.ts",
     "pretest": "npm run -s wasm",
     "dev:server": "cargo run --release -p ubs-server --example dev_server",
-    "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "lint": "oxlint --type-aware"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.4",
     "@playwright/test": "^1.64.1",
     "@types/node": "^26.6.5",
     "fake-indexeddb": "^6.2.6",
     "openapi-typescript": "^7.13.0",
-    "prettier": "3.9.9",
+    "oxlint": "^1.90.0",
+    "oxlint-tsgolint": "^7.0.2005",
     "puppeteer": "^25.16.0",
     "typescript": "~5.9",
     "vitest": "^5.0.5",
