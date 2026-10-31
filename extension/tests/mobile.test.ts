@@ -1,8 +1,9 @@
-// Mobile browsers (Firefox for Android) lack several desktop extension APIs.
+// Mobile browsers (Firefox for Android, Vivaldi) lack several desktop extension APIs.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 
 import { Controller } from '@/background/controller';
+import { canDownload } from '@/background/downloads';
 import { wipeLocalData } from '@/background/wipe';
 import { inboxFile } from '@/lib/file-store';
 import { availableCollections } from '@/lib/optional-permissions';
@@ -20,15 +21,36 @@ const MAYBE_MISSING_TAB_EVENTS = ['onMoved', 'onAttached'] as const;
 const tabs = fakeBrowser.tabs as unknown as Record<string, unknown>;
 const savedTabEvents = Object.fromEntries(MAYBE_MISSING_TAB_EVENTS.map((name) => [name, tabs[name]]));
 
+const savedDownloads = fake.downloads;
+
+/** The permissions the browser knows; `permissions.contains` rejects any other, as Firefox does. */
+function knownPermissions(names: readonly string[]): void {
+  vi.spyOn(fakeBrowser.permissions, 'contains').mockImplementation(async ({ permissions = [] }) => {
+    if (permissions.some((name) => !names.includes(name))) throw new Error('Invalid permission');
+    return false;
+  });
+}
+
+/**
+ * Firefox for Android: none of the desktop-only APIs, nor their permissions, and a downloads API
+ * that can't save what the background hands it (the fake browser's isn't implemented).
+ */
 function asMobile(): void {
   for (const name of DESKTOP_ONLY) delete fake[name];
   for (const name of MAYBE_MISSING_TAB_EVENTS) delete tabs[name];
-  vi.spyOn(fakeBrowser.runtime, 'getPlatformInfo').mockResolvedValue({ os: 'android', arch: 'arm64' } as never);
+  knownPermissions(['downloads']);
+}
+
+/** Vivaldi for Android: Chromium, whose history and bookmarks APIs are absent until granted. */
+function asVivaldiAndroid(): void {
+  for (const name of ['bookmarks', 'history']) delete fake[name];
+  knownPermissions(['bookmarks', 'history', 'downloads']);
 }
 
 afterEach(() => {
   Object.assign(fake, saved);
   Object.assign(tabs, savedTabEvents);
+  fake.downloads = savedDownloads;
   vi.restoreAllMocks();
 });
 
@@ -62,13 +84,17 @@ describe('on a mobile browser', () => {
     expect(tabs).toEqual([expect.objectContaining({ active: true })]);
   });
 
-  it('keeps a received file to save from Shared, and tells the sender', async () => {
+  it.each([
+    ['when the download fails', () => {}],
+    ['without a downloads API', () => delete fake.downloads],
+  ])('keeps a received file to save from Shared %s, and tells the sender', async (_, setUp) => {
     const login = uniqueLogin();
     const controller = new Controller('firefox');
     await controller.account.signup({ serverUrl: serverUrl(), login, passphrase: PASSPHRASE, deviceName: 'Phone' });
     const other = await addDevice({ login });
     const { deviceId } = (await accountItem.getValue())!;
     asMobile();
+    setUp();
     await controller.handlers().setReceiveFiles({ type: 'setReceiveFiles', enabled: true });
     const data = new TextEncoder().encode('hello phone');
     const commandId = await sendFile(
@@ -117,21 +143,40 @@ describe('on a mobile browser', () => {
 });
 
 describe('availableCollections', () => {
-  it('offers both on desktop before they are granted', async () => {
-    for (const name of ['bookmarks', 'history']) delete fake[name];
-    vi.spyOn(fakeBrowser.runtime, 'getPlatformInfo').mockResolvedValue({ os: 'linux', arch: 'x86-64' } as never);
+  it('offers both before they are granted, on desktop and Vivaldi for Android', async () => {
+    asVivaldiAndroid();
     expect(await availableCollections()).toEqual(new Set(['history', 'bookmarks']));
   });
 
-  it('offers an API an Android browser does have', async () => {
+  it('offers an API the browser has, even if it rejects the permission', async () => {
     asMobile();
     fake.history = saved.history;
     expect(await availableCollections()).toEqual(new Set(['history']));
   });
+});
 
-  it('offers both when the platform is unknown', async () => {
-    vi.spyOn(fakeBrowser.runtime, 'getPlatformInfo').mockRejectedValue(new Error('no'));
-    expect(await availableCollections()).toEqual(new Set(['history', 'bookmarks']));
+describe('canDownload', () => {
+  it('needs the downloads API', () => {
+    delete fake.downloads;
+    expect(canDownload()).toBe(false);
+  });
+
+  it('makes the file URL here, or in an offscreen document', () => {
+    expect(canDownload()).toBe(true);
+    // As in Chrome's service worker.
+    const url = URL as unknown as Record<string, unknown>;
+    const createObjectURL = url.createObjectURL;
+    const offscreen = fake.offscreen;
+    delete url.createObjectURL;
+    delete fake.offscreen;
+    try {
+      expect(canDownload()).toBe(false);
+      fake.offscreen = offscreen;
+      expect(canDownload()).toBe(true);
+    } finally {
+      url.createObjectURL = createObjectURL;
+      fake.offscreen = offscreen;
+    }
   });
 });
 

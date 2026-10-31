@@ -185,9 +185,10 @@ exception (the last item):
   database: a file chosen to send waits in the outbox until it is uploaded,
   with its file key and how far its upload got, so that a send cut off can
   carry on (the key opens only that file, which sits beside it anyway), and a received file's chunks wait in the inbox, decrypted, until it is
-  saved. On Firefox for Android they wait there until the user saves or
-  discards the file, and their names are listed in `local:waitingFiles`. The
-  file itself, once saved, is an ordinary download.
+  saved. Where the extension can't save it (Firefox for Android, or a failed
+  download) they wait there until the user saves or discards the file, and
+  their names are listed in `local:waitingFiles`. The file itself, once
+  saved, is an ordinary download.
 
 Locked, or without "stay signed in" after a restart, a copied profile shows
 none of this except files in transit. With "stay signed in", a copied profile shows all of it (see

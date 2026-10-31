@@ -171,8 +171,9 @@ command it answers and `status` is one of:
 
 - `opened`: the tab was opened.
 - `saved`: the file is saved.
-- `received`: the file is kept for the user to save (Firefox for Android),
-  followed by `saved` when they do.
+- `received`: the file is kept for the user to save, as the extension couldn't
+  save it (Firefox for Android, or a failed download), followed by `saved`
+  when they do.
 - `refused`: the device doesn't accept files; the blob was deleted unread.
 - `failed`: the file couldn't be saved.
 

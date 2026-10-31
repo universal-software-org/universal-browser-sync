@@ -16,7 +16,6 @@ import {
   uploadState,
 } from '@/lib/file-store';
 import type { AnnouncedFiles, Handlers } from '@/lib/messages';
-import { isAndroid } from '@/lib/platform';
 import {
   type ShareEntry,
   type ShareStatus,
@@ -50,7 +49,7 @@ import { AccountManager, type BrowserName, NotUnlockedError } from './account';
 import { BrowseCache } from './browse';
 import { JoinFlow, OfferFlow } from './pairing';
 import { PushChannel } from './push';
-import { canReceiveFiles, saveReceivedFile, showSharedPage } from './downloads';
+import { canDownload, saveReceivedFile, showSharedPage } from './downloads';
 import { checkServer } from './server';
 import { Syncer } from './sync';
 import { wipeLocalData } from './wipe';
@@ -398,7 +397,6 @@ export class Controller {
         return outcome === 'queued' ? { queued: true } : {};
       },
       setReceiveFiles: async ({ enabled }) => {
-        if (enabled && !(await canReceiveFiles())) throw new Error('This browser doesn’t let extensions save files');
         await this.setReceiveFiles(enabled);
         return {};
       },
@@ -705,7 +703,7 @@ export class Controller {
       key,
       deviceId: account.deviceId,
       pending: pendingFilesItem,
-      enabled: async () => (await canReceiveFiles()) && (await receiveFilesItem.getValue()),
+      enabled: () => receiveFilesItem.getValue(),
       save: (command, chunks) => this.saveReceivedFile(command, chunks),
       outcome: async (command, status) => {
         // Saved and kept files were listed when saved.
@@ -717,14 +715,22 @@ export class Controller {
     });
   }
 
+  /** Saves to Downloads where the extension can, and otherwise keeps the file for the user to save from Shared. */
   private async saveReceivedFile(command: FileCommand, chunks: number): Promise<void | 'kept'> {
-    if (await isAndroid()) {
+    let downloadId: number | undefined;
+    if (canDownload()) {
+      // Firefox for Android has the API but can't save what the background hands it.
+      downloadId = await saveReceivedFile(command, chunks).catch((err: unknown) => {
+        console.warn('[ubs] could not save a received file, keeping it to save from Shared', err);
+        return undefined;
+      });
+    }
+    if (downloadId === undefined) {
       await this.history.add({ ...receivedFile(command, 'received'), chunks });
       // The file is safely kept by now; failing to show it mustn't count as failing to save it.
       await showSharedPage().catch((err: unknown) => console.warn('[ubs] could not show received files', err));
       return 'kept';
     }
-    const downloadId = await saveReceivedFile(command, chunks);
     await this.history.add({ ...receivedFile(command, 'saved'), downloadId });
     await browser.notifications
       ?.create(`${FILE_NOTIFICATION_PREFIX}${downloadId}`, {

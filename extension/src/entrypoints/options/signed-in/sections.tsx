@@ -3,9 +3,9 @@ import { useState } from 'preact/hooks';
 import { browser } from 'wxt/browser';
 
 import { type SignedInStatus, send } from '@/lib/messages';
+import { knowsPermission } from '@/lib/optional-permissions';
 import { historyWindowMs } from '@/collections/history';
 import { accountLimitsItem, lastSyncItem, receiveFilesItem } from '@/lib/page-state';
-import { isAndroid } from '@/lib/platform';
 import type { CollectionSettings } from '@/lib/storage';
 import { Form } from '@/ui/components';
 import { errorMessage, useAsync, useBusy, useStorageItem } from '@/ui/hooks';
@@ -93,6 +93,11 @@ export function CollectionToggles() {
       if (optional && on && !(await browser.permissions.request({ permissions: [name] }))) {
         throw new Error(`Permission to read and change your ${name} was denied`);
       }
+      // A mobile browser can grant a permission whose API it doesn't have.
+      if (optional && on && browser[name] === undefined) {
+        await browser.permissions.remove({ permissions: [name] }).catch(() => false);
+        throw new Error(`This browser can't sync ${name}`);
+      }
       setSaved(await send('setSettings', { settings: { ...before, [name]: on } }));
       // Give the permission back when the collection is turned off.
       if (optional && !on) await browser.permissions.remove({ permissions: [name] }).catch(() => false);
@@ -154,7 +159,8 @@ export function ReceiveFiles() {
   // Unknown until the limits are first fetched (the Usage section asks).
   const known = (limits?.fetchedAt ?? 0) > 0;
   const off = known && maxFileBytes <= 0;
-  const android = useAsync(isAndroid).value ?? false;
+  // Without a downloads permission to ask for, files are saved from a page instead.
+  const fromPage = !(useAsync(() => knowsPermission('downloads')).value ?? true);
   const syncedAt = useStorageItem(lastSyncItem)?.at;
   const usage = useAsync(() => send('getUsage', {}), [syncedAt]).value;
   const limit = fileLimit(maxFileBytes, usage);
@@ -165,9 +171,8 @@ export function ReceiveFiles() {
     setBusy(true);
     setClicked(on);
     try {
-      // permissions.request must be the first await, inside the click's user gesture. On Android
-      // files are saved from a page instead, which needs no permission.
-      const ask = PERMISSIONS_OPTIONAL && !android;
+      // permissions.request must be the first await, inside the click's user gesture.
+      const ask = PERMISSIONS_OPTIONAL && !fromPage;
       if (on && ask && !(await browser.permissions.request({ permissions: ['downloads'] }))) {
         throw new Error('Permission to save downloads was denied');
       }
@@ -200,7 +205,7 @@ export function ReceiveFiles() {
       ) : (
         <div class="muted">
           {`Your other devices can send files${maxFileBytes > 0 ? ` up to ${formatSize(limit.bytes)}` : ''} here${limit.byStorage ? ', the storage left on the server' : ''}. `}
-          {android
+          {fromPage
             ? "Each one waits under Shared until you save it, so you choose what's kept."
             : "They're saved to your Downloads folder as soon as they arrive, so only turn this on if you trust all your signed-in devices."}
         </div>

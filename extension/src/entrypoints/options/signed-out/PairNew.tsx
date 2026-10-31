@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 
 import { send } from '@/lib/messages';
 import { parsePairingLink } from '@/lib/pairing-link';
-import { isAndroid } from '@/lib/platform';
 import { readQrFromImage, scanQr } from '@/lib/qr-scan';
 import { Form } from '@/ui/components';
 import { errorMessage, useBusy, usePoll } from '@/ui/hooks';
@@ -41,8 +40,8 @@ function PairForm({ onOffer }: { onOffer: (login: string, from: string) => void 
   const [deviceName, setDeviceName] = useDeviceName();
   const [replace, setReplace] = useState(false);
   const [scanning, setScanning] = useState(false);
-  // Firefox for Android never gives an extension page the camera, so there the phone's camera
-  // app takes a photo instead; elsewhere, once the live camera is refused.
+  // Once the live camera is refused (Firefox for Android never gives an extension page the
+  // camera), the phone's camera app takes a photo instead.
   const [photoOnly, setPhotoOnly] = useState(false);
   const { busy, error, setError, run } = useBusy();
   const video = useRef<HTMLVideoElement>(null);
@@ -63,10 +62,6 @@ function PairForm({ onOffer }: { onOffer: (login: string, from: string) => void 
       setError(errorMessage(err));
     }
   };
-
-  useEffect(() => {
-    void isAndroid().then((android) => android && setPhotoOnly(true));
-  }, []);
 
   const scanned = (text: string) => {
     setCode(text.trim());

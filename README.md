@@ -17,30 +17,33 @@ ciphertext.
 
 ## Features
 
-| Feature                                          | Chrome                        | Firefox                        | Firefox for Android                   | `ubs` CLI                     |
-| ------------------------------------------------ | ----------------------------- | ------------------------------ | ------------------------------------- | ----------------------------- |
-| Sync open tabs                                   | ✅                            | ✅                             | ✅                                    | ⚠️ raw records (`get`, `put`) |
-| Sync history (90 days)                           | ✅ ¹                          | ✅                             | ❌ no history API                     | ⚠️ raw records                |
-| Sync bookmarks                                   | ✅                            | ✅                             | ❌ no bookmarks API                   | ⚠️ raw records                |
-| Browse the account's tabs, history and bookmarks | ✅                            | ✅                             | ✅                                    | ✅ `get`                      |
-| Send a tab                                       | ✅ popup, right-click         | ✅ popup, right-click          | ✅ popup                              | ✅ `send-tab`                 |
-| Receive a tab                                    | ✅ opens, with a notification | ✅ opens, with a notification  | ✅ when Firefox is open ²             | ⚠️ listed by `commands`       |
-| Send files                                       | ✅ popup                      | ✅ settings page ³             | ✅ settings page ³                    | ✅ `send-file`                |
-| Receive files                                    | ✅ to Downloads               | ✅ to Downloads                | ✅ wait under **Shared** for **Save** | ✅ `commands --save-to`       |
-| Delivery receipts (opened, saved, refused)       | ✅                            | ✅                             | ✅                                    | ⚠️ shown, not sent            |
-| Add a device by QR code                          | ✅ camera                     | ✅ camera or a photo           | ✅ a photo of the code                | ✅ `pair-offer`, `pair-join`  |
-| Instant delivery (push)                          | ✅                            | ⚠️ while the background runs ⁴ | ⚠️ when Firefox is open ²             | ⚠️ when run                   |
+| Feature                                          | Chrome                       | Firefox                        | Firefox for Android                  | Chrome on Android ⁵       | `ubs` CLI                     |
+| ------------------------------------------------ | ---------------------------- | ------------------------------ | ------------------------------------ | ------------------------- | ----------------------------- |
+| Sync open tabs                                   | ✅                            | ✅                              | ✅                                    | ✅                         | ⚠️ raw records (`get`, `put`) |
+| Sync history (90 days)                           | ✅ ¹                          | ✅                              | ❌ no history API                     | ✅ ¹                       | ⚠️ raw records                |
+| Sync bookmarks                                   | ✅                            | ✅                              | ❌ no bookmarks API                   | ✅                         | ⚠️ raw records                |
+| Browse the account's tabs, history and bookmarks | ✅                            | ✅                              | ✅                                    | ✅                         | ✅ `get`                       |
+| Send a tab                                       | ✅ popup, right-click         | ✅ popup, right-click           | ✅ popup                              | ✅ popup                   | ✅ `send-tab`                  |
+| Receive a tab                                    | ✅ opens, with a notification | ✅ opens, with a notification   | ✅ when Firefox is open ²             | ✅ when Vivaldi is open ²  | ⚠️ listed by `commands`       |
+| Send files                                       | ✅ popup                      | ✅ settings page ³              | ✅ settings page ³                    | ✅ popup                   | ✅ `send-file`                 |
+| Receive files                                    | ✅ to Downloads               | ✅ to Downloads                 | ✅ wait under **Shared** for **Save** | ✅ to Downloads            | ✅ `commands --save-to`        |
+| Delivery receipts (opened, saved, refused)       | ✅                            | ✅                              | ✅                                    | ✅                         | ⚠️ shown, not sent            |
+| Add a device by QR code                          | ✅ camera                     | ✅ camera or a photo            | ✅ a photo of the code                | ✅ camera or a photo       | ✅ `pair-offer`, `pair-join`   |
+| Instant delivery (push)                          | ✅                            | ⚠️ while the background runs ⁴ | ⚠️ when Firefox is open ²            | ⚠️ when Vivaldi is open ² | ⚠️ when run                   |
 
 ✅ supported · ⚠️ partly, or with a catch · ❌ not available
 
 1. Chrome can't backdate visits: history from other devices shows as visited
    when it synced. The real times are kept and reach Firefox correctly.
-2. Android pauses Firefox in the background, so a tab or file sent to the phone
-   arrives when Firefox is next open.
+2. Android pauses the browser in the background, so a tab or file sent to the
+   phone arrives when the browser is next open.
 3. Firefox's file picker closes the popup, so the popup's **Shared** tab opens
    the settings page instead.
 4. Firefox can stop an idle extension background, which closes its push
    connection; the five-minute background sync then catches up.
+5. The Chrome build, on Chromium browsers for Android that run extensions.
+   Tested on Vivaldi for Android (8.2 and later), which installs it from the
+   Chrome Web Store.
 
 ## Repository
 
@@ -99,7 +102,7 @@ against the account's storage until then.
 
 **Shared** lists the tabs and files this browser sent and received (not your
 browsing history), in memory until the browser closes; files waiting to be
-saved on Android stay listed until saved or discarded. The receiving device
+saved stay listed until saved or discarded. The receiving device
 sends back an encrypted receipt, so a sent item shows when it was opened,
 saved or refused. A file the other device hasn't fetched yet can be
 cancelled, which deletes it from the server.
@@ -115,10 +118,9 @@ cancelled, which deletes it from the server.
 - Tombstones of deleted bookmarks are kept for 90 days. A device offline for
   longer re-reads all bookmarks when it returns and drops the ones that are
   gone, except those it edited while away, which it keeps.
-- Received files go to the Downloads folder only (on Android, wherever the
-  user saves them from **Shared**).
-- The Chrome build should run the same way on Chromium-based Android browsers
-  with extension support (Brave, Vivaldi, Edge), but this is untested.
+- Received files go to the Downloads folder only. Where the extension can't
+  save them (Firefox for Android), or a download fails, they wait under
+  **Shared** for the user to save.
 
 ## Development
 

@@ -1,9 +1,8 @@
 // Saves a received file to the Downloads folder.
 //
-// On Android the extension doesn't save it: Firefox for Android's downloads API is missing or
-// doesn't save what the background hands it, so the file stays in the inbox and the settings
-// page's Shared tab (`ui/shared.tsx`) offers it with a Save link, which Firefox
-// downloads like any page's.
+// Where the extension can't save it (Firefox for Android's downloads API is missing or doesn't
+// save what the background hands it), the file stays in the inbox and the settings page's Shared
+// tab (`ui/shared.tsx`) offers it with a Save link, which the browser downloads like any page's.
 //
 // `downloads.download` needs a URL. Firefox's background page can make an object URL of the
 // file itself. Chrome's service worker has no `URL.createObjectURL`, so an offscreen document
@@ -14,21 +13,20 @@ import { browser } from 'wxt/browser';
 
 import { inboxFile } from '@/lib/file-store';
 import { type OffscreenRequest, OFFSCREEN_PATH } from '@/lib/offscreen';
-import { isAndroid } from '@/lib/platform';
 import type { FileCommand } from '@/sync/commands';
 import { sanitizeFilename } from '@/sync/files';
 
-/** Whether this browser can save files from the extension now (the permission is optional). */
+/**
+ * Whether the extension can save files now: the downloads API (an optional permission) and a way to
+ * hand it the file, an object URL made here or in an offscreen document.
+ */
 export function canDownload(): boolean {
-  return browser.downloads !== undefined;
+  return (
+    browser.downloads !== undefined && (typeof URL.createObjectURL === 'function' || browser.offscreen !== undefined)
+  );
 }
 
-/** Whether this device can take files now: saved by the extension, or by the user from a page on Android. */
-export async function canReceiveFiles(): Promise<boolean> {
-  return canDownload() || (await isAndroid());
-}
-
-/** Shows the settings page's Shared tab, where received files are saved on Android. */
+/** Shows the settings page's Shared tab, where received files are saved when the extension can't save them. */
 export async function showSharedPage(): Promise<void> {
   const page = browser.runtime.getURL('/options.html');
   const url = `${page}#shared`;

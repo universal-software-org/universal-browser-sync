@@ -20,6 +20,7 @@ only ciphertext.
 - Encrypted receipts show when a tab you sent was opened or a file was saved
 - Add a device by scanning a QR code, or sign in with your passphrase
 - Firefox for Android: open tabs, and sending and receiving tabs and files
+- Chrome on Android (tested on Vivaldi): everything above, with the Chrome Web Store build
 - Choose what each device syncs
 
 Universal Browser Sync needs a sync server. Run your own with Docker (one small Rust server and a SQLite file),
