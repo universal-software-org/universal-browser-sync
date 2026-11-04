@@ -24,4 +24,4 @@ receives nothing: there are no analytics, telemetry, ads or remote code.
 - **Deleting it.** "Sign out of this device" removes the device and its data from this browser. "Delete account" in
   the settings deletes everything on the server.
 
-Contact: open an issue at https://github.com/ke-d/universal-browser-sync/issues
+Contact: open an issue at https://github.com/universal-software-org/universal-browser-sync/issues

@@ -1,6 +1,6 @@
 import { browser } from 'wxt/browser';
 
-const SOURCE = 'https://github.com/ke-d/universal-browser-sync';
+const SOURCE = 'https://github.com/universal-software-org/universal-browser-sync';
 
 /** What this is, which version, and where to find the source and licences. */
 export function About() {

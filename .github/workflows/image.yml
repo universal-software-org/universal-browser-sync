@@ -1,6 +1,6 @@
 name: Image
 
-# Publishes the server image to ghcr.io/ke-d/universal-browser-sync: `latest`
+# Publishes the server image to ghcr.io/universal-software-org/universal-browser-sync: `latest`
 # from master, the version from v* tags, and every build by commit.
 on:
   push:

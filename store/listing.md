@@ -26,7 +26,7 @@ only ciphertext.
 Universal Browser Sync needs a sync server. Run your own with Docker (one small Rust server and a SQLite file),
 or use a hosted one. The server never sees your passphrase, URLs, titles or bookmarks.
 
-Open source: https://github.com/ke-d/universal-browser-sync
+Open source: https://github.com/universal-software-org/universal-browser-sync
 
 ## Single purpose
 
@@ -63,7 +63,7 @@ end-to-end encrypted before it is sent:
 - **Website content:** bookmarks, and files the user sends to their other devices.
 
 Certify: not sold, not used for unrelated purposes, not used for creditworthiness.
-Privacy policy URL: https://github.com/ke-d/universal-browser-sync/blob/master/PRIVACY.md
+Privacy policy URL: https://github.com/universal-software-org/universal-browser-sync/blob/master/PRIVACY.md
 
 ## Firefox (AMO)
 

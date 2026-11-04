@@ -33,7 +33,7 @@ runs the same check itself every 30 seconds (`ubs-server healthcheck`), so
 `docker ps` and Unraid's Docker tab show the server as healthy or unhealthy;
 it is unhealthy when the server stops answering or cannot read its database.
 
-The published image `ghcr.io/ke-d/universal-browser-sync:latest` is built from
+The published image `ghcr.io/universal-software-org/universal-browser-sync:latest` is built from
 `master`; to use it instead of building, replace the compose file's `build`,
 `image` and `pull_policy` lines with that `image:`.
 
@@ -58,7 +58,7 @@ Use Docker's Add Container with the template in
 2. **Docker → Add Container**, pick **ubs-server** under Template.
 3. Fill in **Server secret** (`openssl rand -base64 48`) and Apply.
 
-The container pulls `ghcr.io/ke-d/universal-browser-sync:latest`, publishes the
+The container pulls `ghcr.io/universal-software-org/universal-browser-sync:latest`, publishes the
 API on port 8787 and keeps its database and backups in
 `/mnt/user/appdata/ubs-server`. Unraid's update check offers new versions as
 they are published. Point a Cloudflare Tunnel or reverse proxy at
@@ -68,7 +68,7 @@ The template's **Extra Parameters** hold `--user 99:100`: the server then runs
 as `nobody:users`, who own appdata. Without it the image's own user
 (uid 65532) can't write the data path, and the container stops with
 `cannot write to /data`. To set it up by hand instead of from the template:
-repository `ghcr.io/ke-d/universal-browser-sync:latest`, extra parameters
+repository `ghcr.io/universal-software-org/universal-browser-sync:latest`, extra parameters
 `--user 99:100`, a port from 8787 to container port 8080, a path from
 `/mnt/user/appdata/ubs-server` to `/data`, and the variable
 `UBS_SERVER_SECRET`, plus `UBS_REGISTRATION` as needed (see
@@ -270,7 +270,7 @@ On Unraid, stop the container, then in the Unraid terminal:
 
 ```sh
 docker run --rm --user 99:100 -v /mnt/user/appdata/ubs-server:/data \
-  ghcr.io/ke-d/universal-browser-sync:latest admin backup restore latest
+  ghcr.io/universal-software-org/universal-browser-sync:latest admin backup restore latest
 ```
 
 `restore` takes `latest`, a name from `list`, or the path of any copy of the

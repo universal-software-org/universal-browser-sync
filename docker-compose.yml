@@ -18,7 +18,7 @@ services:
     image: ubs-server:local
     # Built from this folder. To run the published image instead, replace
     # `build`, `image` and `pull_policy` with
-    #   image: ghcr.io/ke-d/universal-browser-sync:latest
+    #   image: ghcr.io/universal-software-org/universal-browser-sync:latest
     pull_policy: build
     restart: unless-stopped
     # The owner of ./data. Docker creates a missing ./data owned by root,

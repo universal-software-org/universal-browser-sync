@@ -21,10 +21,10 @@ RUN mkdir /data
 
 # SQLite is compiled in, so the image needs only libc/libgcc.
 FROM gcr.io/distroless/cc-debian13:nonroot
-LABEL org.opencontainers.image.source=https://github.com/ke-d/universal-browser-sync \
+LABEL org.opencontainers.image.source=https://github.com/universal-software-org/universal-browser-sync \
       org.opencontainers.image.description="Universal Browser Sync server" \
       org.opencontainers.image.licenses=AGPL-3.0-or-later \
-      net.unraid.docker.icon=https://raw.githubusercontent.com/ke-d/universal-browser-sync/master/extension/public/icon/128.png
+      net.unraid.docker.icon=https://raw.githubusercontent.com/universal-software-org/universal-browser-sync/master/extension/public/icon/128.png
 COPY --from=build /ubs-server /usr/local/bin/ubs-server
 COPY --from=build --chown=nonroot:nonroot /data /data
 ENV UBS_DATABASE=/data/ubs.db UBS_BACKUP_DIR=/data/backups
