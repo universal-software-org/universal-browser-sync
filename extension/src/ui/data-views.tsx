@@ -129,7 +129,10 @@ function deviceTimes(tabsUpdated: number, lastSeen: number | undefined, now: num
 function OpenTabs() {
   const [refreshes, setRefreshes] = useState(0);
   const { value, error, loading } = useAsync(() => send('browseTabs', {}), [refreshes]);
-  const lastSeen = new Map((useStorageItem(devicesItem) ?? []).map((d) => [d.id, d.last_seen]));
+  const registry = useStorageItem(devicesItem) ?? [];
+  const lastSeen = new Map(registry.map((d) => [d.id, d.last_seen]));
+  // A snapshot carries the name its device had when it uploaded; the registry has the current one.
+  const names = new Map(registry.map((d) => [d.id, d.name]));
   const now = useNow();
   if (error) return <p class="error">{error}</p>;
   if (!value) return <p class="muted">Loading open tabs…</p>;
@@ -155,7 +158,7 @@ function OpenTabs() {
               }}
             >
               <summary title={times.title}>
-                {`${d.deviceName} · ${tabs.length} tabs `}
+                {`${names.get(d.deviceId) ?? d.deviceName} · ${tabs.length} tabs `}
                 <span class="muted">{`· ${times.label}`}</span>
               </summary>
               <ul class="tabs">

@@ -35,7 +35,7 @@ function chromiumBrand(nav: NavigatorExtras): string {
   const brands = nav.userAgentData?.brands?.map((b) => b.brand) ?? [];
   if (brands.includes('Microsoft Edge') || /\bEdg\//.test(nav.userAgent)) return 'Edge';
   if (brands.includes('Opera') || /\bOPR\//.test(nav.userAgent)) return 'Opera';
-  if (/\bVivaldi\//.test(nav.userAgent)) return 'Vivaldi';
+  if (brands.includes('Vivaldi') || /\bVivaldi\//.test(nav.userAgent)) return 'Vivaldi';
   return 'Chrome';
 }
 
