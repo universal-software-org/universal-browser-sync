@@ -10,7 +10,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import puppeteer, { type Browser, type Page } from 'puppeteer';
+import puppeteer, { type Browser, type ElementHandle, type Page } from 'puppeteer';
 
 import { DEV_ADMIN_TOKEN, repoRoot } from '../tests/dev-server';
 import { peakMemory, residentMiB, sha256 } from './measure';
@@ -72,10 +72,15 @@ async function click(page: Page, selector: string, text: string): Promise<void> 
 
 /** Checks the box labelled `label`, waiting for its setting to save as Playwright's `check()` does. */
 async function check(page: Page, label: string): Promise<void> {
-  const box = await page.evaluateHandle((label) => {
-    const match = [...document.querySelectorAll('label')].find((l) => l.textContent!.trim().startsWith(label));
-    return (match?.control ?? match?.querySelector('input')) as HTMLInputElement;
-  }, label);
+  // Waits for the box: after signing in, the settings it belongs to render a moment later.
+  const box = (await page.waitForFunction(
+    (label) => {
+      const match = [...document.querySelectorAll('label')].find((l) => l.textContent!.trim().startsWith(label));
+      return (match?.control ?? match?.querySelector('input')) as HTMLInputElement | null;
+    },
+    {},
+    label,
+  )) as ElementHandle<HTMLInputElement>;
   await box.click();
   await expect.poll(() => box.evaluate((el) => el.checked)).toBe(true);
 }
