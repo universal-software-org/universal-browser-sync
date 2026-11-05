@@ -1,0 +1,110 @@
+name: Release
+
+# On a v* tag: builds the extension packages and the server and CLI binaries, and
+# attaches them to a GitHub release for the tag (a prerelease when the tag has a
+# `-`, e.g. v0.2.0-rc.1). The server image is published by image.yml.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      # The tag must name the version the workspace and the extension carry.
+      - id: check
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          crates=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          extension=$(node -p "require('./extension/package.json').version")
+          echo "tag $tag, Cargo.toml $crates, extension/package.json $extension"
+          base="${tag%%-*}"
+          if [ "$crates" != "$base" ] || [ "$extension" != "$base" ]; then
+            echo "::error::tag $GITHUB_REF_NAME doesn't match the version in Cargo.toml ($crates) and extension/package.json ($extension)"
+            exit 1
+          fi
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
+
+  extension:
+    needs: version
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+      - run: npm ci
+      # The Chrome and Firefox packages, and the sources zip Firefox's reviewers build from.
+      - run: npm run zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: extension
+          path: extension/.output/*.zip
+          if-no-files-found: error
+
+  server:
+    needs: version
+    strategy:
+      matrix:
+        target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu]
+    # The oldest supported runner, so the binaries run on older glibc too.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/setup-cross-toolchain-action@v1
+        with:
+          target: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - run: cargo build --release --locked -p ubs-server -p ubs-cli --target ${{ matrix.target }}
+      - name: Package
+        env:
+          NAME: universal-browser-sync-${{ needs.version.outputs.version }}-${{ matrix.target }}
+        run: |
+          mkdir "$NAME"
+          cp target/${{ matrix.target }}/release/ubs-server target/${{ matrix.target }}/release/ubs \
+            LICENSE LICENSE-APACHE NOTICE README.md "$NAME"/
+          tar czf "$NAME.tar.gz" "$NAME"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server-${{ matrix.target }}
+          path: universal-browser-sync-*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: [version, extension, server]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true

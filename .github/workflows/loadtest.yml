@@ -18,13 +18,13 @@ jobs:
   smoke:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: scripts/loadtest.sh ramp --stages "${{ inputs.stages || '200,1000' }}" --hold "${{ inputs.hold || '20' }}"
       - run: scripts/loadtest.sh storm --users 1000 --timeout 60
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: loadtest-report
           path: |
