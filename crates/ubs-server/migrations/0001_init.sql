@@ -10,6 +10,9 @@ CREATE TABLE accounts (
     auth_hash           TEXT NOT NULL,          -- Argon2id PHC string of the client's auth_key
     -- Argon2id hash of the auth key derived from the recovery key.
     recovery_auth_hash  TEXT NOT NULL,
+    -- The passphrase KDF, so a new one can be added beside Argon2id without
+    -- guessing which accounts use which.
+    kdf_alg             TEXT NOT NULL DEFAULT 'argon2id',
     kdf_salt            BLOB NOT NULL,
     kdf_m_cost          INTEGER NOT NULL,
     kdf_t_cost          INTEGER NOT NULL,
@@ -22,7 +25,16 @@ CREATE TABLE accounts (
     -- checks never scan records. Each record costs its payload plus a fixed
     -- overhead (RECORD_OVERHEAD_BYTES), so empty tombstones aren't free.
     used_bytes          INTEGER NOT NULL DEFAULT 0,
-    quota_bytes         INTEGER,                -- NULL means the server's default quota
+    -- Per-account limits. NULL means the server's default.
+    quota_bytes         INTEGER,
+    -- Collections the account may not grow, as a JSON array of names. Writes
+    -- that shrink them are still allowed, so what is stored can be cleared or
+    -- expire.
+    denied_collections  TEXT,
+    -- The longest a record may be kept, in days: longer TTLs are cut to it.
+    retention_days      INTEGER,
+    -- The largest file a device on this account may send; 0 turns files off.
+    max_file_bytes      INTEGER,
     -- Devices remember it; when it changes, one that had read a collection
     -- past `restored_until` holds writes a restore lost, and uploads them
     -- again. It belongs to the account, not the database, so an account
@@ -88,6 +100,46 @@ CREATE TABLE commands (
 CREATE INDEX commands_target ON commands(target_device, created_at, id);
 CREATE INDEX commands_expiry ON commands(expires_at);
 CREATE INDEX commands_account ON commands(account_id);
+
+-- Files sent from one device to another. The bytes are sealed chunks the
+-- server cannot read, kept in files beside the database
+-- (`files/<blob id>/<n>`); the key travels in the send command, sealed to the
+-- target.
+CREATE TABLE blobs (
+    id            BLOB PRIMARY KEY,
+    account_id    BLOB NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    -- No foreign keys on the devices: forgetting a device deletes its blobs
+    -- itself, so the storage they were charged comes back to the account.
+    sender_device BLOB NOT NULL,
+    target_device BLOB NOT NULL,
+    size          INTEGER NOT NULL,  -- plaintext bytes
+    chunks        INTEGER NOT NULL,
+    complete      INTEGER NOT NULL DEFAULT 0,  -- every chunk has arrived
+    cost          INTEGER NOT NULL,  -- bytes charged to accounts.used_bytes
+    created_at    INTEGER NOT NULL,
+    expires_at    INTEGER NOT NULL
+) STRICT;
+CREATE INDEX blobs_account ON blobs(account_id);
+CREATE INDEX blobs_expiry ON blobs(expires_at);
+CREATE INDEX blobs_sender ON blobs(sender_device);
+CREATE INDEX blobs_target ON blobs(target_device);
+
+-- Which chunks of a blob have arrived; the bytes are on disk.
+CREATE TABLE blob_chunks (
+    blob_id BLOB NOT NULL REFERENCES blobs(id) ON DELETE CASCADE,
+    n       INTEGER NOT NULL,
+    PRIMARY KEY (blob_id, n)
+) STRICT, WITHOUT ROWID;
+
+-- Blobs deleted, however (by their target, by expiry, or with their device or
+-- account), whose files are still to be removed from the disk.
+CREATE TABLE blob_trash (
+    id BLOB PRIMARY KEY
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER blobs_to_trash AFTER DELETE ON blobs BEGIN
+    INSERT OR IGNORE INTO blob_trash (id) VALUES (old.id);
+END;
 
 -- Short-lived device pairing: the signed-in device opens the channel and shows
 -- the code, and the new device joins it. The account key never passes through
