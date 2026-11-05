@@ -167,7 +167,9 @@ test('sign up in the browser and exchange tabs with a CLI device', async () => {
   await popup.goto(`${extensionUrl}/popup.html`);
   await popup.getByRole('button', { name: 'Sync now' }).click();
   await expect(popup.getByText('Synced just now')).toBeVisible();
-  await expect(popup.locator('summary', { hasText: /^CLI laptop/ })).toBeVisible();
+  // Listed under the name the device registered, not the one in its snapshot.
+  await expect(popup.locator('summary', { hasText: /^ubs-cli on / })).toBeVisible();
+  await expect(popup.locator('summary', { hasText: /^CLI laptop/ })).toHaveCount(0);
   await expect(popup.getByRole('link', { name: 'From the CLI' })).toHaveAttribute(
     'href',
     'https://example.org/from-cli',
@@ -175,7 +177,7 @@ test('sign up in the browser and exchange tabs with a CLI device', async () => {
   // The settings page's Open tabs view lists them the same way.
   const settings = await context.newPage();
   await settings.goto(`${extensionUrl}/options.html#tabs`);
-  await expect(settings.locator('summary', { hasText: /^CLI laptop/ })).toBeVisible();
+  await expect(settings.locator('summary', { hasText: /^ubs-cli on / })).toBeVisible();
   await expect(settings.getByRole('link', { name: 'From the CLI' })).toBeVisible();
   await settings.close();
 
