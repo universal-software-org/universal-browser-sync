@@ -8,7 +8,7 @@
 import { ApiError, isNetworkError } from '@/api/client';
 import { type AccountKey, FileKey } from '@/crypto';
 import { decodeJson, fromBase64, toBase64 } from '@/lib/bytes';
-import { inboxFile, putInboxChunk, removeInboxFile } from '@/lib/file-store';
+import { putInboxChunk, removeInboxFile } from '@/lib/file-store';
 import type { PendingFile } from '@/lib/storage';
 
 import {
@@ -94,6 +94,11 @@ export interface FileApi {
   sendCommand(targetDevice: string, payload: Uint8Array): Promise<string>;
 }
 
+/** Best effort: a blob that could not be deleted expires on the server anyway. */
+export function dropBlob(api: Pick<FileApi, 'deleteBlob'>, id: string): Promise<void> {
+  return api.deleteBlob(id).catch(() => {});
+}
+
 export interface OutgoingFile {
   blob: Blob;
   name: string;
@@ -102,7 +107,6 @@ export interface OutgoingFile {
 
 /** Where an upload got to, kept so that a send cut off can carry on from there. */
 export interface UploadState {
-  /** The device it is for. */
   deviceId: string;
   blobId: string;
   /** The file's key, base64. */
@@ -146,7 +150,7 @@ export async function sendFile(
   const begin = async (): Promise<UploadState> => {
     const blob = await api.createBlob(targetDevice, size);
     if (blob.chunks !== chunks) {
-      await api.deleteBlob(blob.id).catch(() => {});
+      await dropBlob(api, blob.id);
       throw new Error('The server counts this file’s chunks differently');
     }
     const fileKey = FileKey.generate();
@@ -218,7 +222,7 @@ export async function sendFile(
     await api.sendCommand(targetDevice, encryptCommand(key, targetDevice, command));
     return command.id;
   } catch (err) {
-    if (!(saveState && isPassing(err))) await api.deleteBlob(state.blobId).catch(() => {});
+    if (!(saveState && isPassing(err))) await dropBlob(api, state.blobId);
     throw err;
   }
 }
@@ -325,7 +329,7 @@ export class FileReceiver {
     if (!command) return this.drop(entry);
     try {
       if (!(await this.deps.enabled())) {
-        await this.deps.api.deleteBlob(command.blobId).catch(() => {});
+        await dropBlob(this.deps.api, command.blobId);
         await this.report(command, 'refused');
         return this.drop(entry);
       }
@@ -345,7 +349,7 @@ export class FileReceiver {
         fileKey.free();
       }
       const kept = (await this.deps.save(command, chunks)) === 'kept';
-      await this.deps.api.deleteBlob(command.blobId).catch(() => {});
+      await dropBlob(this.deps.api, command.blobId);
       if (!kept) await removeInboxFile(command.id);
       await this.remove(entry);
       await this.report(command, kept ? 'received' : 'saved');
@@ -357,7 +361,7 @@ export class FileReceiver {
       if (err instanceof ApiError && err.status === 404) return this.drop(entry);
       console.warn('[ubs] saving a received file failed', err);
       if (entry.attempts + 1 >= MAX_SAVE_ATTEMPTS) {
-        await this.deps.api.deleteBlob(command.blobId).catch(() => {});
+        await dropBlob(this.deps.api, command.blobId);
         await this.report(command, 'failed');
         return this.drop(entry);
       }

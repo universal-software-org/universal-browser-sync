@@ -41,7 +41,7 @@ import {
   buildReceipt,
   buildTabCommand,
 } from '@/sync/commands';
-import { FileReceiver, isPassing, sendFile } from '@/sync/files';
+import { dropBlob, FileReceiver, isPassing, sendFile } from '@/sync/files';
 import { SendQueue, sendOrQueue } from '@/sync/send-queue';
 import { ShareHistory, isActive } from '@/sync/share-history';
 
@@ -437,7 +437,7 @@ export class Controller {
         );
         for (const id of failed) {
           const upload = await uploadState(id);
-          if (upload && client) await client.deleteBlob(upload.blobId).catch(() => {});
+          if (upload && client) await dropBlob(client, upload.blobId);
         }
         await removeFromOutbox(failed);
         return {};
@@ -563,7 +563,7 @@ export class Controller {
         await removeFromOutbox([id]);
         if (this.cancelled.delete(id)) {
           // Cancelled while its command went: the file goes, and the other device drops the command.
-          if (blobId) await client.deleteBlob(blobId).catch(() => {});
+          if (blobId) await dropBlob(client, blobId);
           continue;
         }
         await this.history.update(id, {

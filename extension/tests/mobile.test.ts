@@ -180,7 +180,6 @@ describe('canDownload', () => {
   });
 });
 
-/** The receipts waiting for `device`. */
 async function receipts(device: TestDevice): Promise<ReceiptCommand[]> {
   const got: ReceiptCommand[] = [];
   await new CommandProcessor({

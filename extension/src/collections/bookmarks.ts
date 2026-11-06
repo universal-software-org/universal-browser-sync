@@ -337,7 +337,7 @@ export class BookmarksCollection implements Collection {
   private async applyStaged(): Promise<void> {
     const staged = await this.deps.store.allStaged();
     if (staged.size === 0) return;
-    const { api, store } = this.deps;
+    const { store } = this.deps;
     const mirror = await store.allMirror();
     let tree = await this.loadTree();
 

@@ -41,7 +41,7 @@ export function Shared() {
   );
 }
 
-// ---------------------------------------------------------------- sending files
+// sending files
 
 function SendFiles() {
   const devices = (useStorageItem(devicesItem) ?? []).filter((d) => !d.current && d.receivesFiles);
@@ -173,7 +173,7 @@ function SendFiles() {
   );
 }
 
-// ---------------------------------------------------------------- history
+// history
 
 function HistoryList(props: { title: string; entries: ShareEntry[]; empty: string }) {
   const now = useNow();

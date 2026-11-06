@@ -43,7 +43,6 @@ pub struct Hub {
 }
 
 impl Hub {
-    /// Open connections for `account`.
     pub fn connections(&self, account: Uuid) -> usize {
         self.accounts
             .lock()

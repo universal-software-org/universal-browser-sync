@@ -86,7 +86,7 @@ export function DataViews(props: DataViewsProps) {
   );
 }
 
-// ---------------------------------------------------------------- open tabs
+// open tabs
 
 /** Devices whose tab list the user folded; remembered between openings of the popup and settings. */
 const COLLAPSED_KEY = 'collapsedDevices';
@@ -176,7 +176,7 @@ function OpenTabs() {
   );
 }
 
-// ---------------------------------------------------------------- history and bookmarks
+// history and bookmarks
 
 function hostOf(url: string): string {
   try {

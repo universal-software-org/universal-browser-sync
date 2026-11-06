@@ -138,7 +138,7 @@ export function listen(handlers: Handlers): void {
   });
 }
 
-// ---------------------------------------------------------------- handing files over
+// handing files over
 
 /**
  * A page sending files hands them to the background over a port, since a `File` can't travel in
