@@ -178,6 +178,7 @@ Results and what limits a single server are in
 ```sh
 cd extension
 npm run zip                 # .output/*-chrome.zip, *-firefox.zip and *-sources.zip (for Firefox's review)
+npm run zip:sideload        # .output/*-chrome.zip with the pinned extension ID (`key`), for unpacked installs; the store build has none
 npm run store:screenshots   # store/screenshots/, from the real extension with sample data
 ```
 

@@ -22,11 +22,12 @@ export default defineConfig({
   vite: () => ({ oxc: { jsx: { runtime: 'automatic', importSource: 'preact' } } }),
   manifest: ({ mode, browser }) => ({
     name: 'Universal Browser Sync',
-    // Pins the Chrome extension ID for sideloaded builds, so the ID stays the same
-    // across rebuilds and machines. This is the public half of a key pair; the private
-    // half is only needed to pack a .crx with the same ID. Firefox pins its ID with
-    // `browser_specific_settings.gecko.id` below.
-    ...(browser === 'firefox'
+    // UBS_SIDELOAD=1 pins the Chrome extension ID for sideloaded builds, so the ID stays
+    // the same across rebuilds and machines. This is the public half of a key pair; the
+    // private half is only needed to pack a .crx with the same ID. The Chrome Web Store
+    // refuses a manifest with a `key`, so the store package is built without it. Firefox
+    // pins its ID with `browser_specific_settings.gecko.id` below.
+    ...(browser === 'firefox' || !process.env.UBS_SIDELOAD
       ? {}
       : {
           key: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAx8MRlhTCI8/faLtSEi+hbpMyEBOWqH6NIxYT2CKLz13PjwcfjRHd6q/B86szsi+MBh2Z7oypsQPFKqxp5SJ/PjmNA17Auf1htBV22iXx0r2YV2gXi8Foq9Nd+ChGI11MeEeDdsi60NEwnUXIM7bLoHtlyEoxZyXnYCH9vNj2eoFDJ8DMRHLTBT9CgrAs7oS59vjitaJpanBxo9EPIps2mdw8di64iF9nhToTTJQQ9+WaSTmu/Xw7jamJjLpXRVRxxqiL/9N4kGvedi2HCRAtLxql7bnmPjDjfEMrT51CNYsVObi8Q18z6oAGDLRIbQq68XowoywUGUhHqBiKuK9kbwIDAQAB',

@@ -10,6 +10,7 @@
     "dev:firefox": "npm run wasm && wxt -b firefox",
     "build": "npm run wasm && wxt build && wxt build -b firefox --mv3",
     "zip": "npm run wasm && wxt zip && wxt zip -b firefox --mv3",
+    "zip:sideload": "npm run wasm && UBS_SIDELOAD=1 wxt zip",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "postinstall": "wxt prepare",

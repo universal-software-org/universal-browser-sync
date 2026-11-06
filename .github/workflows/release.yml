@@ -52,12 +52,23 @@ jobs:
           cache: npm
           cache-dependency-path: extension/package-lock.json
       - run: npm ci
-      # The Chrome and Firefox packages, and the sources zip Firefox's reviewers build from.
-      - run: npm run zip
+      # The Chrome Web Store refuses a manifest with a `key`, so the store package has none; the sideload
+      # package keeps it, for a stable extension ID. Both are named *-chrome.zip, so the sideload one is
+      # renamed before the store one is built. The Firefox package is an .xpi (a zip by another name); the
+      # sources zip is what Firefox's reviewers build from.
+      - name: Package
+        run: |
+          npm run zip:sideload
+          for f in .output/*-chrome.zip; do mv "$f" "${f%-chrome.zip}-chrome-sideload.zip"; done
+          npm run zip
+          for f in .output/*-firefox.zip; do mv "$f" "${f%.zip}.xpi"; done
+          ls -l .output/*.zip .output/*.xpi
       - uses: actions/upload-artifact@v7
         with:
           name: extension
-          path: extension/.output/*.zip
+          path: |
+            extension/.output/*.zip
+            extension/.output/*.xpi
           # .output is a dot-directory, which upload-artifact skips unless told otherwise.
           include-hidden-files: true
           if-no-files-found: error
