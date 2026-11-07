@@ -338,6 +338,21 @@ pub struct PurgeReport {
     pub blobs: u64,
 }
 
+impl PurgeReport {
+    /// How many kinds [`counts`](Self::counts) lists.
+    pub const KINDS: usize = 4;
+
+    /// Each count with the name it goes by in metrics (`blobs` are `files`, as users know them).
+    pub fn counts(&self) -> [(&'static str, u64); Self::KINDS] {
+        [
+            ("records", self.records),
+            ("commands", self.commands),
+            ("pairing_channels", self.pairing_channels),
+            ("files", self.blobs),
+        ]
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountSummary {
     pub login: String,

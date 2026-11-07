@@ -70,6 +70,29 @@ macro_rules! copied {
     )*};
 }
 
+/// Borrowed values that are cloned to go over the wire and read back in place.
+macro_rules! cloned {
+    ($($ty:ty),*) => {$(
+        impl<'a> Wire<'a> for &'a $ty {
+            type Owned = $ty;
+            fn to_wire(self) -> $ty {
+                self.clone()
+            }
+            fn from_wire(owned: &'a mut $ty) -> Self {
+                owned
+            }
+        }
+    )*};
+}
+
+cloned!(
+    NewBlob,
+    DefaultLimits,
+    NewPassphrase,
+    AccountExport,
+    LimitsChange
+);
+
 copied!(
     Uuid,
     i64,
@@ -80,26 +103,6 @@ copied!(
     CommandLimits,
     BlobLimits
 );
-
-impl<'a> Wire<'a> for &'a NewBlob {
-    type Owned = NewBlob;
-    fn to_wire(self) -> NewBlob {
-        self.clone()
-    }
-    fn from_wire(owned: &'a mut NewBlob) -> Self {
-        owned
-    }
-}
-
-impl<'a> Wire<'a> for &'a DefaultLimits {
-    type Owned = DefaultLimits;
-    fn to_wire(self) -> DefaultLimits {
-        self.clone()
-    }
-    fn from_wire(owned: &'a mut DefaultLimits) -> Self {
-        owned
-    }
-}
 
 impl<'a> Wire<'a> for &'a str {
     type Owned = String;
@@ -138,36 +141,6 @@ impl<'a> Wire<'a> for Option<&'a [u8]> {
     }
     fn from_wire(owned: &'a mut Option<ByteBuf>) -> Self {
         owned.as_deref().map(|b| &b[..])
-    }
-}
-
-impl<'a> Wire<'a> for &'a NewPassphrase {
-    type Owned = NewPassphrase;
-    fn to_wire(self) -> NewPassphrase {
-        self.clone()
-    }
-    fn from_wire(owned: &'a mut NewPassphrase) -> Self {
-        owned
-    }
-}
-
-impl<'a> Wire<'a> for &'a AccountExport {
-    type Owned = AccountExport;
-    fn to_wire(self) -> AccountExport {
-        self.clone()
-    }
-    fn from_wire(owned: &'a mut AccountExport) -> Self {
-        owned
-    }
-}
-
-impl<'a> Wire<'a> for &'a LimitsChange {
-    type Owned = LimitsChange;
-    fn to_wire(self) -> LimitsChange {
-        self.clone()
-    }
-    fn from_wire(owned: &'a mut LimitsChange) -> Self {
-        owned
     }
 }
 

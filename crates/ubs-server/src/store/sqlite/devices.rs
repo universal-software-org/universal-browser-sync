@@ -1,7 +1,7 @@
 use ubs_proto::{Device, PushMessage};
 use uuid::Uuid;
 
-use super::{SqliteStore, forget_device};
+use super::SqliteStore;
 use crate::auth::DeviceAuth;
 use crate::error::{ApiError, ApiResult};
 use crate::push::Event;
@@ -10,6 +10,84 @@ use crate::store::{Committed, DeviceStore};
 
 /// How old `last_seen` gets before a request refreshes it.
 const LAST_SEEN_STALE_MS: i64 = 5 * 60 * 1000;
+
+/// Deletes what a revoked device leaves behind: the commands it queued for other
+/// devices (whoever held a stolen token could otherwise leave links behind), the
+/// files it sent or was sent, and its open tabs snapshot, freeing the storage they
+/// counted for. Devices read the tabs collection in full each time, so the snapshot
+/// needs no tombstone.
+pub(super) async fn forget_device(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: Uuid,
+    device_id: Uuid,
+) -> ApiResult<()> {
+    sqlx::query("DELETE FROM commands WHERE account_id = $1 AND sender_device = $2")
+        .bind(account_id)
+        .bind(device_id)
+        .execute(&mut *conn)
+        .await?;
+    let blob_costs: Vec<i64> = sqlx::query_scalar(
+        "DELETE FROM blobs WHERE account_id = $1 AND (sender_device = $2 OR target_device = $2)
+         RETURNING cost",
+    )
+    .bind(account_id)
+    .bind(device_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    super::refund(conn, account_id, blob_costs.iter().sum()).await?;
+    let freed: Option<i64> = sqlx::query_scalar(
+        "DELETE FROM records WHERE account_id = $1 AND collection = 'tabs' AND id = $2
+         RETURNING length(payload) + $3",
+    )
+    .bind(account_id)
+    .bind(device_id.to_string())
+    .bind(crate::RECORD_OVERHEAD_BYTES)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(freed) = freed {
+        super::refund(conn, account_id, freed).await?;
+    }
+    Ok(())
+}
+
+/// Registers a device under a known token hash. The device starts unnamed; it
+/// sets its own name later.
+pub(super) async fn insert_device(
+    tx: &mut sqlx::SqliteConnection,
+    max_devices: i64,
+    account_id: Uuid,
+    token_hash: &[u8],
+    now: i64,
+) -> ApiResult<Uuid> {
+    let devices: i64 = sqlx::query_scalar("SELECT count(*) FROM devices WHERE account_id = $1")
+        .bind(account_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if devices >= max_devices {
+        return Err(ApiError::Conflict(
+            "too_many_devices",
+            "this account has too many devices; remove some first".into(),
+        ));
+    }
+    // Random, not time-ordered: a UUIDv7 would put the creation time in the ID.
+    let device_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO devices (id, account_id, token_hash, last_seen) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(device_id)
+    .bind(account_id)
+    .bind(token_hash)
+    .bind(now)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| match e {
+        sqlx::Error::Database(db) if db.is_unique_violation() => {
+            ApiError::Conflict("token_in_use", "this device token is already in use".into())
+        }
+        e => e.into(),
+    })?;
+    Ok(device_id)
+}
 
 impl DeviceStore for SqliteStore {
     async fn authenticate(&self, token_hash: &[u8]) -> ApiResult<DeviceAuth> {

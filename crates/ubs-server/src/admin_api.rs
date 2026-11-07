@@ -113,10 +113,6 @@ async fn require_token(State(admin): State<Admin>, req: Request, next: Next) -> 
     next.run(req).await
 }
 
-fn normalize(login: &str) -> String {
-    ubs_proto::normalize_login(login)
-}
-
 async fn list(State(admin): State<Admin>) -> ApiResult<Json<Vec<AccountRow>>> {
     let rows = admin.state.store.list_accounts().await?;
     Ok(Json(
@@ -137,7 +133,7 @@ async fn export(
     admin
         .state
         .store
-        .export_account(&normalize(&login))
+        .export_account(&ubs_proto::normalize_login(&login))
         .await?
         .map(Cbor)
         .ok_or(ApiError::NotFound)
@@ -156,7 +152,7 @@ async fn delete(State(admin): State<Admin>, Path(login): Path<String>) -> ApiRes
     if admin
         .state
         .store
-        .delete_account_by_login(&normalize(&login))
+        .delete_account_by_login(&ubs_proto::normalize_login(&login))
         .await?
     {
         Ok(StatusCode::NO_CONTENT)
@@ -173,7 +169,7 @@ async fn freeze(
     if admin
         .state
         .store
-        .set_frozen(&normalize(&login), req.frozen)
+        .set_frozen(&ubs_proto::normalize_login(&login), req.frozen)
         .await?
     {
         Ok(StatusCode::NO_CONTENT)
@@ -188,12 +184,15 @@ async fn moved(
     Json(req): Json<Moved>,
 ) -> ApiResult<StatusCode> {
     if !ubs_proto::cell::is_valid(&req.cell) {
-        return Err(ApiError::bad_request("cell must be c1 to c1023"));
+        return Err(ApiError::bad_request(format!(
+            "the cell must be c1 to c{}",
+            ubs_proto::cell::MAX
+        )));
     }
     let committed = admin
         .state
         .store
-        .mark_moved(&normalize(&login), &req.cell)
+        .mark_moved(&ubs_proto::normalize_login(&login), &req.cell)
         .await?;
     if admin.state.publish(committed).await {
         Ok(StatusCode::NO_CONTENT)
@@ -233,7 +232,7 @@ async fn set_limits(
     if admin
         .state
         .store
-        .set_limits(&normalize(&login), &change)
+        .set_limits(&ubs_proto::normalize_login(&login), &change)
         .await?
     {
         Ok(StatusCode::NO_CONTENT)

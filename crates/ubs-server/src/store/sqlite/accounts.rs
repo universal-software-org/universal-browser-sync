@@ -1,7 +1,8 @@
 use ubs_proto::{AccountKeys, KdfParams, NewPassphrase, PushMessage};
 use uuid::Uuid;
 
-use super::{SqliteStore, forget_device, insert_device, limit_columns, limits_from_columns};
+use super::devices::{forget_device, insert_device};
+use super::{SqliteStore, limit_columns, limits_from_columns};
 use crate::error::{ApiError, ApiResult};
 use crate::push::Event;
 use crate::routes::now_ms;

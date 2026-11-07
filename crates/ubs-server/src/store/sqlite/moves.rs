@@ -8,23 +8,25 @@ use crate::push::Event;
 use crate::routes::now_ms;
 use crate::store::{Committed, MoveStore};
 
-type AccountRow = (
-    Uuid,
-    String,
-    String,
-    String,
-    Vec<u8>,
-    String,
-    i64,
-    i64,
-    i64,
-    Vec<u8>,
-    Vec<u8>,
-    i64,
-    i64,
-    String,
-    i64,
-);
+/// The `accounts` columns an export carries, besides the limits.
+#[derive(sqlx::FromRow)]
+struct AccountRow {
+    id: Uuid,
+    login: String,
+    auth_hash: String,
+    recovery_auth_hash: String,
+    kdf_salt: Vec<u8>,
+    kdf_alg: String,
+    kdf_m_cost: i64,
+    kdf_t_cost: i64,
+    kdf_p_cost: i64,
+    wrapped_ak: Vec<u8>,
+    wrapped_ak_recovery: Vec<u8>,
+    last_modified: i64,
+    used_bytes: i64,
+    sync_epoch: String,
+    created_at: i64,
+}
 
 impl MoveStore for SqliteStore {
     async fn set_frozen(&self, login: &str, frozen: bool) -> ApiResult<bool> {
@@ -53,7 +55,7 @@ impl MoveStore for SqliteStore {
         let Some(row) = row else {
             return Ok(None);
         };
-        let id = row.0;
+        let id = row.id;
         let limits: LimitColumns = sqlx::query_as(concat!(
             "SELECT ",
             limit_columns!(),
@@ -71,21 +73,21 @@ impl MoveStore for SqliteStore {
                 .await?;
         let account = Account {
             id,
-            login: row.1,
-            auth_hash: row.2,
-            recovery_auth_hash: row.3,
-            kdf_salt: row.4,
-            kdf_alg: row.5,
-            kdf_m_cost: row.6,
-            kdf_t_cost: row.7,
-            kdf_p_cost: row.8,
-            wrapped_ak: row.9,
-            wrapped_ak_recovery: row.10,
-            last_modified: row.11,
-            used_bytes: (row.12 - blob_costs).max(0),
+            login: row.login,
+            auth_hash: row.auth_hash,
+            recovery_auth_hash: row.recovery_auth_hash,
+            kdf_salt: row.kdf_salt,
+            kdf_alg: row.kdf_alg,
+            kdf_m_cost: row.kdf_m_cost,
+            kdf_t_cost: row.kdf_t_cost,
+            kdf_p_cost: row.kdf_p_cost,
+            wrapped_ak: row.wrapped_ak,
+            wrapped_ak_recovery: row.wrapped_ak_recovery,
+            last_modified: row.last_modified,
+            used_bytes: (row.used_bytes - blob_costs).max(0),
             limits: limits_from_columns(limits)?,
-            sync_epoch: row.13,
-            created_at: row.14,
+            sync_epoch: row.sync_epoch,
+            created_at: row.created_at,
         };
         let devices = sqlx::query_as(
             "SELECT id, meta, token_hash, last_seen FROM devices WHERE account_id = $1 ORDER BY id",

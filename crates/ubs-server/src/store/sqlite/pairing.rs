@@ -2,8 +2,9 @@ use sha2::{Digest, Sha256};
 use ubs_proto::{PairedSession, PairingJoined, PairingResult, PairingStatus};
 use uuid::Uuid;
 
+use super::SqliteStore;
 use super::accounts::account_keys;
-use super::{SqliteStore, insert_device};
+use super::devices::insert_device;
 use crate::error::{ApiError, ApiResult};
 use crate::routes::now_ms;
 use crate::store::PairingStore;

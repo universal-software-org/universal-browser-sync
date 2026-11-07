@@ -23,9 +23,6 @@ pub const DURATION_BUCKETS: [f64; 11] = [
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
 ];
 
-/// What [`PurgeReport`] counts, as `ubs_purged_total`'s `kind`.
-const PURGED: [&str; 4] = ["records", "commands", "pairing_channels", "files"];
-
 pub struct Metrics {
     started: SystemTime,
     /// Responses by status class: 1xx..5xx.
@@ -43,8 +40,8 @@ pub struct Metrics {
     pub files_created: AtomicU64,
     pub file_bytes_uploaded: AtomicU64,
     pub file_bytes_downloaded: AtomicU64,
-    /// By [`PURGED`].
-    purged: [AtomicU64; PURGED.len()],
+    /// By [`PurgeReport::counts`], which also names them for `ubs_purged_total`'s `kind`.
+    purged: [AtomicU64; PurgeReport::KINDS],
     purge_failures: AtomicU64,
     /// Unix seconds; 0 until the first.
     purge_last_success: AtomicU64,
@@ -90,8 +87,7 @@ impl Metrics {
     }
 
     pub fn purged(&self, r: &PurgeReport) {
-        let counts = [r.records, r.commands, r.pairing_channels, r.blobs];
-        for (slot, n) in self.purged.iter().zip(counts) {
+        for (slot, (_, n)) in self.purged.iter().zip(r.counts()) {
             Self::inc(slot, n);
         }
         self.purge_last_success
@@ -337,7 +333,7 @@ pub async fn render(State(state): State<AppState>) -> String {
         "counter",
         "Expired items removed by the hourly cleanup, by kind.",
     );
-    for (kind, c) in PURGED.iter().zip(&m.purged) {
+    for ((kind, _), c) in PurgeReport::default().counts().iter().zip(&m.purged) {
         out.sample("ubs_purged_total", &format!("kind=\"{kind}\""), load(c));
     }
     out.single(

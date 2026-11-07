@@ -8,9 +8,7 @@
 //! or account going), puts its ID in `blob_trash` (a trigger), and
 //! [`SqliteStore::empty_blob_trash`] removes the files.
 
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use serde_bytes::ByteBuf;
 use uuid::Uuid;
@@ -134,8 +132,7 @@ impl BlobStore for SqliteStore {
             Some(_) => {}
         }
         // A retried chunk replaces the first copy.
-        let dir = self.blob_dir(blob_id);
-        write_chunk(&dir, index, data).await?;
+        self.files.write(blob_id, index, data).await?;
 
         // Then noted in one short write. The blob may have gone meanwhile:
         // its trash entry may already be emptied, so its files go here.
@@ -171,7 +168,7 @@ impl BlobStore for SqliteStore {
         .await?;
         let Some((chunks, complete, stored)) = state else {
             drop(tx);
-            remove_blob_dir(&dir).await?;
+            self.files.remove(blob_id).await?;
             return Err(ApiError::NotFound);
         };
         if complete {
@@ -209,15 +206,8 @@ impl BlobStore for SqliteStore {
         let Some(size) = size else {
             return Ok(None);
         };
-        let data = match tokio::fs::read(self.blob_dir(blob_id).join(index.to_string())).await {
-            Ok(data) => data,
-            // Gone with its blob since, or never restored with a backup.
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(e) => {
-                return Err(anyhow::Error::from(e)
-                    .context("reading a file chunk")
-                    .into());
-            }
+        let Some(data) = self.files.read(blob_id, index).await? else {
+            return Ok(None);
         };
         // Cut short by a crash: as good as missing.
         if ubs_proto::sealed_chunk_len(size as u64, index.into()) != Some(data.len() as u64) {
@@ -246,7 +236,7 @@ impl BlobStore for SqliteStore {
         let Some(cost) = cost else {
             return Ok(false);
         };
-        refund(&mut tx, account_id, cost).await?;
+        super::refund(&mut tx, account_id, cost).await?;
         // Its files go now rather than at the next purge. Should that fail,
         // the purge's sweep finds them without a blob.
         sqlx::query("DELETE FROM blob_trash WHERE id = $1")
@@ -254,7 +244,7 @@ impl BlobStore for SqliteStore {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        if let Err(e) = remove_blob_dir(&self.blob_dir(blob_id)).await {
+        if let Err(e) = self.files.remove(blob_id).await {
             tracing::warn!("removing a delivered file: {e}");
         }
         Ok(true)
@@ -262,10 +252,6 @@ impl BlobStore for SqliteStore {
 }
 
 impl SqliteStore {
-    fn blob_dir(&self, blob_id: Uuid) -> PathBuf {
-        self.files.join(blob_id.simple().to_string())
-    }
-
     /// Removes the files of blobs whose rows were deleted. Returns how many.
     pub(super) async fn empty_blob_trash(&self) -> ApiResult<u64> {
         let mut removed = 0;
@@ -278,7 +264,7 @@ impl SqliteStore {
                 return Ok(removed);
             }
             for &id in &ids {
-                remove_blob_dir(&self.blob_dir(id)).await?;
+                self.files.remove(id).await?;
             }
             let mut tx = self.write().await?;
             for &id in &ids {
@@ -304,28 +290,8 @@ impl SqliteStore {
     /// for `idle`: what a crash left between writing a chunk and noting it, or
     /// between deleting a blob and removing its files. Returns how many.
     pub(super) async fn sweep_blob_files(&self, idle: Duration) -> ApiResult<u64> {
-        let mut entries = match tokio::fs::read_dir(&self.files).await {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
-            Err(e) => return Err(anyhow::Error::from(e).context("listing file chunks").into()),
-        };
         let mut removed = 0;
-        while let Some(entry) = entries.next_entry().await.map_err(anyhow::Error::from)? {
-            let Some(id) = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| Uuid::try_parse(name).ok())
-            else {
-                continue;
-            };
-            let changed = entry.metadata().await.and_then(|m| m.modified());
-            let idle_for = changed
-                .ok()
-                .and_then(|at| SystemTime::now().duration_since(at).ok())
-                .unwrap_or_default();
-            if idle_for < idle {
-                continue;
-            }
+        for id in self.files.idle_dirs(idle).await? {
             let known: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM blobs WHERE id = $1)
                      OR EXISTS (SELECT 1 FROM blob_trash WHERE id = $1)",
@@ -334,7 +300,7 @@ impl SqliteStore {
             .fetch_one(&self.reader)
             .await?;
             if !known {
-                remove_blob_dir(&entry.path()).await?;
+                self.files.remove(id).await?;
                 removed += 1;
             }
         }
@@ -347,51 +313,4 @@ fn blob_complete() -> ApiError {
         "blob_complete",
         "every chunk of this file has arrived".into(),
     )
-}
-
-/// Writes chunk `index` whole or not at all: a reader never sees half of it.
-async fn write_chunk(dir: &Path, index: u32, data: &[u8]) -> ApiResult<()> {
-    let part = dir.join(format!("{index}.{}.part", Uuid::new_v4().simple()));
-    let write = async {
-        tokio::fs::create_dir_all(dir).await?;
-        tokio::fs::write(&part, data).await?;
-        tokio::fs::rename(&part, dir.join(index.to_string())).await
-    };
-    write.await.map_err(|e| {
-        // What a failed write left would only take more of the disk.
-        let _ = std::fs::remove_file(&part);
-        match e.kind() {
-            ErrorKind::StorageFull => return ApiError::ServerFull,
-            // The blob was deleted meanwhile, its directory with it: not worth trying again.
-            ErrorKind::NotFound => return ApiError::NotFound,
-            _ => {}
-        }
-        anyhow::Error::from(e)
-            .context("writing a file chunk")
-            .into()
-    })
-}
-
-async fn remove_blob_dir(dir: &Path) -> ApiResult<()> {
-    match tokio::fs::remove_dir_all(dir).await {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(anyhow::Error::from(e)
-            .context(format!("removing {}", dir.display()))
-            .into()),
-    }
-}
-
-/// Gives back the storage deleted blobs were charged.
-pub(super) async fn refund(
-    conn: &mut sqlx::SqliteConnection,
-    account_id: Uuid,
-    bytes: i64,
-) -> ApiResult<()> {
-    sqlx::query("UPDATE accounts SET used_bytes = max(used_bytes - $2, 0) WHERE id = $1")
-        .bind(account_id)
-        .bind(bytes)
-        .execute(&mut *conn)
-        .await?;
-    Ok(())
 }

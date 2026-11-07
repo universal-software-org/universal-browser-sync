@@ -85,13 +85,7 @@ impl OpsStore for SqliteStore {
                     .await?;
                 }
                 let bytes: i64 = gone.iter().map(|g| g.3).sum();
-                sqlx::query(
-                    "UPDATE accounts SET used_bytes = max(used_bytes - $2, 0) WHERE id = $1",
-                )
-                .bind(account)
-                .bind(bytes)
-                .execute(&mut *tx)
-                .await?;
+                super::refund(&mut tx, account, bytes).await?;
                 tx.commit().await?;
                 report.records += gone.len() as u64;
             }
@@ -122,7 +116,7 @@ impl OpsStore for SqliteStore {
                 .bind(now)
                 .fetch_all(&mut *tx)
                 .await?;
-                super::blobs::refund(&mut tx, account, costs.iter().sum()).await?;
+                super::refund(&mut tx, account, costs.iter().sum()).await?;
                 tx.commit().await?;
                 report.blobs += costs.len() as u64;
             }
