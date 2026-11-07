@@ -51,6 +51,20 @@ impl ApiError {
         ApiError::BadRequest("bad_request", message.into())
     }
 
+    /// Seconds a client should wait before retrying, for the errors that clear by themselves.
+    fn retry_after_secs(&self) -> Option<u32> {
+        match self {
+            ApiError::Store(StoreError::Busy) => Some(2),
+            // A move takes seconds.
+            ApiError::Store(StoreError::AccountMoving) => Some(5),
+            // Windows last a minute.
+            ApiError::TooManyAttempts => Some(60),
+            // The rate limiter sets its own; this is for paced file uploads.
+            ApiError::RateLimited => Some(5),
+            _ => None,
+        }
+    }
+
     fn status_and_code(&self) -> (StatusCode, &'static str) {
         match self {
             ApiError::Store(e) => store_status_and_code(e),
@@ -179,20 +193,11 @@ impl IntoResponse for ApiError {
             }),
         )
             .into_response();
-        let retry_after = match self {
-            ApiError::Store(StoreError::Busy) => Some("2"),
-            // A move takes seconds.
-            ApiError::Store(StoreError::AccountMoving) => Some("5"),
-            // Windows last a minute.
-            ApiError::TooManyAttempts => Some("60"),
-            // The rate limiter sets its own; this is for paced file uploads.
-            ApiError::RateLimited => Some("5"),
-            _ => None,
-        };
+        let retry_after = self.retry_after_secs();
         if let Some(secs) = retry_after {
             resp.headers_mut().insert(
                 axum::http::header::RETRY_AFTER,
-                axum::http::HeaderValue::from_static(secs),
+                axum::http::HeaderValue::from(secs),
             );
         }
         resp

@@ -301,7 +301,6 @@ pub trait BlobStore {
 
 pub trait PairingStore {
     /// Opens a channel offered by a signed-in device; returns its expiry in unix milliseconds.
-    #[allow(clippy::too_many_arguments)]
     fn offer_pairing(
         &self,
         id: &str,

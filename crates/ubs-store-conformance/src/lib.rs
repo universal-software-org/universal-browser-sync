@@ -46,6 +46,7 @@ pub async fn run(url: &str, token: &str) -> Vec<Check> {
         "denied collections only shrink; retention cuts TTLs" => account_limits,
         "deletions stay as tombstones" => tombstones,
         "commands queue, list and acknowledge" => commands,
+        "a device's queue stops at its default cap" => command_cap,
         "files upload in chunks, reach only their target and count against the quota" => files,
         "forgetting a device gives back the storage of its files" => files_of_revoked_devices,
         "exports import back exactly, frozen" => export_import,
@@ -451,6 +452,38 @@ async fn commands(t: &Tester) -> Outcome {
             payload: vec![1],
         },
         StoreError::NotFound,
+    )
+    .await
+}
+
+/// A store with the default command limits (`ubs_server::store::DEFAULT_COMMAND_LIMITS`): 200 pending commands for a device.
+const DEFAULT_MAX_PENDING_COMMANDS: usize = 200;
+
+async fn command_cap(t: &Tester) -> Outcome {
+    let a = t.signup().await?;
+    let target = t
+        .ok(call::LoginAddDevice {
+            account_id: a.id,
+            verified_hash: AUTH_HASH.into(),
+            token_hash: token_hash(),
+        })
+        .await?
+        .value;
+    let send = || call::SendCommand {
+        account_id: a.id,
+        sender: a.device,
+        target,
+        payload: vec![1],
+    };
+    for _ in 0..DEFAULT_MAX_PENDING_COMMANDS {
+        t.ok(send()).await?;
+    }
+    t.fails(
+        send(),
+        StoreError::conflict(
+            "too_many_commands",
+            "the target device has too many pending commands",
+        ),
     )
     .await
 }

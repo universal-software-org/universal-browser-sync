@@ -185,7 +185,16 @@ impl RecordStore for SqliteStore {
         let first = rules::next_modified(now, account_last);
         let last = first + batch.len().max(1) as i64 - 1;
         write_batch(
-            &mut tx, account_id, collection, first, last, used_after, now, batch,
+            &mut tx,
+            BatchWrite {
+                account_id,
+                collection,
+                first,
+                last,
+                used_after,
+                now,
+                batch,
+            },
         )
         .await?;
         tx.commit().await?;
@@ -245,17 +254,27 @@ struct UploadContext {
 /// timestamp and usage, the collection's timestamp, and the records, upserted
 /// with one multi-row insert. Parameters are numbered, and every statement
 /// reads from the one list.
-#[allow(clippy::too_many_arguments)]
-async fn write_batch(
-    tx: &mut sqlx::SqliteConnection,
+struct BatchWrite<'a> {
     account_id: Uuid,
-    collection: &str,
+    collection: &'a str,
+    /// The timestamps of the records: `first`, `first + 1`, ... up to `last`, which is also the collection's and the account's.
     first: i64,
     last: i64,
     used_after: i64,
     now: i64,
     batch: Vec<RecordUpload>,
-) -> ApiResult<()> {
+}
+
+async fn write_batch(tx: &mut sqlx::SqliteConnection, write: BatchWrite<'_>) -> ApiResult<()> {
+    let BatchWrite {
+        account_id,
+        collection,
+        first,
+        last,
+        used_after,
+        now,
+        batch,
+    } = write;
     let mut sql = String::from(
         "UPDATE accounts SET last_modified = $4, used_bytes = max($3, 0) WHERE id = $1;
          INSERT INTO collections (account_id, name, last_modified) VALUES ($1, $2, $4)

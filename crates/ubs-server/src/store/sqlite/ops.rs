@@ -40,87 +40,17 @@ impl OpsStore for SqliteStore {
     async fn purge(&self) -> ApiResult<PurgeReport> {
         self.throttle.prune();
         let now = now_ms();
-        let tombstones_before = now - i64::from(TOMBSTONE_RETENTION_DAYS) * 24 * 3600 * 1000;
-        let mut report = PurgeReport::default();
-        // Records go per account, each account in its own short write, so the
-        // purge never holds the write lock for long.
-        loop {
-            let accounts: Vec<Uuid> = sqlx::query_scalar(
-                "SELECT DISTINCT account_id FROM records
-                 WHERE ttl_expires < $1 OR (deleted AND modified < $2)
-                 LIMIT $3",
-            )
-            .bind(now)
-            .bind(tombstones_before)
-            .bind(ACCOUNTS_PER_PASS)
-            .fetch_all(&self.reader)
-            .await?;
-            if accounts.is_empty() {
-                break;
-            }
-            for account in accounts {
-                let mut tx = self.write().await?;
-                let gone: Vec<(String, bool, i64, i64)> = sqlx::query_as(
-                    "DELETE FROM records
-                     WHERE account_id = $1 AND (ttl_expires < $2 OR (deleted AND modified < $3))
-                     RETURNING collection, deleted, modified, length(payload) + $4",
-                )
-                .bind(account)
-                .bind(now)
-                .bind(tombstones_before)
-                .bind(crate::RECORD_OVERHEAD_BYTES)
-                .fetch_all(&mut *tx)
-                .await?;
-                // Purged tombstones advance each collection's marker, which
-                // tells devices that were away longer to re-read everything.
-                for (collection, _, modified, _) in gone.iter().filter(|g| g.1) {
-                    sqlx::query(
-                        "UPDATE collections SET tombstones_purged_until = max(tombstones_purged_until, $3)
-                         WHERE account_id = $1 AND name = $2",
-                    )
-                    .bind(account)
-                    .bind(collection)
-                    .bind(modified)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                let bytes: i64 = gone.iter().map(|g| g.3).sum();
-                super::refund(&mut tx, account, bytes).await?;
-                tx.commit().await?;
-                report.records += gone.len() as u64;
-            }
-        }
+        let records = self.purge_records(now).await?;
+        let mut report = PurgeReport {
+            records,
+            ..PurgeReport::default()
+        };
         report.commands = sqlx::query("DELETE FROM commands WHERE expires_at < $1")
             .bind(now)
             .execute(&self.writer)
             .await?
             .rows_affected();
-        // Files too, per account, giving back the storage each was charged.
-        loop {
-            let accounts: Vec<Uuid> = sqlx::query_scalar(
-                "SELECT DISTINCT account_id FROM blobs WHERE expires_at < $1 LIMIT $2",
-            )
-            .bind(now)
-            .bind(ACCOUNTS_PER_PASS)
-            .fetch_all(&self.reader)
-            .await?;
-            if accounts.is_empty() {
-                break;
-            }
-            for account in accounts {
-                let mut tx = self.write().await?;
-                let costs: Vec<i64> = sqlx::query_scalar(
-                    "DELETE FROM blobs WHERE account_id = $1 AND expires_at < $2 RETURNING cost",
-                )
-                .bind(account)
-                .bind(now)
-                .fetch_all(&mut *tx)
-                .await?;
-                super::refund(&mut tx, account, costs.iter().sum()).await?;
-                tx.commit().await?;
-                report.blobs += costs.len() as u64;
-            }
-        }
+        report.blobs = self.purge_blobs(now).await?;
         report.pairing_channels = sqlx::query("DELETE FROM pairing_channels WHERE expires_at < $1")
             .bind(now)
             .execute(&self.writer)
@@ -278,6 +208,90 @@ impl OpsStore for SqliteStore {
 }
 
 impl SqliteStore {
+    /// Deletes expired records and old tombstones, per account, each in its own short write so the purge never holds the write lock long.
+    async fn purge_records(&self, now: i64) -> ApiResult<u64> {
+        let tombstones_before = now - i64::from(TOMBSTONE_RETENTION_DAYS) * 24 * 3600 * 1000;
+        let mut records = 0u64;
+        loop {
+            let accounts: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT DISTINCT account_id FROM records
+                 WHERE ttl_expires < $1 OR (deleted AND modified < $2)
+                 LIMIT $3",
+            )
+            .bind(now)
+            .bind(tombstones_before)
+            .bind(ACCOUNTS_PER_PASS)
+            .fetch_all(&self.reader)
+            .await?;
+            if accounts.is_empty() {
+                break;
+            }
+            for account in accounts {
+                let mut tx = self.write().await?;
+                let gone: Vec<(String, bool, i64, i64)> = sqlx::query_as(
+                    "DELETE FROM records
+                     WHERE account_id = $1 AND (ttl_expires < $2 OR (deleted AND modified < $3))
+                     RETURNING collection, deleted, modified, length(payload) + $4",
+                )
+                .bind(account)
+                .bind(now)
+                .bind(tombstones_before)
+                .bind(crate::RECORD_OVERHEAD_BYTES)
+                .fetch_all(&mut *tx)
+                .await?;
+                // Purged tombstones advance each collection's marker, which
+                // tells devices that were away longer to re-read everything.
+                for (collection, _, modified, _) in gone.iter().filter(|g| g.1) {
+                    sqlx::query(
+                        "UPDATE collections SET tombstones_purged_until = max(tombstones_purged_until, $3)
+                         WHERE account_id = $1 AND name = $2",
+                    )
+                    .bind(account)
+                    .bind(collection)
+                    .bind(modified)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                let bytes: i64 = gone.iter().map(|g| g.3).sum();
+                super::refund(&mut tx, account, bytes).await?;
+                tx.commit().await?;
+                records += gone.len() as u64;
+            }
+        }
+        Ok(records)
+    }
+
+    /// Deletes expired files, per account, giving back the storage each was charged.
+    async fn purge_blobs(&self, now: i64) -> ApiResult<u64> {
+        let mut blobs = 0u64;
+        loop {
+            let accounts: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT DISTINCT account_id FROM blobs WHERE expires_at < $1 LIMIT $2",
+            )
+            .bind(now)
+            .bind(ACCOUNTS_PER_PASS)
+            .fetch_all(&self.reader)
+            .await?;
+            if accounts.is_empty() {
+                break;
+            }
+            for account in accounts {
+                let mut tx = self.write().await?;
+                let costs: Vec<i64> = sqlx::query_scalar(
+                    "DELETE FROM blobs WHERE account_id = $1 AND expires_at < $2 RETURNING cost",
+                )
+                .bind(account)
+                .bind(now)
+                .fetch_all(&mut *tx)
+                .await?;
+                super::refund(&mut tx, account, costs.iter().sum()).await?;
+                tx.commit().await?;
+                blobs += costs.len() as u64;
+            }
+        }
+        Ok(blobs)
+    }
+
     /// Writes a consistent copy of the database to `path`, which must be absent or empty, marked as a backup so a server started on it gives every account
     /// a new sync epoch.
     pub async fn backup_to(&self, path: &Path) -> ApiResult<()> {
