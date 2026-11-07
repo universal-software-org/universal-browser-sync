@@ -158,13 +158,15 @@ impl AccountStore for SqliteStore {
     }
 
     async fn usage(&self, account_id: Uuid) -> ApiResult<(i64, AccountLimits)> {
-        let (used, quota, denied, retention, max_file): (
-            i64,
-            Option<i64>,
-            Option<String>,
-            Option<i64>,
-            Option<i64>,
-        ) = sqlx::query_as(concat!(
+        #[derive(sqlx::FromRow)]
+        struct Usage {
+            used_bytes: i64,
+            quota_bytes: Option<i64>,
+            denied_collections: Option<String>,
+            retention_days: Option<i64>,
+            max_file_bytes: Option<i64>,
+        }
+        let row: Usage = sqlx::query_as(concat!(
             "SELECT used_bytes, ",
             limit_columns!(),
             " FROM accounts WHERE id = $1"
@@ -172,10 +174,13 @@ impl AccountStore for SqliteStore {
         .bind(account_id)
         .fetch_one(&self.reader)
         .await?;
-        Ok((
-            used,
-            limits_from_columns((quota, denied, retention, max_file))?,
-        ))
+        let limits = limits_from_columns((
+            row.quota_bytes,
+            row.denied_collections,
+            row.retention_days,
+            row.max_file_bytes,
+        ))?;
+        Ok((row.used_bytes, limits))
     }
 
     async fn auth_hash(&self, account_id: Uuid) -> ApiResult<String> {

@@ -194,28 +194,40 @@ impl OpsStore for SqliteStore {
     }
 
     async fn list_accounts(&self) -> ApiResult<Vec<AccountSummary>> {
-        #[allow(clippy::type_complexity)]
-        let rows: Vec<(String, i64, i64, Option<i64>, Option<String>, Option<i64>, Option<i64>, String)> =
-            sqlx::query_as(
-                "SELECT a.login, (SELECT count(*) FROM devices d WHERE d.account_id = a.id), a.used_bytes,
-                        a.quota_bytes, a.denied_collections, a.retention_days, a.max_file_bytes,
-                        strftime('%Y-%m-%d', a.created_at / 1000, 'unixepoch')
-                 FROM accounts a ORDER BY a.created_at",
-            )
-            .fetch_all(&self.reader)
-            .await?;
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            login: String,
+            devices: i64,
+            used_bytes: i64,
+            quota_bytes: Option<i64>,
+            denied_collections: Option<String>,
+            retention_days: Option<i64>,
+            max_file_bytes: Option<i64>,
+            created: String,
+        }
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT a.login, (SELECT count(*) FROM devices d WHERE d.account_id = a.id) AS devices, a.used_bytes,
+                    a.quota_bytes, a.denied_collections, a.retention_days, a.max_file_bytes,
+                    strftime('%Y-%m-%d', a.created_at / 1000, 'unixepoch') AS created
+             FROM accounts a ORDER BY a.created_at",
+        )
+        .fetch_all(&self.reader)
+        .await?;
         rows.into_iter()
-            .map(
-                |(login, devices, used_bytes, quota, denied, retention, max_file, created)| {
-                    Ok(AccountSummary {
-                        login,
-                        devices,
-                        used_bytes,
-                        limits: limits_from_columns((quota, denied, retention, max_file))?,
-                        created,
-                    })
-                },
-            )
+            .map(|r| {
+                Ok(AccountSummary {
+                    login: r.login,
+                    devices: r.devices,
+                    used_bytes: r.used_bytes,
+                    limits: limits_from_columns((
+                        r.quota_bytes,
+                        r.denied_collections,
+                        r.retention_days,
+                        r.max_file_bytes,
+                    ))?,
+                    created: r.created,
+                })
+            })
             .collect()
     }
 

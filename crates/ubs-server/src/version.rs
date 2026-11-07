@@ -12,8 +12,9 @@ pub const API_VERSION: u32 = 1;
 pub const MIN_CLIENT_VERSION: &str = "0.1.0";
 pub const CLIENT_HEADER: &str = "x-ubs-client";
 
-/// `major.minor.patch`, ignoring any `-pre` or `+build` suffix.
-pub fn parse(version: &str) -> Option<(u32, u32, u32)> {
+/// `major.minor.patch`, ignoring any `-pre` or `+build` suffix. Deliberately not the `semver` crate: the handshake compares
+/// release numbers only, so a pre-release of the minimum counts as the minimum.
+fn parse(version: &str) -> Option<(u32, u32, u32)> {
     let core = version.split(['-', '+']).next()?;
     let mut parts = core.split('.');
     let mut next = || parts.next()?.parse().ok();

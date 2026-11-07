@@ -130,34 +130,23 @@ impl RecordStore for SqliteStore {
         let ids = serde_json::to_string(&batch.iter().map(|r| &r.id).collect::<Vec<_>>())
             .map_err(anyhow::Error::from)?;
         // The account and its limits, the precondition, and the bytes this batch replaces.
-        #[allow(clippy::type_complexity)]
-        let (
-            account_last,
-            used,
-            quota,
-            denied,
-            retention,
-            max_file,
+        let UploadContext {
+            last_modified: account_last,
+            used_bytes: used,
+            quota_bytes: quota,
+            denied_collections: denied,
+            retention_days: retention,
+            max_file_bytes: max_file,
             frozen,
             collection_last,
             replaced,
-        ): (
-            i64,
-            i64,
-            Option<i64>,
-            Option<String>,
-            Option<i64>,
-            Option<i64>,
-            bool,
-            Option<i64>,
-            i64,
-        ) = sqlx::query_as(
+        } = sqlx::query_as(
             "SELECT a.last_modified, a.used_bytes, a.quota_bytes, a.denied_collections,
                     a.retention_days, a.max_file_bytes, a.frozen,
-                    (SELECT last_modified FROM collections WHERE account_id = $1 AND name = $2),
+                    (SELECT last_modified FROM collections WHERE account_id = $1 AND name = $2) AS collection_last,
                     (SELECT coalesce(sum(length(payload) + $4), 0) FROM records
                      WHERE account_id = $1 AND collection = $2
-                       AND id IN (SELECT value FROM json_each($3)))
+                       AND id IN (SELECT value FROM json_each($3))) AS replaced
              FROM accounts a WHERE a.id = $1",
         )
         .bind(account_id)
@@ -235,6 +224,20 @@ impl RecordStore for SqliteStore {
             events: vec![changed(account_id, device_id, collection)],
         })
     }
+}
+
+/// What an upload reads about its account and collection before writing.
+#[derive(sqlx::FromRow)]
+struct UploadContext {
+    last_modified: i64,
+    used_bytes: i64,
+    quota_bytes: Option<i64>,
+    denied_collections: Option<String>,
+    retention_days: Option<i64>,
+    max_file_bytes: Option<i64>,
+    frozen: bool,
+    collection_last: Option<i64>,
+    replaced: i64,
 }
 
 /// Every write of an upload, sent as one batch of statements: the account's
