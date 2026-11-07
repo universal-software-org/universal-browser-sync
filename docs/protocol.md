@@ -228,4 +228,4 @@ See [crypto.md](crypto.md#device-pairing) for the cryptography.
    `sealed`, `session` (account and device IDs, no token) and `keys`; the channel is then deleted.
    It authenticates with the token it made in step 2, then sets its own details with `PATCH /devices/{id}`.
 
-Channels last two minutes. The QR code holds `<server>/pair#<code>`; `GET /pair` on the server is a short help page for phones that open the link with their camera app.
+Channels last two minutes. The QR code holds `<server>/pair#<code>` (an `http(s)` server, a non-empty code; the CLI and the extension read it the same way); `GET /pair` on the server is a short help page for phones that open the link with their camera app.

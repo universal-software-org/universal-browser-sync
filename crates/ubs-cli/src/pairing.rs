@@ -14,11 +14,18 @@ pub fn pairing_link(server: &str, code: &PairingCode) -> String {
     format!("{}/pair#{code}", server.trim_end_matches('/'))
 }
 
-/// Splits a scanned link into its server and code; a bare code has no server.
+/// Splits a scanned link into its server and code; a bare code has no server. Same grammar as the extension's `parsePairingLink`
+/// (`docs/protocol.md`): an `http(s)://` server, then `/pair#`, then a code. Anything else is taken as a bare code.
 pub fn parse_pairing_link(input: &str) -> (Option<&str>, &str) {
-    match input.trim().split_once("/pair#") {
-        Some((server, code)) => (Some(server), code),
-        None => (None, input.trim()),
+    let input = input.trim();
+    match input.split_once("/pair#") {
+        Some((server, code))
+            if !code.is_empty()
+                && (server.starts_with("http://") || server.starts_with("https://")) =>
+        {
+            (Some(server), code)
+        }
+        _ => (None, input),
     }
 }
 
@@ -243,5 +250,32 @@ impl JoinedPairing {
             .set_device_meta(&session.device_id, &self.device)
             .await?;
         Ok(Some((session, keys)))
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    #[test]
+    fn links_need_an_http_server_and_a_code() {
+        assert_eq!(
+            parse_pairing_link(" https://sync.example.com/pair#AB.CD "),
+            (Some("https://sync.example.com"), "AB.CD")
+        );
+        assert_eq!(
+            parse_pairing_link("http://h:8080/base/pair#X"),
+            (Some("http://h:8080/base"), "X")
+        );
+        // Not links: taken whole as a code, as the extension refuses them.
+        assert_eq!(parse_pairing_link("AB.CD"), (None, "AB.CD"));
+        assert_eq!(
+            parse_pairing_link("ftp://h/pair#X"),
+            (None, "ftp://h/pair#X")
+        );
+        assert_eq!(
+            parse_pairing_link("https://h/pair#"),
+            (None, "https://h/pair#")
+        );
     }
 }
