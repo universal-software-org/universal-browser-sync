@@ -96,12 +96,10 @@ pub async fn devices(session: Session) -> anyhow::Result<()> {
 }
 
 pub async fn send_file(s: Session, device: &str, path: &Path, mime: &str) -> anyhow::Result<()> {
-    let accepts = s
-        .devices()
-        .await?
-        .into_iter()
-        .any(|d| d.id == device && d.meta.is_some_and(|m| m.files));
-    anyhow::ensure!(accepts, "that device doesn't accept files");
+    anyhow::ensure!(
+        s.device_accepts_files(device).await?,
+        "that device doesn't accept files"
+    );
     let name = path
         .file_name()
         .context("not a file")?

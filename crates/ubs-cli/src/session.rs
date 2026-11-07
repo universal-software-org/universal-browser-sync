@@ -48,8 +48,16 @@ pub struct Session {
     pub client: Client,
     pub login: String,
     pub device_id: String,
-    pub device_token: String,
     pub account_key: AccountKey,
+}
+
+impl Session {
+    /// The token this device is signed in with: the client holds it, so there is one copy to update when the account moves.
+    pub fn device_token(&self) -> &str {
+        self.client
+            .token()
+            .expect("a session's client carries its device token")
+    }
 }
 
 pub const RECORD_SCHEMA: u16 = 1;
@@ -217,10 +225,9 @@ impl Session {
         device: &DeviceMeta,
     ) -> Result<Session> {
         let session = Session {
-            client: client.with_token(&issued.device_token),
+            client: client.with_token(issued.device_token),
             login: login.into(),
             device_id: issued.device_id,
-            device_token: issued.device_token,
             account_key,
         };
         session.set_device_meta(&session.device_id, device).await?;
@@ -235,6 +242,15 @@ impl Session {
             .collection_keys(DEVICES_COLLECTION)
             .encrypt(device_id, DEVICE_SCHEMA, &json);
         self.client.set_device_meta(device_id, sealed).await
+    }
+
+    /// Whether the device `id` said it accepts files (a device that has not set its details yet doesn't).
+    pub async fn device_accepts_files(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .devices()
+            .await?
+            .into_iter()
+            .any(|d| d.id == id && d.meta.is_some_and(|m| m.files)))
     }
 
     /// The account's devices with their names decrypted. A device that has not set its
@@ -369,14 +385,14 @@ impl Session {
     /// [`ClientError::moved_to`]): the same device and secret, with the new cell
     /// in front. False if the token already names it.
     pub fn follow_move(&mut self, cell: &str) -> bool {
-        let Some((current, secret)) = ubs_proto::cell::split_token(&self.device_token) else {
+        let Some((current, secret)) = ubs_proto::cell::split_token(self.device_token()) else {
             return false;
         };
         if current == cell || !ubs_proto::cell::is_valid(cell) {
             return false;
         }
-        self.device_token = ubs_proto::cell::token(cell, secret);
-        self.client = self.client.clone().with_token(&self.device_token);
+        let moved = ubs_proto::cell::token(cell, secret);
+        self.client = self.client.clone().with_token(moved);
         true
     }
 

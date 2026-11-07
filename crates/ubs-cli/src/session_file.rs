@@ -32,7 +32,7 @@ pub(crate) fn save(path: &PathBuf, server: &str, s: &Session) -> anyhow::Result<
         server: server.into(),
         login: s.login.clone(),
         device_id: s.device_id.clone(),
-        device_token: s.device_token.clone(),
+        device_token: s.device_token().to_owned(),
         account_key: STANDARD.encode(s.account_key.as_bytes()),
     };
     write_private(path, &serde_json::to_vec_pretty(&saved)?)?;
@@ -69,7 +69,6 @@ pub(crate) fn load(path: &PathBuf) -> anyhow::Result<Session> {
         client: Client::new(&saved.server).with_token(&saved.device_token),
         login: saved.login,
         device_id: saved.device_id,
-        device_token: saved.device_token,
         account_key: AccountKey::from_slice(&STANDARD.decode(saved.account_key)?)?,
     })
 }

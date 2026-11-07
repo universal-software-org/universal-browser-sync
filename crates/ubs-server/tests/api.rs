@@ -1004,7 +1004,7 @@ async fn file_chunks_have_their_own_rate_limit(dbs: &Databases) {
     for _ in 0..200 {
         let resp = reqwest::Client::new()
             .get(&chunk)
-            .bearer_auth(&b.device_token)
+            .bearer_auth(b.device_token())
             .send()
             .await
             .unwrap();
@@ -1033,7 +1033,7 @@ async fn push_connection_cap(dbs: &Databases) {
     send_json(
         &mut third,
         &ClientMessage::Auth {
-            token: a.device_token.clone(),
+            token: a.device_token().to_owned(),
         },
     )
     .await;
@@ -1668,7 +1668,7 @@ async fn pairing(dbs: &Databases) {
     assert!(names.contains(&"Paired laptop".to_owned()));
     // The new device signs in with the token it made itself, in the offer's
     // cell; the server only had the hash of its secret.
-    assert!(paired.device_token.starts_with("c7."));
+    assert!(paired.device_token().starts_with("c7."));
     assert_eq!(paired.client.devices().await.unwrap().len(), 2);
     let stored: Vec<Vec<u8>> = sqlx::query_scalar("SELECT token_hash FROM devices WHERE id = $1")
         .bind(uuid::Uuid::parse_str(&paired.device_id).unwrap())
@@ -1851,7 +1851,7 @@ async fn push_channel(session: &Session) -> Ws {
     send_json(
         &mut ws,
         &ClientMessage::Auth {
-            token: session.device_token.clone(),
+            token: session.device_token().to_owned(),
         },
     )
     .await;
@@ -2477,7 +2477,7 @@ async fn signup_login_and_unlock(dbs: &Databases) {
     // Logins are case-insensitive; the second device unwraps the same account key.
     let second = srv.login("  alice@example.COM ").await;
     assert_eq!(first.account_key.as_bytes(), second.account_key.as_bytes());
-    assert_ne!(first.device_token, second.device_token);
+    assert_ne!(first.device_token(), second.device_token());
     // So is the Unicode form: a name typed decomposed signs in typed composed.
     let decomposed = srv.signup("Jose\u{301}@example.com").await;
     let composed = srv.login("JOS\u{c9}@example.com").await;
@@ -2958,7 +2958,7 @@ async fn upload_validation(dbs: &Databases) {
     // JSON where CBOR is required.
     let resp = reqwest::Client::new()
         .post(format!("{}/v1/collections/history", srv.url))
-        .bearer_auth(&a.device_token)
+        .bearer_auth(a.device_token())
         .json(&serde_json::json!([]))
         .send()
         .await
@@ -3269,7 +3269,7 @@ async fn last_seen_refreshes(dbs: &Databases) {
 async fn tokens_name_the_cell(dbs: &Databases) {
     let srv = TestServer::new(dbs).await;
     let a = srv.signup("cell@example.com").await;
-    let (cell, secret) = ubs_proto::cell::split_token(&a.device_token).expect("token has a cell");
+    let (cell, secret) = ubs_proto::cell::split_token(a.device_token()).expect("token has a cell");
     assert_eq!(cell, CELL);
     // Only the secret is hashed, so the account can move to another cell's
     // name without its devices signing in again.
@@ -3292,8 +3292,8 @@ async fn tokens_name_the_cell(dbs: &Databases) {
     }
     // Logging in again makes a new token in the same cell.
     let b = srv.login("cell@example.com").await;
-    assert!(b.device_token.starts_with("c7."));
-    assert_ne!(b.device_token, a.device_token);
+    assert!(b.device_token().starts_with("c7."));
+    assert_ne!(b.device_token(), a.device_token());
 }
 
 /// An admin API request to `srv`, with or without the token.
@@ -3495,7 +3495,7 @@ async fn accounts_move(dbs: &Databases) {
     assert_eq!(rejection(write), (Some(503), "account_moving".into()));
     let raw = reqwest::Client::new()
         .delete(format!("{}/v1/collections/tabs", from.url))
-        .bearer_auth(&a.device_token)
+        .bearer_auth(a.device_token())
         .send()
         .await
         .unwrap();
@@ -3547,7 +3547,7 @@ async fn accounts_move(dbs: &Databases) {
     assert_eq!(old.moved_to(), Some("c8"));
     let body: serde_json::Value = reqwest::Client::new()
         .get(format!("{}/v1/devices", from.url))
-        .bearer_auth(&a.device_token)
+        .bearer_auth(a.device_token())
         .send()
         .await
         .unwrap()
@@ -3560,7 +3560,7 @@ async fn accounts_move(dbs: &Databases) {
     send_json(
         &mut late,
         &ClientMessage::Auth {
-            token: b.device_token.clone(),
+            token: b.device_token().to_owned(),
         },
     )
     .await;
@@ -3580,7 +3580,7 @@ async fn accounts_move(dbs: &Databases) {
 
     // 4. Same secret, new cell: no new sign-in, and nothing to upload again.
     let moved_token = |s: &Session| {
-        let (_, secret) = ubs_proto::cell::split_token(&s.device_token).unwrap();
+        let (_, secret) = ubs_proto::cell::split_token(s.device_token()).unwrap();
         ubs_proto::cell::token("c8", secret)
     };
     let a2 = to.client().with_token(moved_token(&a));
@@ -3621,7 +3621,7 @@ async fn accounts_move(dbs: &Databases) {
     assert!(
         to.login("mover@example.com")
             .await
-            .device_token
+            .device_token()
             .starts_with("c8.")
     );
 }
@@ -4076,7 +4076,7 @@ async fn unauthenticated_push_cap(dbs: &Databases) {
     send_json(
         &mut first,
         &ClientMessage::Auth {
-            token: a.device_token.clone(),
+            token: a.device_token().to_owned(),
         },
     )
     .await;

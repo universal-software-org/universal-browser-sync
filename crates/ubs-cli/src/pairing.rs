@@ -224,7 +224,6 @@ impl JoinedPairing {
             client: self.client.clone().with_token(&self.token),
             login: self.offer.login.clone(),
             device_id: session.device_id,
-            device_token: self.token.clone(),
             account_key,
         };
         session
