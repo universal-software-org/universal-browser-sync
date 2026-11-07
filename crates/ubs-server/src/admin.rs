@@ -150,13 +150,8 @@ pub async fn export_account(store: &Store, login: &str, out: &Path) -> anyhow::R
         .with_context(|| format!("no account with login {login}"))?;
     let mut bytes = Vec::new();
     ciborium::into_writer(&export, &mut bytes)?;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
     // Hashes and ciphertext only, but still nobody else's business.
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options
-        .open(out)
+    let mut file = crate::private_file::create_new(out)
         .with_context(|| format!("creating {}", out.display()))?;
     file.write_all(&bytes)?;
     Ok(())

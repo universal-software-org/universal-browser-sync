@@ -94,14 +94,7 @@ pub async fn run(store: &Store, dir: &Path, keep: usize) -> anyhow::Result<PathB
 /// Creates the empty file the copy is written into, readable only by its owner from the start:
 /// it holds logins and wrapped keys. (`VACUUM INTO` accepts an empty existing file.)
 fn create_private(path: &Path) -> std::io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    options.open(path).map(drop)
+    crate::private_file::create_new(path).map(drop)
 }
 
 /// The backup `which` names: `latest`, a backup in `dir` by name (with or

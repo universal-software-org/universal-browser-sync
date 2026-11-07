@@ -242,6 +242,40 @@ pub type ApiResult<T> = Result<T, ApiError>;
 mod tests {
     use super::*;
 
+    /// The two enums mirror each other through hand-written conversions; a variant added to one and missed in the other
+    /// would otherwise be turned into `Internal` silently. `Unsupported` is the exception: it has no `ApiError` twin and
+    /// arrives as a bad request.
+    #[test]
+    fn store_errors_survive_the_trip_through_api_errors() {
+        let cases = [
+            StoreError::BadRequest {
+                code: "x".into(),
+                message: "m".into(),
+            },
+            StoreError::Unauthorized,
+            StoreError::InvalidCredentials,
+            StoreError::InvalidInvite,
+            StoreError::QuotaExceeded,
+            StoreError::CollectionDenied,
+            StoreError::FileTooLarge,
+            StoreError::Busy,
+            StoreError::Full,
+            StoreError::AccountMoving,
+            StoreError::AccountMoved("c2".into()),
+            StoreError::NotFound,
+            StoreError::PreconditionFailed,
+        ];
+        for case in cases {
+            let name = format!("{case:?}");
+            let back = StoreError::from(ApiError::from(case));
+            // BadRequest keeps its message; its code is the `&'static str` the API side needs, so only the message is compared.
+            match (&back, name.as_str()) {
+                (StoreError::BadRequest { message, .. }, _) => assert_eq!(message, "m"),
+                _ => assert_eq!(format!("{back:?}"), name),
+            }
+        }
+    }
+
     #[test]
     fn pool_exhaustion_asks_clients_to_retry() {
         let err = ApiError::from(sqlx::Error::PoolTimedOut);
