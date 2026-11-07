@@ -8,7 +8,7 @@
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use ubs_store_proto::StoreError;
 
@@ -17,14 +17,11 @@ use crate::error::{ApiError, ApiResult};
 /// How often a serving process reads the free space.
 pub const REFRESH: Duration = Duration::from_secs(2);
 
-/// `free` before it has been read, or when it can't be: an `Option` stored in an atomic. [`Disk::free`] turns it back into `None`, and
-/// [`Disk::check`] treats `None` as "allow the write".
-const UNKNOWN: u64 = u64::MAX;
-
 pub struct Disk {
     dir: PathBuf,
     reserve: AtomicU64,
-    free: AtomicU64,
+    /// Bytes free when last read; `None` before the first read, or when the disk can't be read.
+    free: Mutex<Option<u64>>,
 }
 
 impl Disk {
@@ -33,7 +30,7 @@ impl Disk {
         let disk = Arc::new(Disk {
             dir: dir.into(),
             reserve: AtomicU64::new(reserve),
-            free: AtomicU64::new(UNKNOWN),
+            free: Mutex::new(None),
         });
         disk.refresh();
         disk
@@ -59,11 +56,11 @@ impl Disk {
     pub fn refresh(&self) -> Option<u64> {
         match available_space(&self.dir) {
             Ok(free) => {
-                self.free.store(free, Ordering::Relaxed);
+                *self.free.lock().unwrap() = Some(free);
                 Some(free)
             }
             Err(e) => {
-                if self.free.swap(UNKNOWN, Ordering::Relaxed) != UNKNOWN {
+                if self.free.lock().unwrap().take().is_some() {
                     tracing::warn!(dir = %self.dir.display(), error = %e, "can't read the free disk space");
                 }
                 None
@@ -73,7 +70,7 @@ impl Disk {
 
     /// Bytes free when last read.
     pub fn free(&self) -> Option<u64> {
-        Some(self.free.load(Ordering::Relaxed)).filter(|&n| n != UNKNOWN)
+        *self.free.lock().unwrap()
     }
 
     /// Bytes kept free (`UBS_MIN_FREE_MIB`).
