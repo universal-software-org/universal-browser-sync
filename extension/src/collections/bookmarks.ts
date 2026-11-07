@@ -572,7 +572,8 @@ export class BookmarksCollection implements Collection {
   /** On a first sync, an unmapped folder in the same parent that holds the same bookmarks as the
    *  record's folder under another title (it was renamed on the account meanwhile). Without this
    *  the bookmarks move into a new folder and the old one stays behind, empty. Never a folder
-   *  that another record in that parent matches by title. */
+   *  that another record in that parent matches by title, nor one that shares fewer than half
+   *  of the bookmarks of the larger of the two. */
   private renamedTwin(
     tree: LocalTree,
     parentId: string,
@@ -592,7 +593,11 @@ export class BookmarksCollection implements Collection {
     for (const c of tree.nodes.get(parentId)?.children ?? []) {
       if (kindOf(c) !== 'folder' || !isSyncableNode(c) || claimed.has(c.id) || tree.guidOf.has(c.id)) continue;
       if (takenTitles.has(c.title)) continue;
-      const score = (c.children ?? []).filter((k) => k.url !== undefined && wanted.has(k.url)).length;
+      const bookmarks = (c.children ?? []).filter((k) => k.url !== undefined);
+      const score = bookmarks.filter((k) => wanted.has(k.url!)).length;
+      // Most of the larger side must be shared: one URL in common is a coincidence, and adopting
+      // on it would rename and merge a folder that has nothing to do with the account's.
+      if (score * 2 < Math.max(bookmarks.length, wanted.size)) continue;
       if (score > bestScore) [best, bestScore] = [c, score];
     }
     return best;

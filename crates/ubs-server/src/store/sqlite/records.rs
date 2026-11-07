@@ -228,6 +228,19 @@ impl RecordStore for SqliteStore {
             .bind(collection)
             .execute(&mut *tx)
             .await?;
+        // The collection's timestamp starts over from the account's, which is past everything a
+        // device has read, so a device holding records of the old collection could not tell from
+        // the next write that they are gone. A new epoch makes every device ask: for this
+        // collection, restored_until is back at 0 and they upload what they hold again; for the
+        // others, nothing was lost, and restored_until is their current timestamp.
+        sqlx::query("UPDATE accounts SET sync_epoch = lower(hex(randomblob(16))) WHERE id = $1")
+            .bind(account_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE collections SET restored_until = last_modified WHERE account_id = $1")
+            .bind(account_id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(Committed {
             value: (),

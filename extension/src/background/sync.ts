@@ -39,7 +39,14 @@ import {
   accountLimitsItem,
   lastSyncItem,
 } from '@/lib/page-state';
-import { type Collection, SyncEngine, type SyncOptions, storageCursorStore, whileNotSyncing } from '@/sync/engine';
+import {
+  type Collection,
+  SyncEngine,
+  type SyncOptions,
+  forgetStoredCursor,
+  storageCursorStore,
+  whileNotSyncing,
+} from '@/sync/engine';
 
 import { type AccountManager, type BrowserName, NotUnlockedError } from './account';
 
@@ -388,7 +395,10 @@ export class Syncer {
     let failure: unknown;
     for (const c of collections) {
       try {
-        await engine.sync(c, { uploadFirst: options.uploadFirst || unchanged(c.name) });
+        await engine.sync(c, {
+          uploadFirst: options.uploadFirst || unchanged(c.name),
+          stillWanted: () => stillSwitchedOn(c.name),
+        });
       } catch (err) {
         if (isRevoked(err) || isMoved(err) || isMoving(err)) throw err;
         if (isCollectionDenied(err)) {
@@ -438,7 +448,14 @@ export class Syncer {
 }
 
 /** The next sync of `collection` reads it from the start. */
-async function forgetCursor(collection: string): Promise<void> {
-  const { [collection]: _, ...rest } = await cursorsItem.getValue();
-  await cursorsItem.setValue(rest);
+function forgetCursor(collection: string): Promise<void> {
+  return forgetStoredCursor(cursorsItem, collection);
+}
+
+/** Whether a collection is still switched on, asked again when its turn comes: it may have been
+ *  switched off, and its state forgotten, while the collections before it synced. Tabs are
+ *  left to their own rule, since an upload may remain after sharing is switched off. */
+async function stillSwitchedOn(name: string): Promise<boolean> {
+  if (name !== 'history' && name !== 'bookmarks') return true;
+  return (await collectionSettingsItem.getValue())[name];
 }

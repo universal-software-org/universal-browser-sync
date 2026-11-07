@@ -235,6 +235,25 @@ describe('bookmark sync through the real server', () => {
     }
   });
 
+  it('does not adopt a local folder that shares only one URL with a renamed account folder', async () => {
+    const { a, b } = await twoProfiles('chrome', 'chrome');
+    const reading = await a.bookmarks.create({ parentId: a.bookmarks.root('toolbar'), title: 'Reading' });
+    await a.bookmarks.create({ parentId: reading.id, title: 'HN', url: 'https://hn.example/' });
+    await a.bookmarks.create({ parentId: reading.id, title: 'Lobsters', url: 'https://lobsters.example/' });
+    await a.sync();
+    const work = await b.bookmarks.create({ parentId: b.bookmarks.root('toolbar'), title: 'Work Projects' });
+    await b.bookmarks.create({ parentId: work.id, title: 'HN', url: 'https://hn.example/' });
+    for (let i = 0; i < 8; i++) {
+      await b.bookmarks.create({ parentId: work.id, title: `w${i}`, url: `https://w${i}.example/` });
+    }
+    await settle(a, b);
+    for (const p of [a, b]) {
+      const names = p.bookmarks.shape(p.bookmarks.root('toolbar')).map((n) => Object.keys(n as object)[0]);
+      expect(names.sort()).toEqual(['Reading', 'Work Projects']);
+    }
+    await expectStable(a, b);
+  });
+
   it('propagates renames, URL edits, moves and reorders', async () => {
     const { a, b } = await twoProfiles('chrome', 'firefox');
     const bar = a.bookmarks.root('toolbar');

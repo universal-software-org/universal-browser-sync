@@ -25,7 +25,7 @@
 // with an error rather than letting a hostile server keep the device busy.
 import { ApiError, type RecordPage, type RecordQuery, type RecordUpload, type UploadResult } from '@/api/client';
 import type { AccountKey, CollectionKeys } from '@/crypto';
-import { KeyedSerial } from '@/lib/serial';
+import { KeyedSerial, Serial } from '@/lib/serial';
 import { decodeJson, encodeJson } from '@/lib/bytes';
 
 /** Position in a collection's change feed, persisted between syncs. */
@@ -46,6 +46,11 @@ export interface Cursor {
 }
 
 export interface SyncOptions {
+  /**
+   * Asked once the collection's turn comes: false skips the sync. For a collection switched off
+   * while this sync waited behind others, whose state was forgotten meanwhile and must stay so.
+   */
+  stillWanted?: () => Promise<boolean>;
   /**
    * Upload local changes before pulling, and pull only if another device wrote
    * since our cursor (412). With nothing to upload, makes no request at all.
@@ -165,6 +170,7 @@ export class SyncEngine {
     const keys = this.accountKey.collection(collection.name);
     const result: SyncResult = { downloaded: 0, uploaded: 0, undecryptable: 0, conflicts: 0 };
     try {
+      if (options.stillWanted && !(await options.stillWanted())) return result;
       const cursor = options.uploadFirst ? await this.cursors.get(collection.name) : undefined;
       if (cursor?.complete) {
         try {
@@ -349,6 +355,9 @@ export function decryptRecords(
   return { incoming, undecryptable };
 }
 
+/** The cursors of all collections share one storage item, so their updates take turns: each reads the whole map and writes it back. */
+const cursorWrites = new Serial();
+
 /** Cursor store backed by a single storage item holding a map. */
 export function storageCursorStore(item: {
   getValue(): Promise<Record<string, Cursor>>;
@@ -358,8 +367,22 @@ export function storageCursorStore(item: {
     async get(name) {
       return (await item.getValue())[name];
     },
-    async set(name, cursor) {
-      await item.setValue({ ...(await item.getValue()), [name]: cursor });
+    set(name, cursor) {
+      return cursorWrites.run(async () => item.setValue({ ...(await item.getValue()), [name]: cursor }));
     },
   };
+}
+
+/** Drops one collection's cursor from the item, in turn with the writes of `storageCursorStore`. */
+export function forgetStoredCursor(
+  item: {
+    getValue(): Promise<Record<string, Cursor>>;
+    setValue(v: Record<string, Cursor>): Promise<void>;
+  },
+  name: string,
+): Promise<void> {
+  return cursorWrites.run(async () => {
+    const { [name]: _, ...rest } = await item.getValue();
+    await item.setValue(rest);
+  });
 }

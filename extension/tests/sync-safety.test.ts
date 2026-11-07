@@ -94,6 +94,30 @@ describe('what the server can do to local bookmarks', () => {
   });
 });
 
+describe('a collection wiped on the server', () => {
+  it('is filled again by a device that held records of it, even after a new device wrote to it', async () => {
+    const a = await signupDevice();
+    const A = profile(a, 'a');
+    for (const t of ['one', 'two', 'three']) {
+      await A.bookmarks.create({ parentId: A.bookmarks.root('toolbar'), title: t, url: `https://${t}.example/` });
+    }
+    await A.sync();
+    const deleted = await fetch(`${serverUrl()}/v1/collections/bookmarks`, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${a.client.token}` },
+    });
+    expect(deleted.status).toBe(204);
+    // A new device writes first, so the collection's timestamp is already past A's cursor.
+    const N = profile(await addDevice(a), 'n');
+    await N.bookmarks.create({ parentId: N.bookmarks.root('toolbar'), title: 'new', url: 'https://new.example/' });
+    await N.sync();
+    await A.sync();
+    const C = profile(await addDevice(a), 'c');
+    await C.sync();
+    expect(toolbar(C)).toHaveLength(4);
+  });
+});
+
 describe('merging bookmarks', () => {
   it('first syncs that race do not duplicate what both browsers had', async () => {
     const a = await signupDevice();
