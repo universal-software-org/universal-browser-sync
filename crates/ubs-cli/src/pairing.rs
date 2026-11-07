@@ -92,8 +92,9 @@ impl OfferedPairing<'_> {
         self.channel.as_ref().is_some_and(|c| c.sas() == typed)
     }
 
-    /// Sends the account key, sealed to the joined device. Check its number first.
-    pub async fn approve(self) -> Result<()> {
+    /// Sends the account key, sealed to the joined device. Check its number first. `replaces` is
+    /// a device of the account to revoke as this one is added: the same browser, set up again.
+    pub async fn approve(self, replaces: Option<&str>) -> Result<()> {
         let channel = self
             .channel
             .as_ref()
@@ -101,7 +102,7 @@ impl OfferedPairing<'_> {
         let sealed = channel.seal(self.session.account_key.as_bytes());
         self.session
             .client
-            .pairing_complete(self.code.channel_id(), sealed)
+            .pairing_complete(self.code.channel_id(), sealed, replaces)
             .await
     }
 

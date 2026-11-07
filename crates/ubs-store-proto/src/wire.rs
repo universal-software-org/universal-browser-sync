@@ -553,6 +553,7 @@ pub mod call {
             account_id: Uuid,
             approver: Uuid,
             #[serde(with = "serde_bytes")] sealed: Vec<u8>,
+            replaces: Option<Uuid>,
         } -> ();
         CancelPairing = "cancel_pairing" { id: String, device_id: Uuid } -> bool;
         PairingResult = "pairing_result" {

@@ -341,14 +341,16 @@ pub trait PairingStore {
         id: &str,
         device_id: Uuid,
     ) -> impl Future<Output = ApiResult<Option<PairingStatus>>> + Send;
-    /// Stores the sealed key and registers the new device.
+    /// Stores the sealed key and registers the new device. `replaces` is revoked in the same
+    /// write, so it frees its place under the device cap.
     fn complete_pairing(
         &self,
         id: &str,
         account_id: Uuid,
         approver: Uuid,
         sealed: &[u8],
-    ) -> impl Future<Output = ApiResult<()>> + Send;
+        replaces: Option<Uuid>,
+    ) -> impl Future<Output = ApiResult<Committed<()>>> + Send;
     /// Deletes a channel its offering device gives up on; false if there was none.
     fn cancel_pairing(
         &self,

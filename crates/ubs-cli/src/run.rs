@@ -11,7 +11,11 @@ use crate::session_file::{SessionFile, device};
 const POLL_EVERY: Duration = Duration::from_millis(500);
 
 /// Offers a pairing code and approves the device that joins it, once its number is confirmed.
-pub async fn pair_offer(session: Session, sas: Option<String>) -> anyhow::Result<()> {
+pub async fn pair_offer(
+    session: Session,
+    sas: Option<String>,
+    replace: Option<String>,
+) -> anyhow::Result<()> {
     let mut offer = session.offer_pairing(device()).await?;
     println!(
         "Pairing link: {}\nPairing code: {}",
@@ -39,7 +43,7 @@ pub async fn pair_offer(session: Session, sas: Option<String>) -> anyhow::Result
         offer.cancel().await?;
         anyhow::bail!("wrong number; pairing cancelled");
     }
-    offer.approve().await?;
+    offer.approve(replace.as_deref()).await?;
     println!("Approved.");
     Ok(())
 }

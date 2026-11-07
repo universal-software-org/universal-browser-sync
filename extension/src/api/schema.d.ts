@@ -643,6 +643,11 @@ export interface components {
             wrapped_ak: string;
         };
         PairingComplete: {
+            /**
+             * @description A device of the account to revoke as the new one is added: the browser being set up again.
+             *     It must not be the approving device.
+             */
+            replaces?: string | null;
             /** Format: byte */
             sealed: string;
         };

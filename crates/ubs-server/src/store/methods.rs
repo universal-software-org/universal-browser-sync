@@ -197,11 +197,12 @@ methods! {
         read reveal_pairing = RevealPairing(id: &str, token_hash: &[u8], public_key: &[u8]) -> bool;
         read respond_pairing = RespondPairing(id: &str, device_id: Uuid, public_key: &[u8]) -> bool;
         read pairing_status = PairingStatus(id: &str, device_id: Uuid) -> Option<PairingStatus>;
-        read complete_pairing = CompletePairing(
+        write complete_pairing = CompletePairing(
             id: &str,
             account_id: Uuid,
             approver: Uuid,
-            sealed: &[u8]
+            sealed: &[u8],
+            replaces: Option<Uuid>
         ) -> ();
         read cancel_pairing = CancelPairing(id: &str, device_id: Uuid) -> bool;
         read pairing_result = PairingResult(id: &str, token_hash: &[u8]) -> Option<PairingResult>;

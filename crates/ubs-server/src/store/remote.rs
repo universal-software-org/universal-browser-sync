@@ -86,7 +86,7 @@ macro_rules! cloned {
 
 cloned!(NewBlob, NewPassphrase, AccountExport, LimitsChange);
 
-copied!(Uuid, i64, u32, bool, Option<i64>, RecordOrder);
+copied!(Uuid, i64, u32, bool, Option<i64>, Option<Uuid>, RecordOrder);
 
 impl<'a> Wire<'a> for &'a str {
     type Owned = String;

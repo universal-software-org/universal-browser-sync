@@ -64,6 +64,36 @@ describe('device pairing through the real server', () => {
     expect((await paired.devices()).find((d) => d.current)).toBeDefined();
   });
 
+  it('removes the device a browser set up again replaces', async () => {
+    const existing = await signupDevice();
+    const add = async (replaces?: string) => {
+      const { offer, join } = await offerAndJoin(existing, 'Browser');
+      const sas = await exchange(offer, join);
+      await offer.poll();
+      expect(await offer.confirm(sas, existing.key, replaces)).toEqual({ state: 'added' });
+      const done = await join.poll();
+      if (done.state !== 'done') throw new Error(`expected done, got ${done.state}`);
+      return { id: done.session.device_id, client: new SyncClient(serverUrl(), done.session.device_token) };
+    };
+    const first = await add();
+    // Set up again without saying so: a second device beside the first.
+    const second = await add();
+    expect(await existing.client.devices()).toHaveLength(3);
+    // Replacing the first removes it and signs it out, and the count stays.
+    const third = await add(first.id);
+    const ids = (await existing.client.devices()).map((d) => d.id);
+    expect(ids).toHaveLength(3);
+    expect(ids).toContain(second.id);
+    expect(ids).toContain(third.id);
+    expect(ids).not.toContain(first.id);
+    await expect(first.client.devices()).rejects.toMatchObject({ status: 401 });
+    // Only another device of the account can be replaced.
+    const { offer, join } = await offerAndJoin(existing, 'Browser');
+    const sas = await exchange(offer, join);
+    await offer.poll();
+    await expect(offer.confirm(sas, existing.key, existing.deviceId)).rejects.toMatchObject({ status: 400 });
+  });
+
   it('cancels after three wrong numbers', async () => {
     const existing = await signupDevice();
     const { offer, join } = await offerAndJoin(existing);

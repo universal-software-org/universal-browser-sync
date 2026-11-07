@@ -110,9 +110,10 @@ export class OfferFlow {
 
   /**
    * Approves the joined device if `typed` is the number it shows. After {@link SAS_TRIES} wrong
-   * numbers the offer is withdrawn: someone may be guessing.
+   * numbers the offer is withdrawn: someone may be guessing. `replaces` is a device of the account
+   * to remove as the new one is added: the same browser, set up again.
    */
-  async confirm(typed: string, accountKey: AccountKey): Promise<ConfirmResult> {
+  async confirm(typed: string, accountKey: AccountKey, replaces?: string): Promise<ConfirmResult> {
     if (!this.channel) throw new Error('No device has joined yet');
     if (this.withdrawn || this.triesLeft <= 0) return { state: 'cancelled' };
     if (typed.replace(/\s/g, '') !== this.channel.sas()) {
@@ -121,7 +122,11 @@ export class OfferFlow {
       await this.cancel();
       return { state: 'cancelled' };
     }
-    await this.client.pairingComplete(this.pairingCode.channelId(), toBase64(this.channel.seal(accountKey.toBytes())));
+    await this.client.pairingComplete(
+      this.pairingCode.channelId(),
+      toBase64(this.channel.seal(accountKey.toBytes())),
+      replaces,
+    );
     return { state: 'added' };
   }
 

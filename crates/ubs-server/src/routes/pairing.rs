@@ -15,6 +15,7 @@ use ubs_proto::{
     PairingResult, PairingReveal, PairingStatus,
 };
 use ubs_store_proto::StoreError;
+use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::DeviceAuth;
@@ -214,10 +215,20 @@ pub async fn complete(
             "sealed must be an encrypted 32-byte key",
         ));
     }
-    state
+    let replaces = match req.replaces.as_deref() {
+        None => None,
+        Some(device) => Some(
+            Uuid::parse_str(device)
+                .ok()
+                .filter(|device| *device != auth.device_id)
+                .ok_or_else(|| ApiError::bad_request("replaces must be another device"))?,
+        ),
+    };
+    let committed = state
         .store
-        .complete_pairing(&id, auth.account_id, auth.device_id, &req.sealed)
+        .complete_pairing(&id, auth.account_id, auth.device_id, &req.sealed, replaces)
         .await?;
+    state.publish(committed).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

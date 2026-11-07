@@ -293,11 +293,11 @@ export class Controller {
         if (progress.state !== 'joined') return { state: progress.state };
         return { state: 'joined', deviceName: progress.device?.name ?? UNNAMED_DEVICE };
       },
-      offerConfirm: async ({ sas }) => {
+      offerConfirm: async ({ sas, replaces }) => {
         const offer = this.offer;
         if (!offer) return { state: 'cancelled' };
         const { key } = await this.account.requireUnlocked();
-        const result = await offer.confirm(sas, key);
+        const result = await offer.confirm(sas, key, replaces);
         if (result.state === 'wrong') return result;
         this.endOffer();
         if (result.state === 'cancelled') return result;

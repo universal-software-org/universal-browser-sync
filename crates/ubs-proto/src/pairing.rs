@@ -117,6 +117,10 @@ pub struct PairingComplete {
     #[serde(with = "b64")]
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub sealed: Vec<u8>,
+    /// A device of the account to revoke as the new one is added: the browser being set up again.
+    /// It must not be the approving device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
 }
 
 /// What the new device sees while it waits for approval; all set once approved.

@@ -57,6 +57,9 @@ enum Command {
         /// The number the new device shows (otherwise it is read from stdin).
         #[arg(long)]
         sas: Option<String>,
+        /// Revoke this device (an ID from `devices`) as the new one is added: the same browser, set up again.
+        #[arg(long)]
+        replace: Option<String>,
     },
     /// Add this machine as a new device by joining a code shown on a signed-in device.
     PairJoin {
@@ -174,7 +177,7 @@ async fn main() -> anyhow::Result<()> {
                 .await?;
             println!("Passphrase changed.");
         }
-        Command::PairOffer { sas } => run::pair_offer(file.load()?, sas).await?,
+        Command::PairOffer { sas, replace } => run::pair_offer(file.load()?, sas, replace).await?,
         Command::PairJoin { server, code } => run::pair_join(file, server, &code).await?,
         Command::Devices => run::devices(file.load()?).await?,
         Command::DeviceId => println!("{}", file.load()?.device_id),

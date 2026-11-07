@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 
 import { send } from '@/lib/messages';
 import { parsePairingLink } from '@/lib/pairing-link';
+import { devicesItem } from '@/lib/page-state';
 import { CopyButton, Form } from '@/ui/components';
-import { errorMessage, useBusy, usePoll } from '@/ui/hooks';
+import { errorMessage, useBusy, usePoll, useStorageItem } from '@/ui/hooks';
 
 import { POLL_MS } from '../helpers';
 
@@ -154,12 +155,17 @@ function Confirm(props: {
   onCancel: () => void;
 }) {
   const [sas, setSas] = useState('');
+  const others = (useStorageItem(devicesItem) ?? []).filter((d) => !d.current);
+  // A browser set up again usually keeps its name: offer to replace the one device that has it.
+  const sameName = others.filter((d) => d.name === props.deviceName);
+  const [replaces, setReplaces] = useState<string>();
+  const replaced = replaces ?? (sameName.length === 1 ? sameName[0]!.id : '');
   const { busy, error, run } = useBusy();
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => input.current?.focus(), []);
   const submit = () =>
     void run(async () => {
-      const result = await send('offerConfirm', { sas });
+      const result = await send('offerConfirm', { sas, replaces: replaced || undefined });
       if (result.state === 'wrong') {
         setSas('');
         throw new Error(`That isn't the number it shows. ${result.left} ${result.left === 1 ? 'try' : 'tries'} left.`);
@@ -186,6 +192,20 @@ function Confirm(props: {
           onInput={(e) => setSas(e.currentTarget.value)}
         />
       </label>
+      {others.length > 0 && (
+        <label>
+          Is this a browser you set up again?
+          <select value={replaced} onChange={(e) => setReplaces(e.currentTarget.value)}>
+            <option value="">No, it is a new device</option>
+            {others.map((d) => (
+              <option key={d.id} value={d.id}>
+                {`Yes, replace ${d.name}`}
+              </option>
+            ))}
+          </select>
+          <span class="muted">The device you replace is signed out and removed.</span>
+        </label>
+      )}
       <div class="row">
         <button class="primary" type="submit">
           Add device

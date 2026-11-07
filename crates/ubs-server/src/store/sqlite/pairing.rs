@@ -1,14 +1,15 @@
 use sha2::{Digest, Sha256};
-use ubs_proto::{PairedSession, PairingJoined, PairingResult, PairingStatus};
+use ubs_proto::{PairedSession, PairingJoined, PairingResult, PairingStatus, PushMessage};
 use ubs_store_proto::StoreError;
 use uuid::Uuid;
 
 use super::SqliteStore;
 use super::accounts::account_keys;
-use super::devices::insert_device;
+use super::devices::{forget_device, insert_device};
 use crate::error::{ApiError, ApiResult};
+use crate::push::Event;
 use crate::routes::now_ms;
-use crate::store::PairingStore;
+use crate::store::{Committed, PairingStore};
 
 /// The joining device's key commitment, public key and sealed details, as far as it has got.
 type JoinerRow = (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>);
@@ -167,7 +168,8 @@ impl PairingStore for SqliteStore {
         account_id: Uuid,
         approver: Uuid,
         sealed: &[u8],
-    ) -> ApiResult<()> {
+        replaces: Option<Uuid>,
+    ) -> ApiResult<Committed<()>> {
         let now = now_ms();
         let mut tx = self.write_account(account_id).await?;
         // Inside the write, a device that revocation or recovery removed no
@@ -194,6 +196,25 @@ impl PairingStore for SqliteStore {
         .fetch_optional(&mut *tx)
         .await?;
         let (token_hash,) = row.ok_or(ApiError::Store(StoreError::NotFound))?;
+        // The browser being set up again goes first, so its place is free for the new device.
+        let mut events = Vec::new();
+        if let Some(old) = replaces {
+            let gone = sqlx::query("DELETE FROM devices WHERE id = $1 AND account_id = $2")
+                .bind(old)
+                .bind(account_id)
+                .execute(&mut *tx)
+                .await?;
+            if gone.rows_affected() == 0 {
+                return Err(ApiError::Store(StoreError::NotFound));
+            }
+            forget_device(&mut tx, account_id, old).await?;
+            events.push(Event {
+                account: account_id,
+                target: Some(old),
+                exclude: None,
+                message: PushMessage::DeviceRevoked,
+            });
+        }
         // The device is registered under the hash the new device sent; the server never holds its token.
         let device_id =
             insert_device(&mut tx, self.max_devices, account_id, &token_hash, now).await?;
@@ -204,7 +225,10 @@ impl PairingStore for SqliteStore {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        Ok(())
+        if replaces.is_some() {
+            self.forget_blob_files().await;
+        }
+        Ok(Committed { value: (), events })
     }
 
     async fn cancel_pairing(&self, id: &str, device_id: Uuid) -> ApiResult<bool> {

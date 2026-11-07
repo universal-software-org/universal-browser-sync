@@ -212,10 +212,18 @@ impl Client {
             .await
     }
 
-    pub async fn pairing_complete(&self, channel: &str, sealed: Vec<u8>) -> Result<()> {
+    pub async fn pairing_complete(
+        &self,
+        channel: &str,
+        sealed: Vec<u8>,
+        replaces: Option<&str>,
+    ) -> Result<()> {
         self.empty(
             self.request(Method::POST, &format!("/pairing/{channel}/complete"))
-                .json(&PairingComplete { sealed }),
+                .json(&PairingComplete {
+                    sealed,
+                    replaces: replaces.map(str::to_owned),
+                }),
         )
         .await
     }

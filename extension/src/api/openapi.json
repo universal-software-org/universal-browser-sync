@@ -1897,6 +1897,13 @@
           "sealed"
         ],
         "properties": {
+          "replaces": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A device of the account to revoke as the new one is added: the browser being set up again.\nIt must not be the approving device."
+          },
           "sealed": {
             "type": "string",
             "format": "byte"

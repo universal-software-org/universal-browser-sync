@@ -73,9 +73,9 @@ interface Protocol {
   offerStart: { req: Empty; res: { code: string; link: string; expires: number } };
   /** `gone`: the offer expired or was withdrawn. */
   offerPoll: { req: Empty; res: { state: 'waiting' | 'gone' | 'none' } | { state: 'joined'; deviceName: string } };
-  /** Checks the number the new device shows and, if right, adds it. */
+  /** Checks the number the new device shows and, if right, adds it, removing the device `replaces`. */
   offerConfirm: {
-    req: { sas: string };
+    req: { sas: string; replaces?: string };
     res: { state: 'added'; deviceName: string } | { state: 'wrong'; left: number } | { state: 'cancelled' };
   };
   offerCancel: { req: Empty; res: Empty };

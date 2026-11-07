@@ -325,6 +325,7 @@ scenarios!(
     push_rechecks_revocation,
     last_seen_refreshes,
     pairing_token_reuse,
+    repairing_a_browser,
     pairing_device_cap,
     length_checks,
     trusted_proxy,
@@ -1649,7 +1650,7 @@ async fn pairing(dbs: &Databases) {
     let wrong = format!("{:06}", (sas.parse::<u32>().unwrap() + 1) % 1_000_000);
     assert!(!offer.check_sas(&wrong));
 
-    offer.approve().await.unwrap();
+    offer.approve(None).await.unwrap();
     let (paired, keys) = joined.poll().await.unwrap().expect("approved");
     assert_eq!(
         paired.account_key.as_bytes(),
@@ -1773,7 +1774,7 @@ async fn pairing_access(dbs: &Databases) {
     // Nobody else can complete it, even from the same account.
     let hijack = other_device
         .client
-        .pairing_complete(&channel, vec![0; 73])
+        .pairing_complete(&channel, vec![0; 73], None)
         .await;
     assert_eq!(rejection(hijack).1, "not_found");
     // The result needs the new device's own token.
@@ -1803,7 +1804,7 @@ async fn pairing_access(dbs: &Databases) {
         .unwrap();
     exchange(&mut offer, &mut joined).await;
     let channel = offer.code.channel_id().to_owned();
-    offer.approve().await.unwrap();
+    offer.approve(None).await.unwrap();
     let late = owner.client.pairing_cancel(&channel).await;
     assert_eq!(rejection(late).1, "not_found");
 
@@ -1815,7 +1816,7 @@ async fn pairing_access(dbs: &Databases) {
         .unwrap();
     exchange(&mut offer, &mut joined).await;
     owner.client.revoke_device(&doomed.device_id).await.unwrap();
-    assert_eq!(rejection(offer.approve().await).0, Some(401));
+    assert_eq!(rejection(offer.approve(None).await).0, Some(401));
 
     // Expired offers are gone.
     let offer = owner.offer_pairing(device("owner")).await.unwrap();
@@ -3626,6 +3627,99 @@ async fn accounts_move(dbs: &Databases) {
     );
 }
 
+/// A browser whose extension was removed (local storage, so its token, gone) and added again
+/// pairs as a brand-new device unless the approving device says which one it replaces.
+async fn repairing_a_browser(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
+    let desktop = srv.signup("repair@example.com").await;
+
+    async fn pair(
+        srv: &TestServer,
+        existing: &Session,
+        name: &str,
+        replaces: Option<&str>,
+    ) -> Result<Session, ubs_client::ClientError> {
+        let mut offer = existing.offer_pairing(device("Desktop")).await.unwrap();
+        let mut joined = JoinedPairing::join(srv.client(), &offer.code.to_string(), device(name))
+            .await
+            .unwrap();
+        exchange(&mut offer, &mut joined).await;
+        let sas = joined.sas().unwrap().to_owned();
+        assert!(offer.check_sas(&sas));
+        offer.approve(replaces).await?;
+        Ok(joined.poll().await.unwrap().expect("approved").0)
+    }
+    let code = |r: Result<Session, ubs_client::ClientError>| {
+        r.err().and_then(|e| e.code().map(str::to_owned))
+    };
+
+    let first = pair(&srv, &desktop, "Browser", None).await.unwrap();
+    first
+        .push(
+            "tabs",
+            &[rec(&first.device_id, "from the first install")],
+            None,
+        )
+        .await
+        .unwrap();
+    // The extension is removed: its token is lost, and it never logged out, so nothing is revoked.
+    let old_id = first.device_id.clone();
+    let old_client = first.client.clone();
+    drop(first);
+
+    // Added again with nothing said about the old one: a new device beside it.
+    let second = pair(&srv, &desktop, "Browser", None).await.unwrap();
+    assert_ne!(second.device_id, old_id);
+    assert_eq!(desktop.devices().await.unwrap().len(), 3);
+    assert_eq!(old_client.devices().await.unwrap().len(), 3, "still live");
+
+    // Only another device of this account can be replaced, and a refusal leaves the pairing open.
+    let other = srv.signup("repair-other@example.com").await;
+    assert_eq!(
+        code(pair(&srv, &desktop, "Browser", Some(&desktop.device_id)).await).as_deref(),
+        Some("bad_request")
+    );
+    assert_eq!(
+        code(pair(&srv, &desktop, "Browser", Some("not-a-uuid")).await).as_deref(),
+        Some("bad_request")
+    );
+    for foreign in [
+        other.device_id.as_str(),
+        "00000000-0000-4000-8000-000000000000",
+    ] {
+        assert_eq!(
+            code(pair(&srv, &desktop, "Browser", Some(foreign)).await).as_deref(),
+            Some("not_found")
+        );
+    }
+    assert_eq!(
+        desktop.devices().await.unwrap().len(),
+        3,
+        "nothing was replaced or added"
+    );
+    assert_eq!(other.devices().await.unwrap().len(), 1);
+
+    // Set up a third time, replacing the first install: its place is taken over, in one step.
+    let third = pair(&srv, &desktop, "Browser", Some(&old_id))
+        .await
+        .unwrap();
+    let listed = desktop.devices().await.unwrap();
+    assert_eq!(listed.len(), 3);
+    let ids: Vec<_> = listed.iter().map(|d| d.id.as_str()).collect();
+    assert!(!ids.contains(&old_id.as_str()));
+    assert!(ids.contains(&second.device_id.as_str()) && ids.contains(&third.device_id.as_str()));
+    // Its token is dead and what it left behind went with it.
+    assert_eq!(rejection(old_client.devices().await).0, Some(401));
+    assert!(
+        desktop
+            .pull("tabs", 0, None)
+            .await
+            .unwrap()
+            .records
+            .is_empty()
+    );
+}
+
 async fn pairing_token_reuse(dbs: &Databases) {
     let srv = TestServer::new(dbs).await;
     let a = srv.signup("pair-reuse@example.com").await;
@@ -3649,14 +3743,14 @@ async fn pairing_token_reuse(dbs: &Databases) {
         .await
         .unwrap();
     a.client
-        .pairing_complete(one.code.channel_id(), vec![0; 73])
+        .pairing_complete(one.code.channel_id(), vec![0; 73], None)
         .await
         .unwrap();
     let in_use = (Some(409), "token_in_use".to_owned());
     assert_eq!(
         rejection(
             a.client
-                .pairing_complete(two.code.channel_id(), vec![0; 73])
+                .pairing_complete(two.code.channel_id(), vec![0; 73], None)
                 .await
         ),
         in_use
@@ -3707,7 +3801,7 @@ async fn pairing_token_reuse(dbs: &Databases) {
     assert_eq!(
         rejection(
             a.client
-                .pairing_complete(two.code.channel_id(), vec![0; 10])
+                .pairing_complete(two.code.channel_id(), vec![0; 10], None)
                 .await
         ),
         bad_request()
@@ -3729,7 +3823,7 @@ async fn pairing_device_cap(dbs: &Databases) {
         exchange(&mut offer, &mut joined).await;
         assert_eq!(
             offer
-                .approve()
+                .approve(None)
                 .await
                 .err()
                 .and_then(|e| e.code().map(str::to_owned))
