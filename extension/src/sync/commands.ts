@@ -142,65 +142,74 @@ export function buildReceipt(
   return encryptCommand(key, targetDevice, receipt);
 }
 
+type Raw = Record<string, unknown>;
+
+/** A non-empty string of at most `max` characters. */
+const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
+
+/** The fields every command carries: the sender (defaulted when missing) and a send time within the accepted window. */
+function envelope(
+  data: unknown,
+  now: number,
+): { d: Raw; sender: Pick<DeviceCommand, 'senderDeviceId' | 'senderName' | 'sent'> } | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const d = data as Raw;
+  if (typeof d.sent !== 'number' || d.sent < now - MAX_AGE_MS || d.sent > now + MAX_FUTURE_MS) return null;
+  return {
+    d,
+    sender: {
+      senderDeviceId: typeof d.senderDeviceId === 'string' ? d.senderDeviceId : '',
+      senderName: typeof d.senderName === 'string' ? d.senderName.slice(0, 64) : 'another device',
+      sent: d.sent,
+    },
+  };
+}
+
 /** Validates a decrypted open-tab command, keeping only the fields we use. */
 export function parseOpenTab(data: unknown, now: number): OpenTabCommand | null {
-  if (typeof data !== 'object' || data === null) return null;
-  const d = data as Record<string, unknown>;
-  if (d.kind !== 'openTab' || typeof d.id !== 'string' || d.id.length === 0 || d.id.length > 64) return null;
+  const e = envelope(data, now);
+  if (!e) return null;
+  const { d, sender } = e;
+  if (d.kind !== 'openTab' || !text(d.id, 64)) return null;
   if (typeof d.url !== 'string' || !isSyncableUrl(d.url)) return null;
-  if (typeof d.sent !== 'number' || d.sent < now - MAX_AGE_MS || d.sent > now + MAX_FUTURE_MS) return null;
   return {
     kind: 'openTab',
     id: d.id,
     url: d.url,
     title: typeof d.title === 'string' ? d.title.slice(0, 300) : d.url,
-    senderDeviceId: typeof d.senderDeviceId === 'string' ? d.senderDeviceId : '',
-    senderName: typeof d.senderName === 'string' ? d.senderName.slice(0, 64) : 'another device',
-    sent: d.sent,
+    ...sender,
   };
 }
 
 /** Validates a decrypted file command, keeping only the fields we use. */
 export function parseFile(data: unknown, now: number): FileCommand | null {
-  if (typeof data !== 'object' || data === null) return null;
-  const d = data as Record<string, unknown>;
-  const text = (v: unknown, max: number) => typeof v === 'string' && v.length > 0 && v.length <= max;
+  const e = envelope(data, now);
+  if (!e) return null;
+  const { d, sender } = e;
   if (d.kind !== 'file' || !text(d.id, 64) || !text(d.blobId, 64) || !text(d.name, MAX_FILE_NAME)) return null;
   if (!Number.isSafeInteger(d.size) || (d.size as number) < 0 || (d.size as number) > MAX_FILE_BYTES) return null;
   // 32 bytes in base64.
   if (typeof d.key !== 'string' || d.key.length !== 44) return null;
-  if (typeof d.sent !== 'number' || d.sent < now - MAX_AGE_MS || d.sent > now + MAX_FUTURE_MS) return null;
   return {
     kind: 'file',
-    id: d.id as string,
-    blobId: d.blobId as string,
-    name: d.name as string,
+    id: d.id,
+    blobId: d.blobId,
+    name: d.name,
     size: d.size as number,
     mime: typeof d.mime === 'string' ? d.mime.slice(0, 100) : '',
     key: d.key,
-    senderDeviceId: typeof d.senderDeviceId === 'string' ? d.senderDeviceId : '',
-    senderName: typeof d.senderName === 'string' ? d.senderName.slice(0, 64) : 'another device',
-    sent: d.sent,
+    ...sender,
   };
 }
 
 /** Validates a decrypted receipt, keeping only the fields we use. */
 export function parseReceipt(data: unknown, now: number): ReceiptCommand | null {
-  if (typeof data !== 'object' || data === null) return null;
-  const d = data as Record<string, unknown>;
-  const text = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 64;
-  if (d.kind !== 'receipt' || !text(d.id) || !text(d.ref)) return null;
+  const e = envelope(data, now);
+  if (!e) return null;
+  const { d, sender } = e;
+  if (d.kind !== 'receipt' || !text(d.id, 64) || !text(d.ref, 64)) return null;
   if (typeof d.status !== 'string' || !RECEIPT_STATUSES.includes(d.status)) return null;
-  if (typeof d.sent !== 'number' || d.sent < now - MAX_AGE_MS || d.sent > now + MAX_FUTURE_MS) return null;
-  return {
-    kind: 'receipt',
-    id: d.id as string,
-    ref: d.ref as string,
-    status: d.status as ReceiptStatus,
-    senderDeviceId: typeof d.senderDeviceId === 'string' ? d.senderDeviceId : '',
-    senderName: typeof d.senderName === 'string' ? d.senderName.slice(0, 64) : 'another device',
-    sent: d.sent,
-  };
+  return { kind: 'receipt', id: d.id, ref: d.ref, status: d.status as ReceiptStatus, ...sender };
 }
 
 function parseCommand(data: unknown, now: number): DeviceCommand | null {
