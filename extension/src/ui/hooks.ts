@@ -10,6 +10,22 @@ export interface Async<T> {
   reload: () => void;
 }
 
+/**
+ * The text fields of a form as one state object: `values` to read, and `field(name)` for the `value`
+ * and `onInput` props of an `<input>`.
+ */
+export function useFields<T extends Record<string, string>>(initial: T) {
+  const [values, setValues] = useState(initial);
+  const field = (name: keyof T) => ({
+    value: values[name],
+    onInput: (e: Event) => {
+      const value = (e.currentTarget as HTMLInputElement).value;
+      setValues((v) => ({ ...v, [name]: value }));
+    },
+  });
+  return { values, field };
+}
+
 /** Runs `fn` on mount, again when `deps` change, and on `reload()`. A stale reply is dropped. */
 export function useAsync<T>(fn: () => Promise<T>, deps: unknown[] = []): Async<T> {
   const [state, setState] = useState<{ value?: T; error: string; loading: boolean }>({ error: '', loading: true });

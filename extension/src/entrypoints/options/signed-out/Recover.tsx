@@ -1,8 +1,6 @@
-import { useState } from 'preact/hooks';
-
 import { send } from '@/lib/messages';
 import { CopyButton, Form } from '@/ui/components';
-import { useBusy } from '@/ui/hooks';
+import { useBusy, useFields } from '@/ui/hooks';
 
 import { useApp } from '../context';
 import { OtherWays, useDeviceName, useServerUrl } from '../fields';
@@ -12,10 +10,8 @@ import { PassphraseStrength, checkNewPassphrase } from '../passphrase';
 export function Recover() {
   const { refresh } = useApp();
   const [serverUrl, setServerUrl] = useServerUrl();
-  const [login, setLogin] = useState('');
-  const [recoveryKey, setRecoveryKey] = useState('');
-  const [passphrase, setPassphrase] = useState('');
-  const [confirmation, setConfirmation] = useState('');
+  const { values, field } = useFields({ login: '', recoveryKey: '', passphrase: '', confirmation: '' });
+  const { login, recoveryKey, passphrase, confirmation } = values;
   const [deviceName, setDeviceName] = useDeviceName();
   const { busy, error, run } = useBusy();
 
@@ -50,45 +46,20 @@ export function Recover() {
         </label>
         <label>
           Login (email or username)
-          <input
-            type="text"
-            autocomplete="username"
-            required
-            value={login}
-            onInput={(e) => setLogin(e.currentTarget.value)}
-          />
+          <input type="text" autocomplete="username" required {...field('login')} />
         </label>
         <label>
           Recovery key
-          <input
-            type="text"
-            required
-            autocomplete="off"
-            spellcheck={false}
-            value={recoveryKey}
-            onInput={(e) => setRecoveryKey(e.currentTarget.value)}
-          />
+          <input type="text" required autocomplete="off" spellcheck={false} {...field('recoveryKey')} />
         </label>
         <label>
           New passphrase
-          <input
-            type="password"
-            autocomplete="new-password"
-            required
-            value={passphrase}
-            onInput={(e) => setPassphrase(e.currentTarget.value)}
-          />
+          <input type="password" autocomplete="new-password" required {...field('passphrase')} />
         </label>
         <PassphraseStrength passphrase={passphrase} related={[login, serverUrl]} />
         <label>
           Confirm new passphrase
-          <input
-            type="password"
-            autocomplete="new-password"
-            required
-            value={confirmation}
-            onInput={(e) => setConfirmation(e.currentTarget.value)}
-          />
+          <input type="password" autocomplete="new-password" required {...field('confirmation')} />
         </label>
         <label>
           Name for this device

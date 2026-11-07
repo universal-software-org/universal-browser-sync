@@ -3,7 +3,7 @@ import { useState } from 'preact/hooks';
 import type { Registration } from '@/background/server';
 import { WRONG_LOGIN, send } from '@/lib/messages';
 import { Form, SignOutNotice, Tabs } from '@/ui/components';
-import { useBusy } from '@/ui/hooks';
+import { useBusy, useFields } from '@/ui/hooks';
 
 import { useApp } from '../context';
 import { OtherWays, ReplaceLocalField, ServerField, confirmReplace, useDeviceName, useServerUrl } from '../fields';
@@ -22,10 +22,8 @@ export function SignIn() {
   // How the server says sign-up works; until it says, the invite field is optional.
   const [registration, setRegistration] = useState<Registration>();
   const [serverUrl, setServerUrl] = useServerUrl();
-  const [login, setLogin] = useState('');
-  const [passphrase, setPassphrase] = useState('');
-  const [confirmation, setConfirmation] = useState('');
-  const [invite, setInvite] = useState('');
+  const { values, field } = useFields({ login: '', passphrase: '', confirmation: '', invite: '' });
+  const { login, passphrase, confirmation, invite } = values;
   const [deviceName, setDeviceName] = useDeviceName();
   const [replace, setReplace] = useState(false);
   // Shown after a failed sign-in. It says nothing about whether the login exists.
@@ -86,13 +84,7 @@ export function SignIn() {
         />
         <label>
           Login (email or username)
-          <input
-            type="text"
-            autocomplete="username"
-            required
-            value={login}
-            onInput={(e) => setLogin(e.currentTarget.value)}
-          />
+          <input type="text" autocomplete="username" required {...field('login')} />
         </label>
         <label>
           Passphrase
@@ -100,20 +92,13 @@ export function SignIn() {
             type="password"
             autocomplete={signup ? 'new-password' : 'current-password'}
             required
-            value={passphrase}
-            onInput={(e) => setPassphrase(e.currentTarget.value)}
+            {...field('passphrase')}
           />
         </label>
         {signup && <PassphraseStrength passphrase={passphrase} related={[login, serverUrl]} />}
         <label hidden={!signup}>
           Confirm passphrase
-          <input
-            type="password"
-            autocomplete="new-password"
-            required={signup}
-            value={confirmation}
-            onInput={(e) => setConfirmation(e.currentTarget.value)}
-          />
+          <input type="password" autocomplete="new-password" required={signup} {...field('confirmation')} />
         </label>
         {/* Ask for an invite only where one is needed, and say up front when sign-up is closed. */}
         <label hidden={!signup || registration === 'open' || registration === 'closed'}>
@@ -123,8 +108,7 @@ export function SignIn() {
             autocomplete="off"
             spellcheck={false}
             required={signup && registration === 'invite'}
-            value={invite}
-            onInput={(e) => setInvite(e.currentTarget.value)}
+            {...field('invite')}
           />
         </label>
         <p class="error" hidden={!closed}>
