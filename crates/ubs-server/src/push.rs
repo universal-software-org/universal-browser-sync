@@ -31,6 +31,10 @@ const RECHECK_EVERY_PINGS: u32 = 10;
 pub use ubs_store_proto::Event;
 
 /// Fan-out of events to WebSocket connections.
+///
+/// Invariant: `accounts` holds a sender only while the account has a live [`Subscription`]. `try_subscribe` creates the entry and
+/// `Subscription::drop` removes it when the last receiver goes, so the map can't grow with accounts that have disconnected. Both run
+/// under the one lock, so a connect racing a disconnect never leaves an entry nobody will remove.
 #[derive(Default)]
 pub struct Hub {
     accounts: Mutex<HashMap<Uuid, broadcast::Sender<Arc<Event>>>>,
@@ -70,6 +74,7 @@ impl Hub {
     }
 }
 
+/// One connection's place in the hub. Dropping it is what unregisters the connection (see [`Hub`]).
 pub struct Subscription {
     rx: broadcast::Receiver<Arc<Event>>,
     hub: Arc<Hub>,
@@ -213,46 +218,101 @@ async fn session(
     let mut ping = tokio::time::interval(state.settings.limits.push_ping_interval);
     ping.tick().await;
     let mut pings = 0u32;
-    loop {
-        tokio::select! {
-            incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Text(text))) => {
-                    if matches!(serde_json::from_str(&text), Ok(ClientMessage::Ping))
-                        && socket.send(json(&PushMessage::Pong)).await.is_err()
-                    {
-                        return;
-                    }
-                }
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
-                Some(Ok(_)) => {}
-            },
-            event = sub.rx.recv() => {
-                let message = match event {
-                    Ok(event) if event.is_for(auth.device_id) => event.message.clone(),
-                    Ok(_) => continue,
-                    Err(broadcast::error::RecvError::Lagged(_)) => PushMessage::Changed { collections: vec![] },
-                    Err(broadcast::error::RecvError::Closed) => return,
-                };
-                if let PushMessage::AccountMoved { cell } = message {
-                    return moved(socket, cell).await;
-                }
-                let revoked = message == PushMessage::DeviceRevoked;
-                if socket.send(json(&message)).await.is_err() {
-                    return;
-                }
-                if revoked {
-                    return close(socket, close_code::REVOKED, "device revoked").await;
-                }
-            }
+    let exit = loop {
+        let step = tokio::select! {
+            incoming = socket.recv() => client_message(&mut socket, incoming).await,
+            event = sub.rx.recv() => hub_event(&mut socket, event, auth.device_id).await,
             _ = ping.tick() => {
                 pings += 1;
-                if pings.is_multiple_of(RECHECK_EVERY_PINGS) && !device_exists(&state, auth.device_id).await {
-                    return gone(&state, socket, &token_hash).await;
-                }
-                if socket.send(Message::Ping(Default::default())).await.is_err() {
-                    return;
-                }
+                heartbeat(&state, &mut socket, auth.device_id, pings).await
             }
+        };
+        if let Err(exit) = step {
+            break exit;
         }
+    };
+    match exit {
+        Exit::Silent => {}
+        Exit::Close(code, reason) => close(socket, code, reason).await,
+        Exit::Moved(cell) => moved(socket, cell).await,
+        Exit::Gone => gone(&state, socket, &token_hash).await,
     }
+}
+
+/// How a connection ends, once the loop stops.
+enum Exit {
+    /// The peer left or the socket failed: nothing to say.
+    Silent,
+    /// Close with a code the client acts on.
+    Close(u16, &'static str),
+    /// The account moved to another cell.
+    Moved(String),
+    /// The device is gone from the store.
+    Gone,
+}
+
+/// A message from the client: only `Ping` is answered.
+async fn client_message(
+    socket: &mut WebSocket,
+    incoming: Option<Result<Message, axum::Error>>,
+) -> Result<(), Exit> {
+    match incoming {
+        Some(Ok(Message::Text(text))) => {
+            if matches!(serde_json::from_str(&text), Ok(ClientMessage::Ping))
+                && socket.send(json(&PushMessage::Pong)).await.is_err()
+            {
+                return Err(Exit::Silent);
+            }
+            Ok(())
+        }
+        Some(Ok(Message::Close(_))) | None | Some(Err(_)) => Err(Exit::Silent),
+        Some(Ok(_)) => Ok(()),
+    }
+}
+
+/// An event from the hub: forwarded if it is for this device; a lagging receiver is told to sync everything.
+async fn hub_event(
+    socket: &mut WebSocket,
+    event: Result<std::sync::Arc<Event>, broadcast::error::RecvError>,
+    device_id: Uuid,
+) -> Result<(), Exit> {
+    let message = match event {
+        Ok(event) if event.is_for(device_id) => event.message.clone(),
+        Ok(_) => return Ok(()),
+        Err(broadcast::error::RecvError::Lagged(_)) => PushMessage::Changed {
+            collections: vec![],
+        },
+        Err(broadcast::error::RecvError::Closed) => return Err(Exit::Silent),
+    };
+    if let PushMessage::AccountMoved { cell } = message {
+        return Err(Exit::Moved(cell));
+    }
+    let revoked = message == PushMessage::DeviceRevoked;
+    if socket.send(json(&message)).await.is_err() {
+        return Err(Exit::Silent);
+    }
+    if revoked {
+        return Err(Exit::Close(close_code::REVOKED, "device revoked"));
+    }
+    Ok(())
+}
+
+/// The periodic ping, which every few rounds also checks the device still exists.
+async fn heartbeat(
+    state: &AppState,
+    socket: &mut WebSocket,
+    device_id: Uuid,
+    pings: u32,
+) -> Result<(), Exit> {
+    if pings.is_multiple_of(RECHECK_EVERY_PINGS) && !device_exists(state, device_id).await {
+        return Err(Exit::Gone);
+    }
+    if socket
+        .send(Message::Ping(Default::default()))
+        .await
+        .is_err()
+    {
+        return Err(Exit::Silent);
+    }
+    Ok(())
 }
