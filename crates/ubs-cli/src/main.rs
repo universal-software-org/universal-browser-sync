@@ -31,8 +31,6 @@ enum Command {
         server: String,
         #[arg(long)]
         login: String,
-        #[arg(long, env = "UBS_PASSPHRASE", hide_env_values = true)]
-        passphrase: String,
     },
     /// Log in as a new device and save the session.
     Login {
@@ -40,26 +38,16 @@ enum Command {
         server: String,
         #[arg(long)]
         login: String,
-        #[arg(long, env = "UBS_PASSPHRASE", hide_env_values = true)]
-        passphrase: String,
     },
-    /// Recover an account with its recovery key, setting a new passphrase (UBS_PASSPHRASE).
+    /// Recover an account with its recovery key, setting a new passphrase.
     Recover {
         #[arg(long)]
         server: String,
         #[arg(long)]
         login: String,
-        #[arg(long, env = "UBS_RECOVERY_KEY", hide_env_values = true)]
-        recovery_key: String,
-        #[arg(long, env = "UBS_PASSPHRASE", hide_env_values = true)]
-        passphrase: String,
     },
-    /// Change the passphrase.
+    /// Change the passphrase (UBS_PASSPHRASE is the current one, UBS_NEW_PASSPHRASE the new).
     ChangePassphrase {
-        #[arg(long, env = "UBS_PASSPHRASE", hide_env_values = true)]
-        current: String,
-        #[arg(long, env = "UBS_NEW_PASSPHRASE", hide_env_values = true)]
-        new: String,
         /// Sign out every other device.
         #[arg(long)]
         revoke_others: bool,
@@ -130,36 +118,43 @@ enum Command {
     },
 }
 
+/// A secret from the environment, else one line from stdin: never a command-line argument, which would stay in the process list
+/// and the shell's history. (Signup, login and recovery read `UBS_PASSPHRASE`; recovery also `UBS_RECOVERY_KEY`.)
+fn secret(var: &str, what: &str) -> anyhow::Result<String> {
+    if let Ok(value) = std::env::var(var)
+        && !value.is_empty()
+    {
+        return Ok(value);
+    }
+    eprintln!("{what} (or set {var}):");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let line = line.trim_end_matches(['\r', '\n']);
+    anyhow::ensure!(!line.is_empty(), "no {what} given");
+    Ok(line.to_owned())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let file = &cli.session;
     match cli.command {
-        Command::Signup {
-            server,
-            login,
-            passphrase,
-        } => {
+        Command::Signup { server, login } => {
+            let passphrase = secret("UBS_PASSPHRASE", "Passphrase")?;
             let (session, recovery) =
                 Session::signup(Client::new(&server), &login, &passphrase, device()).await?;
             println!("Recovery key (store it somewhere safe, it is shown once):\n{recovery}");
             save(file, &server, &session)?;
         }
-        Command::Login {
-            server,
-            login,
-            passphrase,
-        } => {
+        Command::Login { server, login } => {
+            let passphrase = secret("UBS_PASSPHRASE", "Passphrase")?;
             let session =
                 Session::login(Client::new(&server), &login, &passphrase, device()).await?;
             save(file, &server, &session)?;
         }
-        Command::Recover {
-            server,
-            login,
-            recovery_key,
-            passphrase,
-        } => {
+        Command::Recover { server, login } => {
+            let recovery_key = secret("UBS_RECOVERY_KEY", "Recovery key")?;
+            let passphrase = secret("UBS_PASSPHRASE", "New passphrase")?;
             let session = Session::recover(
                 Client::new(&server),
                 &login,
@@ -171,11 +166,9 @@ async fn main() -> anyhow::Result<()> {
             println!("Recovered; the passphrase is now the one you gave.");
             save(file, &server, &session)?;
         }
-        Command::ChangePassphrase {
-            current,
-            new,
-            revoke_others,
-        } => {
+        Command::ChangePassphrase { revoke_others } => {
+            let current = secret("UBS_PASSPHRASE", "Current passphrase")?;
+            let new = secret("UBS_NEW_PASSPHRASE", "New passphrase")?;
             load(file)?
                 .change_passphrase(&current, &new, revoke_others)
                 .await?;
