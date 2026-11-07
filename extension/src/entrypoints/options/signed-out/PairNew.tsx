@@ -7,7 +7,14 @@ import { Form } from '@/ui/components';
 import { errorMessage, useBusy, usePoll } from '@/ui/hooks';
 
 import { useApp } from '../context';
-import { OtherWays, ReplaceLocalField, ServerField, confirmReplace, useDeviceName, useServerUrl } from '../fields';
+import {
+  DeviceNameField,
+  OtherWays,
+  ReplaceLocalField,
+  ServerField,
+  confirmReplace,
+  useConnectionForm,
+} from '../fields';
 import { POLL_MS, cameraMessage, formatSas, hostOf, startServerAccess } from '../helpers';
 
 type Step = { step: 'form' } | { step: 'account'; login: string; from: string } | { step: 'sas'; from: string };
@@ -36,9 +43,7 @@ export function PairNew() {
 function PairForm({ onOffer }: { onOffer: (login: string, from: string) => void }) {
   const { optionalCollections } = useApp();
   const [code, setCode] = useState('');
-  const [serverUrl, setServerUrl] = useServerUrl();
-  const [deviceName, setDeviceName] = useDeviceName();
-  const [replace, setReplace] = useState(false);
+  const { serverUrl, setServerUrl, deviceName, setDeviceName, replace, setReplace } = useConnectionForm();
   const [scanning, setScanning] = useState(false);
   // Once the live camera is refused (Firefox for Android never gives an extension page the
   // camera), the phone's camera app takes a photo instead.
@@ -178,16 +183,7 @@ function PairForm({ onOffer }: { onOffer: (login: string, from: string) => void 
           </button>
         </div>
         <ServerField value={serverUrl} onInput={setServerUrl} />
-        <label>
-          Name for this device
-          <input
-            type="text"
-            required
-            maxLength={64}
-            value={deviceName}
-            onInput={(e) => setDeviceName(e.currentTarget.value)}
-          />
-        </label>
+        <DeviceNameField value={deviceName} onInput={setDeviceName} />
         <ReplaceLocalField checked={replace} onChange={setReplace} />
         <div class="row">
           <button class="primary" type="submit" ref={submitButton}>

@@ -1,18 +1,17 @@
 import { send } from '@/lib/messages';
-import { CopyButton, Form } from '@/ui/components';
+import { Form } from '@/ui/components';
 import { useBusy, useFields } from '@/ui/hooks';
 
 import { useApp } from '../context';
-import { OtherWays, useDeviceName, useServerUrl } from '../fields';
+import { DeviceNameField, OtherWays, useConnectionForm } from '../fields';
 import { startServerAccess } from '../helpers';
 import { PassphraseStrength, checkNewPassphrase } from '../passphrase';
 
 export function Recover() {
   const { refresh } = useApp();
-  const [serverUrl, setServerUrl] = useServerUrl();
+  const { serverUrl, setServerUrl, deviceName, setDeviceName } = useConnectionForm();
   const { values, field } = useFields({ login: '', recoveryKey: '', passphrase: '', confirmation: '' });
   const { login, recoveryKey, passphrase, confirmation } = values;
-  const [deviceName, setDeviceName] = useDeviceName();
   const { busy, error, run } = useBusy();
 
   const submit = () => {
@@ -60,16 +59,7 @@ export function Recover() {
           Confirm new passphrase
           <input type="password" autocomplete="new-password" required {...field('confirmation')} />
         </label>
-        <label>
-          Name for this device
-          <input
-            type="text"
-            required
-            maxLength={64}
-            value={deviceName}
-            onInput={(e) => setDeviceName(e.currentTarget.value)}
-          />
-        </label>
+        <DeviceNameField value={deviceName} onInput={setDeviceName} />
         <button class="primary" type="submit">
           Recover account
         </button>
@@ -78,26 +68,6 @@ export function Recover() {
         </div>
       </Form>
       <OtherWays current="recover" />
-    </>
-  );
-}
-
-export function RecoveryKey({ recoveryKey }: { recoveryKey: string }) {
-  const { refresh } = useApp();
-  return (
-    <>
-      <h1>Save your recovery key</h1>
-      <p>
-        If you forget your passphrase, this key is the only way to get your data back. It is shown once. Store it
-        somewhere safe, such as a password manager.
-      </p>
-      <div class="recovery">{recoveryKey}</div>
-      <div class="row recovery-actions">
-        <CopyButton text={recoveryKey} />
-        <button class="primary" onClick={() => void refresh()}>
-          I saved it
-        </button>
-      </div>
     </>
   );
 }

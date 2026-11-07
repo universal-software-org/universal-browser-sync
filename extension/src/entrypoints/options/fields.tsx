@@ -38,6 +38,30 @@ export function useDeviceName() {
   return [name, setName] as const;
 }
 
+/** The server address, device name and replace-local-data choice that the sign-in, pairing and recovery screens all ask for. */
+export function useConnectionForm() {
+  const [serverUrl, setServerUrl] = useServerUrl();
+  const [deviceName, setDeviceName] = useDeviceName();
+  const [replace, setReplace] = useState(false);
+  return { serverUrl, setServerUrl, deviceName, setDeviceName, replace, setReplace };
+}
+
+/** The text field for this device's name, shared by the sign-in, pairing and recovery screens. */
+export function DeviceNameField(props: { value: string; onInput: (value: string) => void }) {
+  return (
+    <label>
+      Name for this device
+      <input
+        type="text"
+        required
+        maxLength={64}
+        value={props.value}
+        onInput={(e) => props.onInput(e.currentTarget.value)}
+      />
+    </label>
+  );
+}
+
 type Mark = 'unknown' | 'checking' | 'ok' | 'bad';
 const MARKS: Record<Mark, string> = { unknown: '○', checking: '…', ok: '✓', bad: '✕' };
 /** Typing pauses this long before the address is checked. */

@@ -6,7 +6,14 @@ import { Form, SignOutNotice, Tabs } from '@/ui/components';
 import { useBusy, useFields } from '@/ui/hooks';
 
 import { useApp } from '../context';
-import { OtherWays, ReplaceLocalField, ServerField, confirmReplace, useDeviceName, useServerUrl } from '../fields';
+import {
+  DeviceNameField,
+  OtherWays,
+  ReplaceLocalField,
+  ServerField,
+  confirmReplace,
+  useConnectionForm,
+} from '../fields';
 import { startServerAccess } from '../helpers';
 import { PassphraseStrength, checkNewPassphrase } from '../passphrase';
 
@@ -21,11 +28,9 @@ export function SignIn() {
   const [mode, setMode] = useState<Mode>('login');
   // How the server says sign-up works; until it says, the invite field is optional.
   const [registration, setRegistration] = useState<Registration>();
-  const [serverUrl, setServerUrl] = useServerUrl();
+  const { serverUrl, setServerUrl, deviceName, setDeviceName, replace, setReplace } = useConnectionForm();
   const { values, field } = useFields({ login: '', passphrase: '', confirmation: '', invite: '' });
   const { login, passphrase, confirmation, invite } = values;
-  const [deviceName, setDeviceName] = useDeviceName();
-  const [replace, setReplace] = useState(false);
   // Shown after a failed sign-in. It says nothing about whether the login exists.
   const [newHere, setNewHere] = useState(false);
   const { busy, error, run } = useBusy();
@@ -113,16 +118,7 @@ export function SignIn() {
         <p class="error" hidden={!closed}>
           This server isn't accepting new accounts. Sign in instead, or ask whoever runs it.
         </p>
-        <label>
-          Name for this device
-          <input
-            type="text"
-            required
-            maxLength={64}
-            value={deviceName}
-            onInput={(e) => setDeviceName(e.currentTarget.value)}
-          />
-        </label>
+        <DeviceNameField value={deviceName} onInput={setDeviceName} />
         <ReplaceLocalField checked={replace} onChange={setReplace} hidden={signup} />
         <div class="row">
           <button class="primary" type="submit" disabled={closed}>

@@ -9,7 +9,8 @@ import { errorMessage, useAsync } from '@/ui/hooks';
 import { AppContext, type AppState, type Screen } from './context';
 import { SignedIn } from './signed-in/SignedIn';
 import { PairNew } from './signed-out/PairNew';
-import { Recover, RecoveryKey } from './signed-out/Recover';
+import { Recover } from './signed-out/Recover';
+import { RecoveryKey } from './signed-out/RecoveryKey';
 import { SignIn } from './signed-out/SignIn';
 
 const screenFor = (status: Status): Screen =>
