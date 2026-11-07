@@ -7,7 +7,7 @@ import { canDownload } from '@/background/downloads';
 import { wipeLocalData } from '@/background/wipe';
 import { inboxFile } from '@/lib/file-store';
 import { availableCollections } from '@/lib/optional-permissions';
-import { accountItem, shareHistoryItem } from '@/lib/storage';
+import { accountItem, shareHistoryItem } from '@/lib/page-state';
 import { CommandProcessor, type ReceiptCommand, sendTab } from '@/sync/commands';
 import { sendFile } from '@/sync/files';
 

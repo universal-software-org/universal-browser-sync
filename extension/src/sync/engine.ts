@@ -25,6 +25,7 @@
 // with an error rather than letting a hostile server keep the device busy.
 import { ApiError, type RecordPage, type RecordQuery, type RecordUpload, type UploadResult } from '@/api/client';
 import type { AccountKey, CollectionKeys } from '@/crypto';
+import { KeyedSerial } from '@/lib/serial';
 import { decodeJson, encodeJson } from '@/lib/bytes';
 
 /** Position in a collection's change feed, persisted between syncs. */
@@ -126,19 +127,8 @@ export class SyncConflictError extends Error {
   }
 }
 
-const locks = new Map<string, Promise<unknown>>();
-
-/** Runs `fn` after any earlier call with the same key has settled. */
-function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const prev = locks.get(key) ?? Promise.resolve();
-  const run = prev.then(fn, fn);
-  const tail = run.catch(() => undefined);
-  locks.set(key, tail);
-  void tail.then(() => {
-    if (locks.get(key) === tail) locks.delete(key);
-  });
-  return run;
-}
+/** Syncs of the same collection take turns. */
+const locks = new KeyedSerial();
 
 export class SyncEngine {
   private readonly pageSize: number;
@@ -161,7 +151,7 @@ export class SyncEngine {
   }
 
   sync(collection: Collection, options: SyncOptions = {}): Promise<SyncResult> {
-    return withLock(`${this.lockScope}/${collection.name}`, () => this.syncLocked(collection, options));
+    return locks.run(`${this.lockScope}/${collection.name}`, () => this.syncLocked(collection, options));
   }
 
   private async syncLocked(collection: Collection, options: SyncOptions): Promise<SyncResult> {

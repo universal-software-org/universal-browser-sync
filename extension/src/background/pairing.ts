@@ -6,7 +6,7 @@
 // device, which then seals the account key to it.
 import { ApiError, type AccountKeys, type SessionResponse, SyncClient } from '@/api/client';
 import { AccountKey, PairingChannel, PairingCode, PairingKeypair, initCrypto } from '@/crypto';
-import { fromBase64, toBase64 } from '@/lib/bytes';
+import { fromBase64, sha256, toBase64, toBase64Url } from '@/lib/bytes';
 import { channelCell, joinToken } from '@/lib/cell';
 import {
   type DeviceMetaData,
@@ -102,7 +102,7 @@ export class OfferFlow {
     }
     if (!status.new_public_key) return { state: 'waiting' };
     const peer = fromBase64(status.new_public_key);
-    if (toBase64(await sha256Bytes(peer)) !== this.committed) {
+    if (toBase64(await sha256(peer)) !== this.committed) {
       throw new Error('The pairing key does not match its commitment');
     }
     const keypair = this.keypair!;
@@ -183,7 +183,7 @@ export class JoinFlow {
       const token = joinToken(cell, secret);
       const joined = await client
         .pairingJoin(pairingCode.channelId(), pairingCode.joinToken(), {
-          public_key_hash: toBase64(await sha256Bytes(keypair.publicKey())),
+          public_key_hash: toBase64(await sha256(keypair.publicKey())),
           token_hash: toBase64(await sha256(secret)),
           meta: sealPairingMeta(pairingCode, true, device),
         })
@@ -235,16 +235,4 @@ export class JoinFlow {
     this.channel?.free();
     this.pairingCode.free();
   }
-}
-
-async function sha256(text: string): Promise<Uint8Array> {
-  return sha256Bytes(new TextEncoder().encode(text));
-}
-
-async function sha256Bytes(bytes: Uint8Array): Promise<Uint8Array> {
-  return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as BufferSource));
-}
-
-function toBase64Url(bytes: Uint8Array): string {
-  return toBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }

@@ -22,17 +22,13 @@ import { TabsCollection, type RawTab } from '@/collections/tabs';
 import { type HistoryStore, LOCAL_BOOKMARKS, clearBookmarkState, createBookmarkStore, idbHistoryStore } from '@/lib/db';
 import { type HistoryQueueKey, historyQueueKey } from '@/lib/history-queue-key';
 import {
-  type AccountLimits,
-  type LastSync,
-  accountItem,
-  accountLimitsItem,
   collectionSettingsItem,
   cursorsItem,
   historyImportedItem,
-  lastSyncItem,
   lastTabsUploadItem,
   saveAccountLimits,
 } from '@/lib/storage';
+import { type AccountLimits, type LastSync, accountItem, accountLimitsItem, lastSyncItem } from '@/lib/page-state';
 import { type Collection, SyncEngine, type SyncOptions, storageCursorStore } from '@/sync/engine';
 
 import { type AccountManager, type BrowserName, NotUnlockedError } from './account';

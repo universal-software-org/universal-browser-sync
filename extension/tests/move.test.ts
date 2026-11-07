@@ -5,7 +5,8 @@ import { AccountManager } from '@/background/account';
 import { PushChannel } from '@/background/push';
 import { Syncer } from '@/background/sync';
 import { joinToken, splitToken } from '@/lib/cell';
-import { accountItem, collectionSettingsItem } from '@/lib/storage';
+import { collectionSettingsItem } from '@/lib/storage';
+import { accountItem } from '@/lib/page-state';
 
 import { PASSPHRASE, addDevice, freeze, moveAccount, serverUrl, signupDevice, uniqueLogin } from './helpers';
 

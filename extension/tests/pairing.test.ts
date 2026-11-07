@@ -8,7 +8,7 @@ import { LoginKeys, generateSalt } from '@/crypto';
 import { fromBase64, toBase64 } from '@/lib/bytes';
 import { openDevices } from '@/lib/device-meta';
 import { parsePairingLink } from '@/lib/pairing-link';
-import { accountItem } from '@/lib/storage';
+import { accountItem } from '@/lib/page-state';
 
 import { DEFAULT_KDF, PASSPHRASE, serverUrl, signupDevice, uniqueLogin } from './helpers';
 

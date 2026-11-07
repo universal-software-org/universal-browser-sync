@@ -9,7 +9,8 @@ import { openDevices } from '@/lib/device-meta';
 import { toBase64 } from '@/lib/bytes';
 import { persistedKeyItem } from '@/lib/keystore';
 import { TOO_MANY_ATTEMPTS, WRONG_LOGIN } from '@/lib/messages';
-import { accountItem, accountKeyItem, collectionSettingsItem, signOutNoticeItem } from '@/lib/storage';
+import { accountKeyItem, collectionSettingsItem } from '@/lib/storage';
+import { accountItem, signOutNoticeItem } from '@/lib/page-state';
 
 import { FakeBookmarks } from './fake-bookmarks';
 import { PASSPHRASE, addDevice, serverUrl, uniqueLogin } from './helpers';

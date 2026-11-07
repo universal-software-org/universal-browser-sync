@@ -24,15 +24,14 @@ import {
   waitingFilesItem,
 } from '@/lib/page-state';
 import {
-  accountItem,
   collectionSettingsItem,
-  devicesItem,
   historyImportedItem,
   pendingFilesItem,
   saveAccountLimits,
   seenCommandsItem,
   sendQueueItem,
 } from '@/lib/storage';
+import { accountItem, devicesItem } from '@/lib/page-state';
 import {
   CommandProcessor,
   type FileCommand,

@@ -4,6 +4,7 @@
 //   store the wrapped account key plus KDF inputs locally.
 // - unlock: re-derive the KEK locally and unwrap; works offline.
 // - lock: forget the account key. logout: also revoke this device.
+import { Serial } from '@/lib/serial';
 import { isPrivateHost } from '@/lib/server-url';
 import { type AccountKeys, ApiError, type NewPassphrase, type SessionResponse, SyncClient } from '@/api/client';
 import {
@@ -22,18 +23,16 @@ import { rememberServer } from '@/lib/known-servers';
 import { MAX_DEVICE_NAME, sealDeviceMeta } from '@/lib/device-meta';
 import { clearPersistedKey, loadPersistedKey, persistKey, staySignedInItem } from '@/lib/keystore';
 import { type Credentials, type Status, TOO_MANY_ATTEMPTS, WRONG_LOGIN } from '@/lib/messages';
+import { accountKeyItem, clearAccountData, collectionSettingsItem } from '@/lib/storage';
 import {
   type AccountState,
   type KdfParams,
   accountItem,
-  accountKeyItem,
-  clearAccountData,
-  collectionSettingsItem,
   devicesItem,
   lastSyncItem,
   receiveFilesItem,
   signOutNoticeItem,
-} from '@/lib/storage';
+} from '@/lib/page-state';
 
 export type BrowserName = 'firefox' | 'chrome' | 'other';
 
@@ -141,7 +140,7 @@ export class AccountManager {
    * Every write of the stored account, one at a time. A write that read the account before
    * a network call can't then bring back an account that was forgotten meanwhile.
    */
-  private accountWrites: Promise<unknown> = Promise.resolve();
+  private readonly accountWrites = new Serial();
   /** The sign-out in progress after the server rejected a token, shared by every request that saw it. */
   private revoking: Promise<void> | undefined;
   /** Set while the user signs out or deletes the account here, which then isn't news to show them. */
@@ -472,9 +471,7 @@ export class AccountManager {
   }
 
   private writeAccount<T>(fn: () => Promise<T>): Promise<T> {
-    const result = this.accountWrites.then(fn);
-    this.accountWrites = result.catch(() => undefined);
-    return result;
+    return this.accountWrites.run(fn);
   }
 
   /** The unlocked account key, restored from session storage after a background restart. */

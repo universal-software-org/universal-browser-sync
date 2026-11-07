@@ -4,7 +4,7 @@ import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { BrowseCache, HISTORY_PAGE, UNSORTED_LABEL, bookmarkTree } from '@/background/browse';
 import { Controller } from '@/background/controller';
 import type { BookmarkRecord } from '@/collections/bookmarks';
-import { accountItem } from '@/lib/storage';
+import { accountItem } from '@/lib/page-state';
 import { type Outgoing, SyncEngine } from '@/sync/engine';
 
 import {

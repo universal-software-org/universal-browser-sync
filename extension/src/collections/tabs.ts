@@ -3,7 +3,7 @@
 // Open tabs view fetches the others' when it opens (see background/browse.ts),
 // so it works even where tabs sync is off. Turning tabs sync off deletes this
 // device's snapshot from the server. Tabs are never mirrored into local windows.
-import { toBase64 } from '@/lib/bytes';
+import { sha256, toBase64 } from '@/lib/bytes';
 import type { Collection, Outgoing } from '@/sync/engine';
 
 export interface TabEntry {
@@ -104,8 +104,7 @@ export class TabsCollection implements Collection {
 
 /** Identifies a snapshot without keeping its URLs and titles on disk. */
 async function snapshotDigest(deviceName: string, windows: TabEntry[][]): Promise<string> {
-  const json = new TextEncoder().encode(JSON.stringify([deviceName, windows]));
-  return toBase64(new Uint8Array(await crypto.subtle.digest('SHA-256', json)));
+  return toBase64(await sha256(JSON.stringify([deviceName, windows])));
 }
 
 /** Groups syncable, non-private tabs by window in tab order, dropping the

@@ -11,7 +11,7 @@ import {
   sealDeviceMeta,
   sealPairingMeta,
 } from '@/lib/device-meta';
-import { accountItem, devicesItem, receiveFilesItem } from '@/lib/storage';
+import { accountItem, devicesItem, receiveFilesItem } from '@/lib/page-state';
 
 import { PASSPHRASE, addDevice, serverUrl, signupDevice, uniqueLogin } from './helpers';
 

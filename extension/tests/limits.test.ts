@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { AccountManager } from '@/background/account';
 import { Syncer } from '@/background/sync';
-import { accountLimitsItem, collectionSettingsItem } from '@/lib/storage';
+import { collectionSettingsItem } from '@/lib/storage';
+import { accountLimitsItem } from '@/lib/page-state';
 
 import { PASSPHRASE, serverUrl, setLimits, uniqueLogin } from './helpers';
 

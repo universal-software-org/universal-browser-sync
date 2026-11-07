@@ -1,5 +1,5 @@
-// Every piece of persisted extension state, in one place (the part the pages watch lives in
-// `page-state.ts` and is re-exported here).
+// Persisted extension state the background owns. The part the pages watch (account, devices, limits, last sync, share history) lives in
+// `page-state.ts`; import those from there.
 //
 // `local:` survives restarts. `session:` lives in memory until the browser
 // closes, so the unlocked account key is never written to disk.
@@ -21,22 +21,6 @@ import {
 } from './page-state';
 
 import type { Cursor } from '@/sync/engine';
-
-export {
-  type AccountLimits,
-  type AccountState,
-  type KdfParams,
-  type LastSync,
-  type SignOutNotice,
-  accountItem,
-  accountLimitsItem,
-  devicesItem,
-  lastSyncItem,
-  receiveFilesItem,
-  shareHistoryItem,
-  signOutNoticeItem,
-  waitingFilesItem,
-} from './page-state';
 
 /** base64 account key while unlocked. */
 export const accountKeyItem = storage.defineItem<string | null>('session:accountKey', { fallback: null });

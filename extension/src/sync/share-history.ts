@@ -5,6 +5,7 @@
 // The list lives in memory until the browser closes. Received files waiting to be saved are the
 // exception: their entries are also kept in `waiting`, on disk like the files, and `restore` puts
 // them back after a restart.
+import { Serial } from '@/lib/serial';
 import type { ShareEntry, ShareStatus } from '@/lib/page-state';
 
 import type { ReceiptStatus } from './commands';
@@ -48,7 +49,7 @@ const FROM_RECEIPT: Record<ReceiptStatus, ShareStatus> = {
 };
 
 export class ShareHistory {
-  private edits: Promise<void> = Promise.resolve();
+  private readonly edits = new Serial();
 
   constructor(
     private readonly store: Item<ShareEntry[]>,
@@ -119,14 +120,11 @@ export class ShareHistory {
   }
 
   private edit(change: (list: ShareEntry[]) => ShareEntry[] | Promise<ShareEntry[]>): Promise<void> {
-    const run = this.edits.then(async () => {
+    return this.edits.run(async () => {
       const list = this.prune(await change(await this.store.getValue()));
       await this.store.setValue(list);
       await this.waiting.setValue(list.filter((e) => e.chunks !== undefined));
     });
-    // A failed edit doesn't stop the ones after it.
-    this.edits = run.catch(() => undefined);
-    return run;
   }
 
   /** Newest first, the newest `HISTORY_MAX_ITEMS` within `HISTORY_MAX_AGE_MS`, plus any still active. */

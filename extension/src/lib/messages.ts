@@ -5,7 +5,8 @@ import { browser } from 'wxt/browser';
 import type { DeviceInfo } from '@/lib/device-meta';
 import type { BookmarksView, HistoryView, TabsView } from '@/background/browse';
 import type { ServerCheck } from '@/background/server';
-import type { CollectionSettings, LastSync } from '@/lib/storage';
+import type { CollectionSettings } from '@/lib/storage';
+import type { LastSync } from '@/lib/page-state';
 
 /** Reported for a failed sign-in; the same for an unknown login and a wrong passphrase. */
 export const WRONG_LOGIN = 'Wrong login or passphrase';
