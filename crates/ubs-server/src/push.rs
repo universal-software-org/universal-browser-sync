@@ -54,12 +54,14 @@ impl Hub {
     /// subscribing under one lock keeps simultaneous connects from overshooting.
     pub fn try_subscribe(self: &Arc<Self>, account: Uuid, max: usize) -> Option<Subscription> {
         let mut accounts = self.accounts.lock().expect("hub lock");
+        // Refuse before creating an entry, so a refused connect leaves nothing for nobody to remove.
+        let open = accounts.get(&account).map_or(0, |tx| tx.receiver_count());
+        if open >= max {
+            return None;
+        }
         let tx = accounts
             .entry(account)
             .or_insert_with(|| broadcast::channel(64).0);
-        if tx.receiver_count() >= max {
-            return None;
-        }
         Some(Subscription {
             rx: tx.subscribe(),
             hub: self.clone(),
@@ -316,4 +318,30 @@ async fn heartbeat(
         return Err(Exit::Silent);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod hub_tests {
+    use super::*;
+
+    /// The invariant on [`Hub`]: no entry outlives its last subscription, and a refused connect leaves none behind.
+    #[test]
+    fn the_hub_keeps_no_entry_without_a_subscription() {
+        let hub = Arc::new(Hub::default());
+        let account = Uuid::new_v4();
+        let first = hub.try_subscribe(account, 2).unwrap();
+        let second = hub.try_subscribe(account, 2).unwrap();
+        assert!(hub.try_subscribe(account, 2).is_none());
+        assert_eq!(hub.connections(account), 2);
+        drop(first);
+        assert_eq!(hub.accounts.lock().unwrap().len(), 1);
+        drop(second);
+        assert!(hub.accounts.lock().unwrap().is_empty());
+        // Even a connect refused outright (max 0) must not leave its entry.
+        assert!(hub.try_subscribe(account, 0).is_none());
+        assert!(
+            hub.accounts.lock().unwrap().is_empty(),
+            "a refused connect left an entry"
+        );
+    }
 }
