@@ -79,7 +79,7 @@ impl BlobStore for SqliteStore {
         .bind(blob.sender)
         .bind(blob.target)
         .bind(blob.size as i64)
-        .bind(ubs_proto::file_chunk_count(blob.size) as i64)
+        .bind(blob.chunks() as i64)
         .bind(cost)
         .bind(now)
         .bind(now + i64::from(limits.upload_ttl_secs) * 1000)

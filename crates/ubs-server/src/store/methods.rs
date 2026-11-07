@@ -96,15 +96,13 @@ methods! {
         read signup = Signup(
             account: NewAccount<'_>,
             invite: Option<&[u8]>,
-            token_hash: &[u8],
-            max_devices: i64
+            token_hash: &[u8]
         ) -> Uuid;
         read login_lookup = LoginLookup(login: &str) -> Option<LoginRow>;
         read login_add_device = LoginAddDevice(
             account_id: Uuid,
             verified_hash: &str,
-            token_hash: &[u8],
-            max_devices: i64
+            token_hash: &[u8]
         ) -> Uuid;
         write delete_account = DeleteAccount(account_id: Uuid) -> ();
         read account_keys = AccountKeys(account_id: Uuid) -> AccountKeys;
@@ -122,8 +120,7 @@ methods! {
             account_id: Uuid,
             auth_hash: &str,
             new: &NewPassphrase,
-            token_hash: &[u8],
-            max_devices: i64
+            token_hash: &[u8]
         ) -> Uuid;
     }
 
@@ -208,8 +205,7 @@ methods! {
             id: &str,
             account_id: Uuid,
             approver: Uuid,
-            sealed: &[u8],
-            max_devices: i64
+            sealed: &[u8]
         ) -> ();
         read cancel_pairing = CancelPairing(id: &str, device_id: Uuid) -> bool;
         read pairing_result = PairingResult(id: &str, token_hash: &[u8]) -> Option<PairingResult>;

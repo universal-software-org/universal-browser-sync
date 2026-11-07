@@ -119,6 +119,7 @@ impl SqliteStore {
             reader,
             throttle: Arc::default(),
             files: super::blob_files::BlobFiles::new(files_dir(path)),
+            max_devices: super::DEFAULT_MAX_DEVICES,
             _serving: None,
             disk: None,
         };

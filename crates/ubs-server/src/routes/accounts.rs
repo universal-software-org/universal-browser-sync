@@ -177,7 +177,6 @@ pub async fn signup(
             account,
             single_use.as_ref().map(|h| h.as_slice()),
             &token_hash,
-            state.settings.limits.max_devices_per_account,
         )
         .await?;
     let session = session(account_id, device_id, token, req.wrapped_ak);
@@ -229,12 +228,7 @@ pub async fn login(
     let (token, token_hash) = auth::new_device_token(&state.settings.cell);
     let device_id = state
         .store
-        .login_add_device(
-            account_id,
-            &auth_hash,
-            &token_hash,
-            state.settings.limits.max_devices_per_account,
-        )
+        .login_add_device(account_id, &auth_hash, &token_hash)
         .await?;
     Ok(Json(session(account_id, device_id, token, wrapped_ak)))
 }
@@ -403,13 +397,7 @@ pub async fn recover_finish(
     let (token, token_hash) = auth::new_device_token(&state.settings.cell);
     let committed = state
         .store
-        .recover(
-            account_id,
-            &auth_hash,
-            &req.new,
-            &token_hash,
-            state.settings.limits.max_devices_per_account,
-        )
+        .recover(account_id, &auth_hash, &req.new, &token_hash)
         .await?;
     let device_id = state.publish(committed).await;
     Ok(Json(session(account_id, device_id, token, wrapped_ak)))

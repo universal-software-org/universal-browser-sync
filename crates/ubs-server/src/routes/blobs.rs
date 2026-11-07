@@ -51,7 +51,7 @@ pub async fn create(
         StatusCode::CREATED,
         Json(BlobCreated {
             id: id.to_string(),
-            chunks: ubs_proto::file_chunk_count(req.size),
+            chunks: blob.chunks(),
         }),
     ))
 }

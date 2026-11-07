@@ -82,7 +82,6 @@ pub struct Limits {
     pub max_pending_commands: i64,
     /// Total size of an account's unexpired commands.
     pub max_pending_command_bytes: i64,
-    pub max_devices_per_account: i64,
     pub command_ttl_secs: u32,
     /// How long a file may take to upload, and then wait for its device.
     pub blobs: crate::store::BlobLimits,
@@ -126,7 +125,6 @@ impl Default for Limits {
             max_command_bytes: 16 * 1024,
             max_pending_commands: 200,
             max_pending_command_bytes: 8 * 1024 * 1024,
-            max_devices_per_account: 50,
             command_ttl_secs: 14 * 24 * 3600,
             blobs: crate::store::BlobLimits {
                 upload_ttl_secs: 3600,

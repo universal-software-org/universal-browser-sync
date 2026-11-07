@@ -20,6 +20,9 @@ mod throttle;
 
 pub use open::{files_dir, lock_path, migrator};
 
+/// How many devices an account may have unless [`SqliteStore::set_max_devices`] says otherwise.
+pub const DEFAULT_MAX_DEVICES: i64 = 50;
+
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
@@ -41,6 +44,8 @@ pub struct SqliteStore {
     throttle: Arc<ubs_store_proto::throttle::Throttle>,
     /// Where the chunks of files in transit are kept: `<database>-files`.
     files: blob_files::BlobFiles,
+    /// Devices an account may have; the store applies it, so it is not asked on every call.
+    max_devices: i64,
     /// A serving process's shared lock on [`lock_path`], held while it runs.
     _serving: Option<Arc<File>>,
     /// A serving process's free disk space, which writes that add data check
@@ -49,6 +54,11 @@ pub struct SqliteStore {
 }
 
 impl SqliteStore {
+    /// Sets how many devices an account may have.
+    pub fn set_max_devices(&mut self, max: i64) {
+        self.max_devices = max;
+    }
+
     /// Holds `reserve` bytes of the disk back from writes that add data,
     /// reading its free space every [`crate::disk::REFRESH`].
     pub fn keep_free(&mut self, reserve: u64) {

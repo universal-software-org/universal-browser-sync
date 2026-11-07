@@ -40,7 +40,6 @@ pub(crate) struct Account {
 }
 
 pub(crate) const AUTH_HASH: &str = "$argon2id$conformance";
-pub(crate) const MAX_DEVICES: i64 = 10;
 pub(crate) const NO_QUOTA: i64 = 1 << 40;
 pub(crate) const RETENTION_DAYS: u32 = 90;
 pub(crate) const MAX_FILE_BYTES: i64 = 4 << 20;
@@ -136,7 +135,6 @@ impl Tester {
                 account: new_account(id, &login),
                 invite: None,
                 token_hash: token_hash.clone(),
-                max_devices: MAX_DEVICES,
             })
             .await?
             .value;
@@ -227,7 +225,6 @@ impl Tester {
                 account_id: a.id,
                 verified_hash: AUTH_HASH.into(),
                 token_hash: token_hash(),
-                max_devices: MAX_DEVICES,
             })
             .await?
             .value)

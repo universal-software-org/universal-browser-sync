@@ -215,13 +215,7 @@ pub async fn complete(
     }
     state
         .store
-        .complete_pairing(
-            &id,
-            auth.account_id,
-            auth.device_id,
-            &req.sealed,
-            state.settings.limits.max_devices_per_account,
-        )
+        .complete_pairing(&id, auth.account_id, auth.device_id, &req.sealed)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

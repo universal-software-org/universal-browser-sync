@@ -783,11 +783,11 @@ async fn invites_dont_reveal_logins(dbs: &Databases) {
 }
 
 async fn device_cap(dbs: &Databases) {
-    let limits = Limits {
-        max_devices_per_account: 2,
-        ..test_limits()
+    let Store::Sqlite(mut sqlite) = dbs.fresh_db().await else {
+        unreachable!()
     };
-    let srv = TestServer::start(dbs, Registration::Open, limits).await;
+    sqlite.set_max_devices(2);
+    let srv = TestServer::serve(Store::Sqlite(sqlite), Registration::Open, test_limits()).await;
     let a = srv.signup("cap@example.com").await;
     let b = srv.login("cap@example.com").await;
     let err = Session::login(srv.client(), "cap@example.com", PASS, device("third"))
@@ -3697,11 +3697,11 @@ async fn pairing_token_reuse(dbs: &Databases) {
 }
 
 async fn pairing_device_cap(dbs: &Databases) {
-    let limits = Limits {
-        max_devices_per_account: 2,
-        ..test_limits()
+    let Store::Sqlite(mut sqlite) = dbs.fresh_db().await else {
+        unreachable!()
     };
-    let srv = TestServer::start(dbs, Registration::Open, limits).await;
+    sqlite.set_max_devices(2);
+    let srv = TestServer::serve(Store::Sqlite(sqlite), Registration::Open, test_limits()).await;
     let a = srv.signup("pair-cap@example.com").await;
     for expected in [None, Some("too_many_devices")] {
         let mut offer = a.offer_pairing(device("a")).await.unwrap();

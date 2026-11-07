@@ -166,7 +166,6 @@ impl PairingStore for SqliteStore {
         account_id: Uuid,
         approver: Uuid,
         sealed: &[u8],
-        max_devices: i64,
     ) -> ApiResult<()> {
         let now = now_ms();
         let mut tx = self.write_account(account_id).await?;
@@ -195,7 +194,8 @@ impl PairingStore for SqliteStore {
         .await?;
         let (token_hash,) = row.ok_or(ApiError::NotFound)?;
         // The device is registered under the hash the new device sent; the server never holds its token.
-        let device_id = insert_device(&mut tx, max_devices, account_id, &token_hash, now).await?;
+        let device_id =
+            insert_device(&mut tx, self.max_devices, account_id, &token_hash, now).await?;
         sqlx::query("UPDATE pairing_channels SET sealed = $2, device_id = $3 WHERE id = $1")
             .bind(id)
             .bind(sealed)

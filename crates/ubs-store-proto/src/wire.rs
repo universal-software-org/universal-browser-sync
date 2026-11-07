@@ -329,6 +329,13 @@ pub struct NewBlob {
     pub size: u64,
 }
 
+impl NewBlob {
+    /// How many chunks the file is sent in: what the store records and what the creator is told.
+    pub fn chunks(&self) -> u64 {
+        ubs_proto::file_chunk_count(self.size)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PurgeReport {
     pub records: u64,
@@ -413,7 +420,6 @@ pub mod call {
             account: NewAccount,
             invite: Option<serde_bytes::ByteBuf>,
             #[serde(with = "serde_bytes")] token_hash: Vec<u8>,
-            max_devices: i64,
         } -> Uuid;
         LoginLookup = "login_lookup" { login: String } -> Option<LoginRow>;
         /// Registers a device for a login whose `verified_hash` was checked
@@ -422,7 +428,6 @@ pub mod call {
             account_id: Uuid,
             verified_hash: String,
             #[serde(with = "serde_bytes")] token_hash: Vec<u8>,
-            max_devices: i64,
         } -> Uuid;
         DeleteAccount = "delete_account" { account_id: Uuid } -> ();
         AccountKeys = "account_keys" { account_id: Uuid } -> ubs_proto::AccountKeys;
@@ -444,7 +449,6 @@ pub mod call {
             auth_hash: String,
             new: ubs_proto::NewPassphrase,
             #[serde(with = "serde_bytes")] token_hash: Vec<u8>,
-            max_devices: i64,
         } -> Uuid;
 
         // ---- devices ----
@@ -553,7 +557,6 @@ pub mod call {
             account_id: Uuid,
             approver: Uuid,
             #[serde(with = "serde_bytes")] sealed: Vec<u8>,
-            max_devices: i64,
         } -> ();
         CancelPairing = "cancel_pairing" { id: String, device_id: Uuid } -> bool;
         PairingResult = "pairing_result" {

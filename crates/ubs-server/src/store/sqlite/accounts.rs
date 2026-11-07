@@ -46,7 +46,6 @@ impl AccountStore for SqliteStore {
         account: NewAccount<'_>,
         invite: Option<&[u8]>,
         token_hash: &[u8],
-        max_devices: i64,
     ) -> ApiResult<Uuid> {
         let now = now_ms();
         let mut tx = self.write().await?;
@@ -95,7 +94,8 @@ impl AccountStore for SqliteStore {
                 .execute(&mut *tx)
                 .await?;
         }
-        let device_id = insert_device(&mut tx, max_devices, account.id, token_hash, now).await?;
+        let device_id =
+            insert_device(&mut tx, self.max_devices, account.id, token_hash, now).await?;
         tx.commit().await?;
         Ok(device_id)
     }
@@ -118,7 +118,6 @@ impl AccountStore for SqliteStore {
         account_id: Uuid,
         verified_hash: &str,
         token_hash: &[u8],
-        max_devices: i64,
     ) -> ApiResult<Uuid> {
         let mut tx = self.write_account(account_id).await?;
         // The hash was checked outside the write. If a passphrase change or
@@ -134,7 +133,7 @@ impl AccountStore for SqliteStore {
             return Err(ApiError::InvalidCredentials);
         }
         let device_id =
-            insert_device(&mut tx, max_devices, account_id, token_hash, now_ms()).await?;
+            insert_device(&mut tx, self.max_devices, account_id, token_hash, now_ms()).await?;
         tx.commit().await?;
         Ok(device_id)
     }
@@ -233,14 +232,13 @@ impl AccountStore for SqliteStore {
         auth_hash: &str,
         new: &NewPassphrase,
         token_hash: &[u8],
-        max_devices: i64,
     ) -> ApiResult<Committed<Uuid>> {
         let mut tx = self.write_account(account_id).await?;
         set_passphrase(&mut tx, account_id, auth_hash, new).await?;
         let mut events = Vec::new();
         revoke_devices(&mut tx, &mut events, account_id, None).await?;
         let device_id =
-            insert_device(&mut tx, max_devices, account_id, token_hash, now_ms()).await?;
+            insert_device(&mut tx, self.max_devices, account_id, token_hash, now_ms()).await?;
         tx.commit().await?;
         Ok(Committed {
             value: device_id,

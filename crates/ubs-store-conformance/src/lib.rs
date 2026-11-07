@@ -96,7 +96,6 @@ async fn signup(t: &Tester) -> Outcome {
             account: new_account(Uuid::new_v4(), &a.login),
             invite: None,
             token_hash: token_hash(),
-            max_devices: MAX_DEVICES,
         })
         .await?;
     ensure!(
@@ -144,7 +143,6 @@ async fn tokens(t: &Tester) -> Outcome {
             account_id: a.id,
             verified_hash: AUTH_HASH.into(),
             token_hash: second_hash.clone(),
-            max_devices: MAX_DEVICES,
         })
         .await?
         .value;
@@ -182,7 +180,6 @@ async fn tokens(t: &Tester) -> Outcome {
             account_id: a.id,
             verified_hash: "a passphrase changed since".into(),
             token_hash: token_hash(),
-            max_devices: MAX_DEVICES,
         },
         StoreError::InvalidCredentials,
     )
@@ -397,7 +394,6 @@ async fn commands(t: &Tester) -> Outcome {
             account_id: a.id,
             verified_hash: AUTH_HASH.into(),
             token_hash: token_hash(),
-            max_devices: MAX_DEVICES,
         })
         .await?
         .value;

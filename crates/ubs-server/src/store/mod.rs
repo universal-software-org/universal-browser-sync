@@ -136,7 +136,6 @@ pub trait AccountStore {
         account: NewAccount<'_>,
         invite: Option<&[u8]>,
         token_hash: &[u8],
-        max_devices: i64,
     ) -> impl Future<Output = ApiResult<Uuid>> + Send;
     fn login_lookup(&self, login: &str)
     -> impl Future<Output = ApiResult<Option<LoginRow>>> + Send;
@@ -147,7 +146,6 @@ pub trait AccountStore {
         account_id: Uuid,
         verified_hash: &str,
         token_hash: &[u8],
-        max_devices: i64,
     ) -> impl Future<Output = ApiResult<Uuid>> + Send;
     fn delete_account(
         &self,
@@ -181,7 +179,6 @@ pub trait AccountStore {
         auth_hash: &str,
         new: &NewPassphrase,
         token_hash: &[u8],
-        max_devices: i64,
     ) -> impl Future<Output = ApiResult<Committed<Uuid>>> + Send;
 }
 
@@ -357,7 +354,6 @@ pub trait PairingStore {
         account_id: Uuid,
         approver: Uuid,
         sealed: &[u8],
-        max_devices: i64,
     ) -> impl Future<Output = ApiResult<()>> + Send;
     /// Deletes a channel its offering device gives up on; false if there was none.
     fn cancel_pairing(
