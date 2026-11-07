@@ -17,6 +17,7 @@ mod error;
 mod file;
 mod kdf;
 mod keys;
+mod labels;
 pub mod pairing;
 mod record;
 

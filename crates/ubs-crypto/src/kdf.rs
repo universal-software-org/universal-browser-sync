@@ -8,6 +8,7 @@ use unicode_normalization::UnicodeNormalization;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::keys::Kek;
+use crate::labels;
 use crate::{Error, KEY_LEN, Result};
 
 pub const SALT_LEN: usize = 16;
@@ -58,6 +59,9 @@ impl KdfParams {
         p_cost: 1,
     };
 
+    /// The one definition of the bounds: the server (`routes/accounts.rs`), the Rust client and, through `ubs-wasm`, the extension
+    /// (`background/account.ts`) all call this and [`validate_for_login`](Self::validate_for_login) rather than keep numbers of their own.
+    ///
     /// The floor ([`MIN`](Self::MIN)) and the ceilings are Argon2id's; another
     /// algorithm brings its own.
     pub fn validate(&self) -> Result<()> {
@@ -149,9 +153,10 @@ pub fn derive_login_keys(passphrase: &str, salt: &[u8], params: &KdfParams) -> R
     let hk = Hkdf::<Sha256>::new(None, master.as_ref());
     let mut auth_key = Zeroizing::new([0u8; KEY_LEN]);
     let mut kek = [0u8; KEY_LEN];
-    hk.expand(b"ubs/v1/auth", auth_key.as_mut())
+    hk.expand(labels::AUTH.as_bytes(), auth_key.as_mut())
         .map_err(|_| Error::Kdf)?;
-    hk.expand(b"ubs/v1/kek", &mut kek).map_err(|_| Error::Kdf)?;
+    hk.expand(labels::KEK.as_bytes(), &mut kek)
+        .map_err(|_| Error::Kdf)?;
     let out = LoginKeys {
         auth_key,
         kek: Kek::from_bytes(kek),

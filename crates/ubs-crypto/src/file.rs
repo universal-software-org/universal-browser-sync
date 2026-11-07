@@ -10,9 +10,9 @@
 
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::labels;
 use crate::{Error, KEY_LEN, Result, aead};
 
-const CHUNK_AAD_LABEL: &str = "ubs/v1/file";
 /// Plaintext bytes per chunk; every chunk but the last is exactly this long.
 pub const FILE_CHUNK_LEN: u64 = 1024 * 1024;
 
@@ -60,7 +60,7 @@ impl std::fmt::Debug for FileKey {
 
 fn chunk_aad(blob_id: &str, index: u32, last: bool) -> Vec<u8> {
     aead::aad(
-        CHUNK_AAD_LABEL,
+        labels::FILE_CHUNK,
         &[blob_id.as_bytes(), &index.to_be_bytes(), &[u8::from(last)]],
     )
 }

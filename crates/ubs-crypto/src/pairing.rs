@@ -22,12 +22,10 @@ use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::labels;
 use crate::{Error, KEY_LEN, Result, aead};
 
 const CODE_SECRET_LEN: usize = 16;
-const MESSAGE_AAD_LABEL: &str = "ubs/v1/pair/msg";
-const DEVICE_INFO_LABEL: &str = "ubs/v1/pair/device-info";
-const JOIN_LABEL: &str = "ubs/v1/pair/join";
 
 /// What the existing device shows: `<channel_id>.<base32 secret>`.
 #[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
@@ -75,7 +73,7 @@ impl PairingCode {
     pub fn join_token(&self) -> String {
         let mut token = [0u8; KEY_LEN];
         Hkdf::<Sha256>::new(None, &self.secret)
-            .expand(JOIN_LABEL.as_bytes(), &mut token)
+            .expand(labels::PAIR_JOIN.as_bytes(), &mut token)
             .expect("32 bytes is a valid HKDF-SHA256 output length");
         URL_SAFE_NO_PAD.encode(token)
     }
@@ -108,13 +106,13 @@ impl PairingCode {
             Role::NewDevice => b"new",
             Role::ExistingDevice => b"existing",
         };
-        aead::aad(DEVICE_INFO_LABEL, &[role])
+        aead::aad(labels::PAIR_DEVICE_INFO, &[role])
     }
 
     fn device_info_key(&self) -> [u8; KEY_LEN] {
         let mut key = [0u8; KEY_LEN];
         Hkdf::<Sha256>::new(None, &self.secret)
-            .expand(DEVICE_INFO_LABEL.as_bytes(), &mut key)
+            .expand(labels::PAIR_DEVICE_INFO.as_bytes(), &mut key)
             .expect("32 bytes is a valid HKDF-SHA256 output length");
         key
     }
@@ -207,7 +205,7 @@ impl PairingKeypair {
         let mut ikm = [0u8; 32 + CODE_SECRET_LEN];
         ikm[..32].copy_from_slice(shared.as_bytes());
         ikm[32..].copy_from_slice(&code.secret);
-        let hk = Hkdf::<Sha256>::new(Some(b"ubs/v1/pair"), &ikm);
+        let hk = Hkdf::<Sha256>::new(Some(labels::PAIR_SALT.as_bytes()), &ikm);
         ikm.zeroize();
 
         let expand = |label: &[u8], out: &mut [u8]| {
@@ -251,7 +249,7 @@ impl PairingChannel {
             Role::NewDevice => &self.to_existing,
             Role::ExistingDevice => &self.to_new,
         };
-        aead::seal(key, &aead::aad(MESSAGE_AAD_LABEL, &[]), plaintext)
+        aead::seal(key, &aead::aad(labels::PAIR_MESSAGE, &[]), plaintext)
     }
 
     pub fn open(&self, envelope: &[u8]) -> Result<Vec<u8>> {
@@ -259,6 +257,6 @@ impl PairingChannel {
             Role::NewDevice => &self.to_new,
             Role::ExistingDevice => &self.to_existing,
         };
-        aead::open(key, &aead::aad(MESSAGE_AAD_LABEL, &[]), envelope)
+        aead::open(key, &aead::aad(labels::PAIR_MESSAGE, &[]), envelope)
     }
 }

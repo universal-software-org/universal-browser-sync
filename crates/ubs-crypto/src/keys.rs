@@ -6,10 +6,8 @@ use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::record::CollectionKeys;
-use crate::{Error, KEY_LEN, Result, aead};
+use crate::{Error, KEY_LEN, Result, aead, labels};
 
-const WRAP_AAD_LABEL: &str = "ubs/v1/wrap/ak";
-const RECOVERY_CHECK_LABEL: &[u8] = b"ubs/v1/recovery-check";
 /// Checksum bytes after the recovery key: 32 + 3 bytes is exactly 56 base32 characters.
 const RECOVERY_CHECK_LEN: usize = 3;
 
@@ -57,11 +55,11 @@ impl Kek {
     }
 
     pub fn wrap(&self, account_key: &AccountKey) -> Vec<u8> {
-        aead::seal(&self.0, &aead::aad(WRAP_AAD_LABEL, &[]), &account_key.0)
+        aead::seal(&self.0, &aead::aad(labels::WRAP_AK, &[]), &account_key.0)
     }
 
     pub fn unwrap(&self, wrapped: &[u8]) -> Result<AccountKey> {
-        let mut plain = aead::open(&self.0, &aead::aad(WRAP_AAD_LABEL, &[]), wrapped)?;
+        let mut plain = aead::open(&self.0, &aead::aad(labels::WRAP_AK, &[]), wrapped)?;
         let key = AccountKey::from_slice(&plain);
         plain.zeroize();
         key
@@ -80,7 +78,7 @@ impl RecoveryKey {
 
     fn checksum(key: &[u8; KEY_LEN]) -> [u8; RECOVERY_CHECK_LEN] {
         let digest = Sha256::new()
-            .chain_update(RECOVERY_CHECK_LABEL)
+            .chain_update(labels::RECOVERY_CHECK.as_bytes())
             .chain_update(key)
             .finalize();
         digest[..RECOVERY_CHECK_LEN]
@@ -135,7 +133,7 @@ impl RecoveryKey {
     pub fn auth_key(&self) -> zeroize::Zeroizing<[u8; KEY_LEN]> {
         let mut key = zeroize::Zeroizing::new([0u8; KEY_LEN]);
         Hkdf::<Sha256>::new(None, &self.0)
-            .expand(b"ubs/v1/recovery-auth", key.as_mut())
+            .expand(labels::RECOVERY_AUTH.as_bytes(), key.as_mut())
             .expect("32 bytes is a valid HKDF-SHA256 output length");
         key
     }
@@ -144,7 +142,7 @@ impl RecoveryKey {
     pub fn kek(&self) -> Kek {
         let mut kek = [0u8; KEY_LEN];
         Hkdf::<Sha256>::new(None, &self.0)
-            .expand(b"ubs/v1/recovery-kek", &mut kek)
+            .expand(labels::RECOVERY_KEK.as_bytes(), &mut kek)
             .expect("32 bytes is a valid HKDF-SHA256 output length");
         let out = Kek(kek);
         kek.zeroize();

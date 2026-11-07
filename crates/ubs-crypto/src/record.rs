@@ -7,9 +7,9 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::labels;
 use crate::{KEY_LEN, Result, aead};
 
-const RECORD_AAD_LABEL: &str = "ubs/v1/rec";
 /// 22 base64url characters = 132 bits of the HMAC, plenty to avoid collisions.
 const RECORD_ID_LEN: usize = 22;
 
@@ -25,8 +25,11 @@ impl CollectionKeys {
     pub(crate) fn derive(account_key: &[u8; KEY_LEN], collection: &str) -> Self {
         let hk = Hkdf::<Sha256>::new(None, account_key);
         let mut okm = [0u8; KEY_LEN * 2];
-        hk.expand_multi_info(&[b"ubs/v1/coll/", collection.as_bytes()], &mut okm)
-            .expect("64 bytes is a valid HKDF-SHA256 output length");
+        hk.expand_multi_info(
+            &[labels::COLLECTION_PREFIX.as_bytes(), collection.as_bytes()],
+            &mut okm,
+        )
+        .expect("64 bytes is a valid HKDF-SHA256 output length");
         let mut keys = CollectionKeys {
             collection: collection.to_owned(),
             enc: [0; KEY_LEN],
@@ -72,7 +75,7 @@ impl CollectionKeys {
     /// record, collection or schema version.
     fn aad(&self, record_id: &str, schema_version: u16) -> Vec<u8> {
         aead::aad(
-            RECORD_AAD_LABEL,
+            labels::RECORD,
             &[
                 self.collection.as_bytes(),
                 record_id.as_bytes(),

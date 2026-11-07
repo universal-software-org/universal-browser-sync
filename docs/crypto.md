@@ -159,6 +159,20 @@ sealed key, and with it everything synced. Locking, signing out and turning the
 setting off delete both keys, though their bytes can linger in IndexedDB's log
 files until the database is compacted.
 
+## Crypto outside `ubs-crypto`
+
+Two constructions in the extension use WebCrypto directly, because the WASM module needs the account key and these run without it. They are
+the only crypto not in `ubs-crypto`, so they are listed here and not covered by `ubs-wasm/tests/parity.rs`.
+
+| Where | What | Protects against |
+| --- | --- | --- |
+| `lib/keystore.ts` | AES-GCM under a non-extractable key in IndexedDB, wrapping the account key in `storage.local` (JSON `{iv, ct}`, base64, no AAD) | Other extension or page code reading `storage.local`. **Not** a copied profile folder (see above). |
+| `lib/history-queue-key.ts` | ECDH P-256 + HKDF + AES-GCM: each queued history visit is sealed to a public key whose private half is sealed under the account key; label `ubs/v1/local/history-queue` is both HKDF info and AAD | Visit URLs being readable on disk while the account key is locked, since history is queued on every visit, locked or not. |
+
+Neither is sent to a server. Their labels are separate from the `ubs/v1/...` labels in `crates/ubs-crypto/src/labels.rs` (which lists the
+Rust ones and tests that they are distinct), and neither framing carries a version byte: the extension is pre-release, so a change to one
+discards what it stored and starts again.
+
 ## What stays on the device
 
 The extension keeps sync state in IndexedDB between syncs. None of it names a
