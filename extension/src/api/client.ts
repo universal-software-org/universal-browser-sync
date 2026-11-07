@@ -6,6 +6,7 @@ import createClient from 'openapi-fetch';
 
 import { browser } from 'wxt/browser';
 
+import { initCrypto } from '@/crypto';
 import { isCell, splitToken } from '@/lib/cell';
 import { parseVersion } from '@/lib/version';
 
@@ -149,6 +150,7 @@ function apiError(status: number, body: ErrorJson): ApiError {
 }
 
 async function toApiError(resp: Response): Promise<ApiError> {
+  await initCrypto(); // `isMoved` and `isCell` run on what this returns
   const body = await readCapped(resp, MAX_ERROR_BYTES)
     .then((bytes) => JSON.parse(new TextDecoder().decode(bytes)) as unknown)
     .catch(() => ({}));
@@ -256,6 +258,7 @@ export class SyncClient {
     // openapi-fetch has already consumed the body; the parsed error is in `error`.
     const { data, error, response } = await call;
     if (!response.ok) {
+      await initCrypto(); // `isMoved` and `isCell` run on what this throws
       throw this.failed(apiError(response.status, (error ?? {}) as ErrorJson));
     }
     return data as T;

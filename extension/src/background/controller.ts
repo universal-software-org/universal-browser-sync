@@ -1,6 +1,7 @@
 // Ties the background together: account state drives the push channel, push
 // events drive syncs and command processing, and the device list drives the
 // "Send to device" menu.
+import { initCrypto } from '@/crypto';
 import { browser } from 'wxt/browser';
 
 import { ApiError, isNetworkError, pushUrl } from '@/api/client';
@@ -778,6 +779,7 @@ export class Controller {
       this.push = undefined;
       return;
     }
+    await initCrypto(); // pushUrl reads the token's cell
     const url = pushUrl(account.serverUrl, account.deviceToken);
     if (this.push?.url === url && this.push.token === account.deviceToken) return;
     this.push?.stop();

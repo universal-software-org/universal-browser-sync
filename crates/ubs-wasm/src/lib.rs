@@ -351,3 +351,30 @@ impl PairingChannel {
         self.0.open(envelope).map_err(js_err)
     }
 }
+
+// Cells (see `ubs_proto::cell`): the extension asks the same code the server runs, so the two cannot disagree.
+
+/// Whether `cell` is `c1` to `c1023`.
+#[wasm_bindgen(js_name = isCell)]
+pub fn is_cell(cell: &str) -> bool {
+    ubs_proto::cell::is_valid(cell)
+}
+
+/// A device token's `[cell, secret]`, or nothing if it has no cell.
+#[wasm_bindgen(js_name = splitToken)]
+pub fn split_token(token: &str) -> Option<Vec<String>> {
+    ubs_proto::cell::split_token(token)
+        .map(|(cell, secret)| vec![cell.to_owned(), secret.to_owned()])
+}
+
+/// The cell that made a pairing channel ID.
+#[wasm_bindgen(js_name = channelCell)]
+pub fn channel_cell(channel_id: &str) -> Option<String> {
+    ubs_proto::cell::channel_cell(channel_id)
+}
+
+/// A device token: the cell, a dot, and the secret.
+#[wasm_bindgen(js_name = joinToken)]
+pub fn join_token(cell: &str, secret: &str) -> String {
+    ubs_proto::cell::token(cell, secret)
+}
