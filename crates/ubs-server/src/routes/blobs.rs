@@ -35,17 +35,13 @@ pub async fn create(
     Path(target): Path<Uuid>,
     Json(req): Json<BlobCreate>,
 ) -> ApiResult<(StatusCode, Json<BlobCreated>)> {
-    let limits = &state.settings.limits;
     let blob = NewBlob {
         account_id: auth.account_id,
         sender: auth.device_id,
         target,
         size: req.size,
     };
-    let id = state
-        .store
-        .create_blob(&blob, &limits.account_defaults, limits.blobs)
-        .await?;
+    let id = state.store.create_blob(&blob).await?;
     Metrics::inc(&state.metrics.files_created, 1);
     Ok((
         StatusCode::CREATED,
@@ -88,14 +84,7 @@ pub async fn put_chunk(
     state.limits.pace_file_chunk(auth.account_id).await?;
     let complete = state
         .store
-        .put_blob_chunk(
-            auth.account_id,
-            auth.device_id,
-            id,
-            n,
-            &body,
-            state.settings.limits.blobs,
-        )
+        .put_blob_chunk(auth.account_id, auth.device_id, id, n, &body)
         .await?;
     Metrics::inc(&state.metrics.file_bytes_uploaded, body.len() as u64);
     Ok(if complete {

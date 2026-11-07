@@ -3,10 +3,7 @@
 use ubs_proto::{KdfParams, RecordOrder, RecordUpload};
 use ubs_store_proto::client::StoreClient;
 use ubs_store_proto::wire::{Method, call};
-use ubs_store_proto::{
-    BlobLimits, CommandLimits, Committed, DefaultLimits, Event, NewAccount, NewBlob, StoreError,
-    Upload,
-};
+use ubs_store_proto::{Committed, Event, NewAccount, NewBlob, StoreError, Upload};
 use uuid::Uuid;
 
 pub(crate) struct Tester {
@@ -40,29 +37,8 @@ pub(crate) struct Account {
 }
 
 pub(crate) const AUTH_HASH: &str = "$argon2id$conformance";
-pub(crate) const NO_QUOTA: i64 = 1 << 40;
-pub(crate) const RETENTION_DAYS: u32 = 90;
+/// The largest file the tests set accounts to, to try the limit without sending a service's default's worth.
 pub(crate) const MAX_FILE_BYTES: i64 = 4 << 20;
-
-/// The server's defaults the tests upload under: no quota to speak of,
-/// nothing denied, records kept at most [`RETENTION_DAYS`], and files up to
-/// [`MAX_FILE_BYTES`].
-pub(crate) fn defaults() -> DefaultLimits {
-    DefaultLimits {
-        quota_bytes: NO_QUOTA,
-        denied_collections: vec![],
-        retention_days: RETENTION_DAYS,
-        max_file_bytes: MAX_FILE_BYTES,
-    }
-}
-
-pub(crate) fn blob_limits() -> BlobLimits {
-    BlobLimits {
-        upload_ttl_secs: 3600,
-        max_upload_secs: 2 * 3600,
-        ttl_secs: 3600,
-    }
-}
 
 /// A sealed chunk of the right length for chunk `index` of a `size`-byte file.
 pub(crate) fn chunk(size: u64, index: u32, fill: u8) -> Vec<u8> {
@@ -81,14 +57,6 @@ pub(crate) fn record(id: &str, len: usize) -> RecordUpload {
         deleted: false,
         payload: vec![7; len],
         ttl_secs: None,
-    }
-}
-
-pub(crate) fn limits() -> CommandLimits {
-    CommandLimits {
-        max_pending_commands: 10,
-        max_pending_command_bytes: 1 << 20,
-        command_ttl_secs: 3600,
     }
 }
 
@@ -159,7 +127,6 @@ impl Tester {
                 device_id: a.device,
                 collection: collection.into(),
                 if_unmodified_since: since,
-                defaults: defaults(),
             },
             batch,
         })
@@ -242,8 +209,6 @@ impl Tester {
                 target,
                 size,
             },
-            defaults: defaults(),
-            limits: blob_limits(),
         }
     }
 
@@ -259,7 +224,6 @@ impl Tester {
             blob_id,
             index,
             data: chunk(size, index, index as u8),
-            limits: blob_limits(),
         }
     }
 }

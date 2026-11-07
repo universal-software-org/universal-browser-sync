@@ -116,6 +116,8 @@ backups are in the `backups` folder beside it.
 | `UBS_BACKUP_KEEP`                  | `14`                                | Backups kept; older ones are deleted.                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `UBS_LOG_JSON`                     | off                                 | JSON log lines. Logs never contain payloads.                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
+The four account defaults (`UBS_QUOTA_MIB`, `UBS_DENY_COLLECTIONS`, `UBS_RETENTION_DAYS`, `UBS_MAX_FILE_MIB`) are applied by the process that holds the database: set them on `store-serve` when `UBS_STORE=remote`, where the servers' own values are ignored.
+
 ## Administration
 
 All `ubs-server admin` commands open `UBS_DATABASE`, and `create-invite`

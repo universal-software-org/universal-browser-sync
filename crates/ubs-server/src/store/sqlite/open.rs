@@ -120,6 +120,9 @@ impl SqliteStore {
             throttle: Arc::default(),
             files: super::blob_files::BlobFiles::new(files_dir(path)),
             max_devices: super::DEFAULT_MAX_DEVICES,
+            commands: super::DEFAULT_COMMAND_LIMITS,
+            defaults: super::default_account_limits(),
+            blobs: super::DEFAULT_BLOB_LIMITS,
             _serving: None,
             disk: None,
         };

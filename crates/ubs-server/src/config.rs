@@ -79,15 +79,6 @@ pub struct Limits {
     pub default_page_size: u32,
     pub max_page_size: u32,
     pub max_command_bytes: usize,
-    pub max_pending_commands: i64,
-    /// Total size of an account's unexpired commands.
-    pub max_pending_command_bytes: i64,
-    pub command_ttl_secs: u32,
-    /// How long a file may take to upload, and then wait for its device.
-    pub blobs: crate::store::BlobLimits,
-    /// Storage quota, denied collections, retention and largest file of
-    /// accounts without their own (see `admin set-limits`).
-    pub account_defaults: crate::store::DefaultLimits,
     /// Time a client gets to send a request's headers. hyper also counts the
     /// idle wait between requests on a kept-alive connection against it, so it
     /// must outlast the proxy's idle keep-alive (Caddy 2 min, Cloudflare Tunnel
@@ -101,17 +92,6 @@ pub struct Limits {
     pub request_body_idle_timeout: std::time::Duration,
 }
 
-impl Limits {
-    /// The limits on a device's queue of commands.
-    pub fn commands(&self) -> crate::store::CommandLimits {
-        crate::store::CommandLimits {
-            max_pending_commands: self.max_pending_commands,
-            max_pending_command_bytes: self.max_pending_command_bytes,
-            command_ttl_secs: self.command_ttl_secs,
-        }
-    }
-}
-
 impl Default for Limits {
     fn default() -> Self {
         Limits {
@@ -123,20 +103,6 @@ impl Default for Limits {
             default_page_size: 1000,
             max_page_size: 5000,
             max_command_bytes: 16 * 1024,
-            max_pending_commands: 200,
-            max_pending_command_bytes: 8 * 1024 * 1024,
-            command_ttl_secs: 14 * 24 * 3600,
-            blobs: crate::store::BlobLimits {
-                upload_ttl_secs: 3600,
-                max_upload_secs: 24 * 3600,
-                ttl_secs: 7 * 24 * 3600,
-            },
-            account_defaults: crate::store::DefaultLimits {
-                quota_bytes: 2048 * 1024 * 1024,
-                denied_collections: vec![],
-                retention_days: 90,
-                max_file_bytes: 1024 * 1024 * 1024,
-            },
             request_header_timeout: std::time::Duration::from_secs(300),
             request_body_idle_timeout: std::time::Duration::from_secs(30),
         }

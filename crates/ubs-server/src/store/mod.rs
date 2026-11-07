@@ -30,7 +30,10 @@ use uuid::Uuid;
 
 pub(crate) use methods::serve_methods;
 pub use remote::RemoteStore;
-pub use sqlite::{SqliteStore, files_dir, lock_path, migrator};
+pub use sqlite::{
+    DEFAULT_BLOB_LIMITS, DEFAULT_COMMAND_LIMITS, SqliteStore, default_account_limits, files_dir,
+    lock_path, migrator,
+};
 pub use ubs_store_proto::rules;
 pub use ubs_store_proto::{
     AccountLimits, AccountSummary, BlobLimits, CommandLimits, Committed, DefaultLimits,
@@ -62,9 +65,11 @@ impl Store {
         path: impl AsRef<Path>,
         readers: u32,
         keep_free: u64,
+        defaults: DefaultLimits,
     ) -> anyhow::Result<Self> {
         let mut store = SqliteStore::connect_to_serve(path, readers).await?;
         store.keep_free(keep_free);
+        store.set_default_limits(defaults);
         store.compact_on_start().await?;
         Ok(Store::Sqlite(store))
     }
@@ -117,8 +122,6 @@ pub struct Upload<'a> {
     pub device_id: Uuid,
     pub collection: &'a str,
     pub if_unmodified_since: Option<i64>,
-    /// The limits of accounts without their own.
-    pub defaults: &'a DefaultLimits,
 }
 
 pub trait AccountStore {
@@ -153,11 +156,11 @@ pub trait AccountStore {
     ) -> impl Future<Output = ApiResult<Committed<()>>> + Send;
     fn account_keys(&self, account_id: Uuid)
     -> impl Future<Output = ApiResult<AccountKeys>> + Send;
-    /// Used bytes and the account's own limits.
+    /// Used bytes and the limits the account has, its own on top of the store's defaults.
     fn usage(
         &self,
         account_id: Uuid,
-    ) -> impl Future<Output = ApiResult<(i64, AccountLimits)>> + Send;
+    ) -> impl Future<Output = ApiResult<(i64, DefaultLimits)>> + Send;
     fn auth_hash(&self, account_id: Uuid) -> impl Future<Output = ApiResult<String>> + Send;
     /// Sets a new passphrase; with `revoke_others`, revokes every device but `current`.
     fn change_passphrase(
@@ -250,12 +253,10 @@ pub trait CommandStore {
         sender: Uuid,
         target: Uuid,
         payload: &[u8],
-        limits: CommandLimits,
     ) -> impl Future<Output = ApiResult<Committed<Uuid>>> + Send;
     fn list_commands(
         &self,
         device_id: Uuid,
-        limit: i64,
     ) -> impl Future<Output = ApiResult<Vec<Command>>> + Send;
     /// False if the device has no such command.
     fn ack_command(
@@ -271,14 +272,9 @@ pub trait BlobStore {
     /// Reserves storage for a file to `blob.target`, charged to the account's quota.
     /// `NotFound` if the target isn't the account's device; `FileTooLarge` over the account's
     /// `max_file_bytes`.
-    fn create_blob(
-        &self,
-        blob: &NewBlob,
-        defaults: &DefaultLimits,
-        limits: BlobLimits,
-    ) -> impl Future<Output = ApiResult<Uuid>> + Send;
+    fn create_blob(&self, blob: &NewBlob) -> impl Future<Output = ApiResult<Uuid>> + Send;
     /// Stores chunk `index` of the sender's unfinished blob. True once every chunk has arrived;
-    /// then the blob can be read, and expires `limits.ttl_secs` later.
+    /// then the blob can be read, and expires after the store's blob `ttl_secs`.
     fn put_blob_chunk(
         &self,
         account_id: Uuid,
@@ -286,7 +282,6 @@ pub trait BlobStore {
         blob_id: Uuid,
         index: u32,
         data: &[u8],
-        limits: BlobLimits,
     ) -> impl Future<Output = ApiResult<bool>> + Send;
     /// Chunk `index` of a complete, unexpired blob sent to `device_id`.
     fn get_blob_chunk(

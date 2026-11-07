@@ -209,8 +209,6 @@ pub struct Upload {
     pub device_id: Uuid,
     pub collection: String,
     pub if_unmodified_since: Option<i64>,
-    /// The limits of accounts without their own.
-    pub defaults: DefaultLimits,
 }
 
 /// An account's own limits. Each `None` is the server's default for it.
@@ -226,7 +224,7 @@ pub struct AccountLimits {
     pub max_file_bytes: Option<i64>,
 }
 
-/// The limits of accounts that have none of their own.
+/// The limits of accounts that have none of their own, which is also what an account's limits come to once its own are applied.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DefaultLimits {
     pub quota_bytes: i64,
@@ -431,8 +429,8 @@ pub mod call {
         } -> Uuid;
         DeleteAccount = "delete_account" { account_id: Uuid } -> ();
         AccountKeys = "account_keys" { account_id: Uuid } -> ubs_proto::AccountKeys;
-        /// Used bytes and the account's own limits.
-        Usage = "usage" { account_id: Uuid } -> (i64, AccountLimits);
+        /// Used bytes and the limits the account has, its own on top of the store's defaults.
+        Usage = "usage" { account_id: Uuid } -> (i64, DefaultLimits);
         AuthHash = "auth_hash" { account_id: Uuid } -> String;
         /// With `revoke_others`, revokes every device but `current`.
         ChangePassphrase = "change_passphrase" {
@@ -500,14 +498,13 @@ pub mod call {
             sender: Uuid,
             target: Uuid,
             #[serde(with = "serde_bytes")] payload: Vec<u8>,
-            limits: CommandLimits,
         } -> Uuid;
-        ListCommands = "list_commands" { device_id: Uuid, limit: i64 } -> Vec<ubs_proto::Command>;
+        ListCommands = "list_commands" { device_id: Uuid } -> Vec<ubs_proto::Command>;
         AckCommand = "ack_command" { account_id: Uuid, device_id: Uuid, id: Uuid } -> bool;
 
         // ---- files ----
         /// Reserves storage for a file to `target`, charged to the account's quota.
-        CreateBlob = "create_blob" { blob: NewBlob, defaults: DefaultLimits, limits: BlobLimits } -> Uuid;
+        CreateBlob = "create_blob" { blob: NewBlob } -> Uuid;
         /// Stores chunk `index` of the sender's unfinished blob; answers whether the blob is now complete.
         PutBlobChunk = "put_blob_chunk" {
             account_id: Uuid,
@@ -515,7 +512,6 @@ pub mod call {
             blob_id: Uuid,
             index: u32,
             #[serde(with = "serde_bytes")] data: Vec<u8>,
-            limits: BlobLimits,
         } -> bool;
         /// Chunk `index` of a complete blob sent to `device_id`.
         GetBlobChunk = "get_blob_chunk" { device_id: Uuid, blob_id: Uuid, index: u32 } -> Option<serde_bytes::ByteBuf>;

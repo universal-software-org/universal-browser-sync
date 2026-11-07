@@ -223,6 +223,15 @@ fn test_limits() -> Limits {
     }
 }
 
+/// A server whose store gives accounts without limits of their own `defaults`.
+async fn start_with_defaults(dbs: &Databases, defaults: DefaultLimits) -> TestServer {
+    let Store::Sqlite(mut sqlite) = dbs.fresh_db().await else {
+        unreachable!()
+    };
+    sqlite.set_default_limits(defaults);
+    TestServer::serve(Store::Sqlite(sqlite), Registration::Open, test_limits()).await
+}
+
 fn device(name: &str) -> DeviceMeta {
     DeviceMeta {
         name: name.into(),
@@ -429,14 +438,14 @@ async fn used_bytes(db: &SqlitePool, login: &str) -> i64 {
 async fn quota(dbs: &Databases) {
     // Every record costs its payload plus a fixed overhead.
     const OV: i64 = ubs_server::RECORD_OVERHEAD_BYTES;
-    let limits = Limits {
-        account_defaults: DefaultLimits {
+    let srv = start_with_defaults(
+        dbs,
+        DefaultLimits {
             quota_bytes: 3_000,
-            ..test_limits().account_defaults
+            ..ubs_server::store::default_account_limits()
         },
-        ..test_limits()
-    };
-    let srv = TestServer::start(dbs, Registration::Open, limits).await;
+    )
+    .await;
     let a = srv.signup("quota@example.com").await;
     let raw = |id: &str, n: usize| RecordUpload {
         id: id.into(),
@@ -505,16 +514,16 @@ async fn quota(dbs: &Databases) {
 
 /// The server's default limits apply until the admin API gives an account its own.
 async fn account_limits(dbs: &Databases) {
-    let limits = Limits {
-        account_defaults: DefaultLimits {
+    let srv = start_with_defaults(
+        dbs,
+        DefaultLimits {
             quota_bytes: 10_000,
             denied_collections: vec!["history".into()],
             retention_days: 90,
             max_file_bytes: 1000,
         },
-        ..test_limits()
-    };
-    let srv = TestServer::start(dbs, Registration::Open, limits).await;
+    )
+    .await;
     let login = "limits@example.com";
     let a = srv.signup(login).await;
     let raw = |id: &str, ttl_secs: Option<u32>| RecordUpload {
@@ -641,14 +650,14 @@ async fn account_limits(dbs: &Databases) {
 
 /// Empty tombstones are not free, so they can't be used to fill the database.
 async fn tombstones_are_charged(dbs: &Databases) {
-    let limits = Limits {
-        account_defaults: DefaultLimits {
+    let srv = start_with_defaults(
+        dbs,
+        DefaultLimits {
             quota_bytes: 10 * ubs_server::RECORD_OVERHEAD_BYTES,
-            ..test_limits().account_defaults
+            ..ubs_server::store::default_account_limits()
         },
-        ..test_limits()
-    };
-    let srv = TestServer::start(dbs, Registration::Open, limits).await;
+    )
+    .await;
     let a = srv.signup("flood@example.com").await;
     let tombstones = |range: std::ops::Range<u32>| -> Vec<RecordUpload> {
         range
@@ -800,11 +809,14 @@ async fn device_cap(dbs: &Databases) {
 }
 
 async fn command_bytes_cap(dbs: &Databases) {
-    let limits = Limits {
-        max_pending_command_bytes: 100,
-        ..test_limits()
+    let Store::Sqlite(mut sqlite) = dbs.fresh_db().await else {
+        unreachable!()
     };
-    let srv = TestServer::start(dbs, Registration::Open, limits).await;
+    sqlite.set_command_limits(ubs_server::store::CommandLimits {
+        max_pending_command_bytes: 100,
+        ..ubs_server::store::DEFAULT_COMMAND_LIMITS
+    });
+    let srv = TestServer::serve(Store::Sqlite(sqlite), Registration::Open, test_limits()).await;
     let a = srv.signup("cmdbytes@example.com").await;
     let b = srv.login("cmdbytes@example.com").await;
     a.client
@@ -2231,14 +2243,14 @@ async fn slow_uploads_keep_going(dbs: &Databases) {
 }
 
 async fn file_limits(dbs: &Databases) {
-    let limits = Limits {
-        account_defaults: DefaultLimits {
+    let srv = start_with_defaults(
+        dbs,
+        DefaultLimits {
             max_file_bytes: 1000,
-            ..test_limits().account_defaults
+            ..ubs_server::store::default_account_limits()
         },
-        ..test_limits()
-    };
-    let srv = TestServer::start(dbs, Registration::Open, limits).await;
+    )
+    .await;
     let login = "file-limits@example.com";
     let a = srv.signup(login).await;
     let b = srv.login(login).await;
@@ -2332,10 +2344,16 @@ async fn file_limits(dbs: &Databases) {
 async fn command_validation(dbs: &Databases) {
     let limits = Limits {
         max_command_bytes: 100,
-        max_pending_commands: 3,
         ..test_limits()
     };
-    let srv = TestServer::start(dbs, Registration::Open, limits).await;
+    let Store::Sqlite(mut sqlite) = dbs.fresh_db().await else {
+        unreachable!()
+    };
+    sqlite.set_command_limits(ubs_server::store::CommandLimits {
+        max_pending_commands: 3,
+        ..ubs_server::store::DEFAULT_COMMAND_LIMITS
+    });
+    let srv = TestServer::serve(Store::Sqlite(sqlite), Registration::Open, limits).await;
     let a = srv.signup("cmdv@example.com").await;
     let b = srv.login("cmdv@example.com").await;
     let other = srv.signup("cmdv-other@example.com").await;

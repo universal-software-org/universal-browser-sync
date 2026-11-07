@@ -16,18 +16,13 @@ use uuid::Uuid;
 use super::{LimitColumns, SqliteStore, limit_columns, limits_from_columns};
 use crate::error::{ApiError, ApiResult};
 use crate::routes::now_ms;
-use crate::store::{BlobLimits, BlobStore, DefaultLimits, NewBlob, rules};
+use crate::store::{BlobStore, NewBlob, rules};
 
 /// Trash emptied per pass.
 const TRASH_PER_PASS: i64 = 500;
 
 impl BlobStore for SqliteStore {
-    async fn create_blob(
-        &self,
-        blob: &NewBlob,
-        defaults: &DefaultLimits,
-        limits: BlobLimits,
-    ) -> ApiResult<Uuid> {
+    async fn create_blob(&self, blob: &NewBlob) -> ApiResult<Uuid> {
         let now = now_ms();
         let mut tx = self.write_account(blob.account_id).await?;
         let found: bool = sqlx::query_scalar(
@@ -53,9 +48,9 @@ impl BlobStore for SqliteStore {
         .fetch_one(&mut *tx)
         .await?;
         let account = limits_from_columns(columns)?;
-        rules::check_file_size(blob.size, account.max_file_bytes(defaults))?;
+        rules::check_file_size(blob.size, account.max_file_bytes(&self.defaults))?;
         let cost = rules::blob_cost(blob.size);
-        let used_after = rules::usage_after(used, 0, cost, account.quota_bytes(defaults))?;
+        let used_after = rules::usage_after(used, 0, cost, account.quota_bytes(&self.defaults))?;
         // The disk must hold this file on top of what files already started still have to send.
         let promised: i64 = sqlx::query_scalar(
             "SELECT coalesce(sum(max(b.size - $2 * (SELECT count(*) FROM blob_chunks c
@@ -82,7 +77,7 @@ impl BlobStore for SqliteStore {
         .bind(blob.chunks() as i64)
         .bind(cost)
         .bind(now)
-        .bind(now + i64::from(limits.upload_ttl_secs) * 1000)
+        .bind(now + i64::from(self.blobs.upload_ttl_secs) * 1000)
         .execute(&mut *tx)
         .await?;
         super::set_used(&mut tx, blob.account_id, used_after).await?;
@@ -97,7 +92,6 @@ impl BlobStore for SqliteStore {
         blob_id: Uuid,
         index: u32,
         data: &[u8],
-        limits: BlobLimits,
     ) -> ApiResult<bool> {
         let now = now_ms();
         // Checked before anything is written, without the writer.
@@ -158,8 +152,8 @@ impl BlobStore for SqliteStore {
         .bind(account_id)
         .bind(sender)
         .bind(now)
-        .bind(i64::from(limits.max_upload_secs) * 1000)
-        .bind(now + i64::from(limits.upload_ttl_secs) * 1000)
+        .bind(i64::from(self.blobs.max_upload_secs) * 1000)
+        .bind(now + i64::from(self.blobs.upload_ttl_secs) * 1000)
         .fetch_optional(&mut *tx)
         .await?;
         let Some((chunks, complete, stored)) = state else {
@@ -174,7 +168,7 @@ impl BlobStore for SqliteStore {
         if complete {
             sqlx::query("UPDATE blobs SET complete = 1, expires_at = $2 WHERE id = $1")
                 .bind(blob_id)
-                .bind(now + i64::from(limits.ttl_secs) * 1000)
+                .bind(now + i64::from(self.blobs.ttl_secs) * 1000)
                 .execute(&mut *tx)
                 .await?;
         }

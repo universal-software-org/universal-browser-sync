@@ -133,7 +133,6 @@ pub async fn upload_records(
         device_id: auth.device_id,
         collection: &name,
         if_unmodified_since,
-        defaults: &state.settings.limits.account_defaults,
     };
     let committed = state.store.upload_records(upload, batch).await?;
     let modified = state.publish(committed).await;

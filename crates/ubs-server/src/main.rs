@@ -170,8 +170,40 @@ enum StoreKind {
     Remote,
 }
 
+/// What accounts without limits of their own get. The store applies them, so the process that holds the database takes these:
+/// `serve` with the SQLite store, or `store-serve`.
+#[derive(clap::Args)]
+struct AccountDefaultArgs {
+    /// Default storage quota per account, in MiB.
+    #[arg(long, env = "UBS_QUOTA_MIB", default_value = "2048", value_parser = parse_quota_mib)]
+    quota_mib: i64,
+    /// Collections accounts may not grow unless set per account, comma-separated.
+    #[arg(long, env = "UBS_DENY_COLLECTIONS", value_delimiter = ',')]
+    deny_collections: Vec<String>,
+    /// The longest a record is kept unless set per account, in days.
+    #[arg(long, env = "UBS_RETENTION_DAYS", default_value = "90", value_parser = parse_retention_days)]
+    retention_days: u32,
+    /// The largest file a device may send unless set per account, in MiB (at most 2048).
+    /// 0 turns sending files off. Files waiting for their device count against the quota.
+    #[arg(long, env = "UBS_MAX_FILE_MIB", default_value = "1024", value_parser = parse_file_mib)]
+    max_file_mib: i64,
+}
+
+impl AccountDefaultArgs {
+    fn limits(&self) -> anyhow::Result<DefaultLimits> {
+        Ok(DefaultLimits {
+            quota_bytes: self.quota_mib * 1024 * 1024,
+            denied_collections: parse_collections(&self.deny_collections.join(","))?,
+            retention_days: self.retention_days,
+            max_file_bytes: self.max_file_mib * 1024 * 1024,
+        })
+    }
+}
+
 #[derive(clap::Args)]
 struct StoreServeArgs {
+    #[command(flatten)]
+    account_defaults: AccountDefaultArgs,
     #[arg(long, env = "UBS_DATABASE", default_value = DEFAULT_DATABASE)]
     database: PathBuf,
     #[arg(long, env = "UBS_STORE_BIND", default_value = "127.0.0.1:8090")]
@@ -232,19 +264,8 @@ struct ServeArgs {
         hide_env_values = true
     )]
     invite_codes: Vec<String>,
-    /// Default storage quota per account, in MiB.
-    #[arg(long, env = "UBS_QUOTA_MIB", default_value = "2048", value_parser = parse_quota_mib)]
-    quota_mib: i64,
-    /// Collections accounts may not grow unless set per account, comma-separated.
-    #[arg(long, env = "UBS_DENY_COLLECTIONS", value_delimiter = ',')]
-    deny_collections: Vec<String>,
-    /// The longest a record is kept unless set per account, in days.
-    #[arg(long, env = "UBS_RETENTION_DAYS", default_value = "90", value_parser = parse_retention_days)]
-    retention_days: u32,
-    /// The largest file a device may send unless set per account, in MiB (at most 2048).
-    /// 0 turns sending files off. Files waiting for their device count against the quota.
-    #[arg(long, env = "UBS_MAX_FILE_MIB", default_value = "1024", value_parser = parse_file_mib)]
-    max_file_mib: i64,
+    #[command(flatten)]
+    account_defaults: AccountDefaultArgs,
     /// Trust X-Forwarded-For for client IPs. Only behind a reverse proxy that sets it.
     #[arg(long, env = "UBS_TRUST_PROXY")]
     trust_proxy: bool,
@@ -575,6 +596,7 @@ async fn serve_store(args: StoreServeArgs) -> anyhow::Result<()> {
         &args.database,
         args.db_readers,
         args.min_free_mib * 1024 * 1024,
+        args.account_defaults.limits()?,
     )
     .await?;
     warn_about_disk(&store, None);
@@ -629,18 +651,18 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         (_, false) => tracing::warn!("UBS_INVITE_CODES is ignored unless UBS_REGISTRATION=invite"),
         (_, true) => {}
     }
-    if args.max_file_mib > args.quota_mib {
+    if args.account_defaults.max_file_mib > args.account_defaults.quota_mib {
         tracing::warn!(
-            max_file_mib = args.max_file_mib,
-            quota_mib = args.quota_mib,
+            max_file_mib = args.account_defaults.max_file_mib,
+            quota_mib = args.account_defaults.quota_mib,
             "UBS_MAX_FILE_MIB is more than UBS_QUOTA_MIB: files waiting for their device count \
              against the quota, so the largest ones can't be sent unless an account's quota is raised"
         );
     }
     if args.registration == Registration::Open && args.file_mib_per_sec == 0 {
         tracing::warn!(
-            quota_mib = args.quota_mib,
-            max_file_mib = args.max_file_mib,
+            quota_mib = args.account_defaults.quota_mib,
+            max_file_mib = args.account_defaults.max_file_mib,
             "anyone who can reach this server can sign up, with limits meant for a private one: \
              set UBS_REGISTRATION=invite or closed, or see \"Running a hosted service\" in docs/self-hosting.md"
         );
@@ -652,9 +674,13 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
                 &args.database,
                 args.db_readers,
                 args.min_free_mib * 1024 * 1024,
+                args.account_defaults.limits()?,
             )
             .await?;
-            warn_about_disk(&store, Some(args.quota_mib as u64 * 1024 * 1024));
+            warn_about_disk(
+                &store,
+                Some(args.account_defaults.quota_mib as u64 * 1024 * 1024),
+            );
             store
         }
         StoreKind::Remote => {
@@ -680,12 +706,6 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         server_secret: args.server_secret.into_bytes(),
         registration: args.registration,
         limits: Limits {
-            account_defaults: DefaultLimits {
-                quota_bytes: args.quota_mib * 1024 * 1024,
-                denied_collections: parse_collections(&args.deny_collections.join(","))?,
-                retention_days: args.retention_days,
-                max_file_bytes: args.max_file_mib * 1024 * 1024,
-            },
             rates: RateConfig {
                 auth_requests_per_minute: args.auth_rate_per_min,
                 requests_per_minute: args.rate_per_min,

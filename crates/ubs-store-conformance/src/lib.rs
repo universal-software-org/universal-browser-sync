@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use ubs_proto::PushMessage;
 use ubs_store_proto::client::StoreClient;
 use ubs_store_proto::wire::{Published, call};
-use ubs_store_proto::{AccountLimits, LimitChange, LimitsChange, StoreError, rules};
+use ubs_store_proto::{DefaultLimits, LimitChange, LimitsChange, StoreError, rules};
 use uuid::Uuid;
 
 mod fixtures;
@@ -272,7 +272,7 @@ async fn quotas(t: &Tester) -> Outcome {
     t.put(&a, "history", vec![record("a", 10)], None).await?;
     let (used, limits) = t.ok(call::Usage { account_id: a.id }).await?.value;
     ensure!(
-        limits.quota_bytes == Some(2_000) && used > 10 && used < 1_000,
+        limits.quota_bytes == 2_000 && used > 10 && used < 1_000,
         "usage {used} of {limits:?}"
     );
     Ok(())
@@ -332,15 +332,21 @@ async fn account_limits(t: &Tester) -> Outcome {
         "a 30-day TTL under 1-day retention expires after {kept} ms"
     );
     let (_, limits) = t.ok(call::Usage { account_id: a.id }).await?.value;
+    let other = t.signup().await?;
+    let (_, base) = t
+        .ok(call::Usage {
+            account_id: other.id,
+        })
+        .await?
+        .value;
     ensure!(
         limits
-            == AccountLimits {
-                quota_bytes: None,
-                denied_collections: Some(vec!["history".into()]),
-                retention_days: Some(1),
-                max_file_bytes: None,
+            == DefaultLimits {
+                denied_collections: vec!["history".into()],
+                retention_days: 1,
+                ..base.clone()
             },
-        "limits read back as {limits:?}"
+        "limits read back as {limits:?}, over defaults of {base:?}"
     );
     // Keep leaves a limit alone; Default goes back to the server's.
     t.ok(set(LimitsChange {
@@ -350,7 +356,7 @@ async fn account_limits(t: &Tester) -> Outcome {
     .await?;
     let (_, limits) = t.ok(call::Usage { account_id: a.id }).await?.value;
     ensure!(
-        limits.denied_collections.is_none() && limits.retention_days == Some(1),
+        limits.denied_collections == base.denied_collections && limits.retention_days == 1,
         "after resetting one limit: {limits:?}"
     );
     t.put(&a, "history", vec![record("new", 10)], None).await?;
@@ -403,7 +409,6 @@ async fn commands(t: &Tester) -> Outcome {
             sender: a.device,
             target,
             payload: vec![9; 40],
-            limits: limits(),
         })
         .await?;
     ensure!(
@@ -413,13 +418,7 @@ async fn commands(t: &Tester) -> Outcome {
         "sending produced {:?}",
         sent.events
     );
-    let listed = t
-        .ok(call::ListCommands {
-            device_id: target,
-            limit: 10,
-        })
-        .await?
-        .value;
+    let listed = t.ok(call::ListCommands { device_id: target }).await?.value;
     ensure!(
         listed.len() == 1 && listed[0].payload == vec![9; 40],
         "listed {listed:?}"
@@ -450,7 +449,6 @@ async fn commands(t: &Tester) -> Outcome {
             sender: a.device,
             target: Uuid::new_v4(),
             payload: vec![1],
-            limits: limits(),
         },
         StoreError::NotFound,
     )
@@ -539,15 +537,20 @@ async fn files(t: &Tester) -> Outcome {
         StoreError::NotFound,
     )
     .await?;
+    let set = |change| call::SetLimits {
+        login: a.login.clone(),
+        change,
+    };
+    t.ok(set(LimitsChange {
+        max_file_bytes: LimitChange::Set(MAX_FILE_BYTES),
+        ..Default::default()
+    }))
+    .await?;
     t.fails(
         Tester::new_blob(&a, target, MAX_FILE_BYTES as u64 + 1),
         StoreError::FileTooLarge,
     )
     .await?;
-    let set = |change| call::SetLimits {
-        login: a.login.clone(),
-        change,
-    };
     t.ok(set(LimitsChange {
         max_file_bytes: LimitChange::Set(0),
         ..Default::default()

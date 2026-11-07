@@ -39,13 +39,7 @@ pub async fn send(
 
     let committed = state
         .store
-        .send_command(
-            auth.account_id,
-            auth.device_id,
-            target,
-            &upload.payload,
-            limits.commands(),
-        )
+        .send_command(auth.account_id, auth.device_id, target, &upload.payload)
         .await?;
     let id = state.publish(committed).await;
     crate::metrics::Metrics::inc(&state.metrics.commands_sent, 1);
@@ -62,11 +56,7 @@ pub async fn list(
     State(state): State<AppState>,
     auth: DeviceAuth,
 ) -> ApiResult<Cbor<Vec<Command>>> {
-    state
-        .store
-        .list_commands(auth.device_id, state.settings.limits.max_pending_commands)
-        .await
-        .map(Cbor)
+    state.store.list_commands(auth.device_id).await.map(Cbor)
 }
 
 /// Acknowledges (deletes) a command once the device has handled it.

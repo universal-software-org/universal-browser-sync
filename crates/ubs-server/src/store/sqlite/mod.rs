@@ -23,6 +23,30 @@ pub use open::{files_dir, lock_path, migrator};
 /// How many devices an account may have unless [`SqliteStore::set_max_devices`] says otherwise.
 pub const DEFAULT_MAX_DEVICES: i64 = 50;
 
+/// What accounts without their own limits get unless [`SqliteStore::set_default_limits`] says otherwise.
+pub fn default_account_limits() -> crate::store::DefaultLimits {
+    crate::store::DefaultLimits {
+        quota_bytes: 2048 * 1024 * 1024,
+        denied_collections: vec![],
+        retention_days: 90,
+        max_file_bytes: 1024 * 1024 * 1024,
+    }
+}
+
+/// What a device's command queue holds unless [`SqliteStore::set_command_limits`] says otherwise.
+pub const DEFAULT_COMMAND_LIMITS: crate::store::CommandLimits = crate::store::CommandLimits {
+    max_pending_commands: 200,
+    max_pending_command_bytes: 8 * 1024 * 1024,
+    command_ttl_secs: 14 * 24 * 3600,
+};
+
+/// How long files may take unless [`SqliteStore::set_blob_limits`] says otherwise.
+pub const DEFAULT_BLOB_LIMITS: crate::store::BlobLimits = crate::store::BlobLimits {
+    upload_ttl_secs: 3600,
+    max_upload_secs: 24 * 3600,
+    ttl_secs: 7 * 24 * 3600,
+};
+
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
@@ -46,6 +70,12 @@ pub struct SqliteStore {
     files: blob_files::BlobFiles,
     /// Devices an account may have; the store applies it, so it is not asked on every call.
     max_devices: i64,
+    /// A device's queue of commands, set with [`SqliteStore::set_command_limits`].
+    commands: crate::store::CommandLimits,
+    /// The limits of accounts without their own, set with [`SqliteStore::set_default_limits`].
+    defaults: crate::store::DefaultLimits,
+    /// How long files take to upload and wait for their device, set with [`SqliteStore::set_blob_limits`].
+    blobs: crate::store::BlobLimits,
     /// A serving process's shared lock on [`lock_path`], held while it runs.
     _serving: Option<Arc<File>>,
     /// A serving process's free disk space, which writes that add data check
@@ -54,6 +84,21 @@ pub struct SqliteStore {
 }
 
 impl SqliteStore {
+    /// Sets the limits of accounts that have none of their own.
+    pub fn set_default_limits(&mut self, defaults: crate::store::DefaultLimits) {
+        self.defaults = defaults;
+    }
+
+    /// Sets the limits on a device's queue of commands.
+    pub fn set_command_limits(&mut self, limits: crate::store::CommandLimits) {
+        self.commands = limits;
+    }
+
+    /// Sets how long a file may take to upload, and then wait for its device.
+    pub fn set_blob_limits(&mut self, limits: crate::store::BlobLimits) {
+        self.blobs = limits;
+    }
+
     /// Sets how many devices an account may have.
     pub fn set_max_devices(&mut self, max: i64) {
         self.max_devices = max;

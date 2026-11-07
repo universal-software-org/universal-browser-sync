@@ -106,7 +106,7 @@ methods! {
         ) -> Uuid;
         write delete_account = DeleteAccount(account_id: Uuid) -> ();
         read account_keys = AccountKeys(account_id: Uuid) -> AccountKeys;
-        read usage = Usage(account_id: Uuid) -> (i64, AccountLimits);
+        read usage = Usage(account_id: Uuid) -> (i64, DefaultLimits);
         read auth_hash = AuthHash(account_id: Uuid) -> String;
         write change_passphrase = ChangePassphrase(
             account_id: Uuid,
@@ -157,26 +157,22 @@ methods! {
             account_id: Uuid,
             sender: Uuid,
             target: Uuid,
-            payload: &[u8],
-            limits: CommandLimits
+            payload: &[u8]
         ) -> Uuid;
-        read list_commands = ListCommands(device_id: Uuid, limit: i64) -> Vec<Command>;
+        read list_commands = ListCommands(device_id: Uuid) -> Vec<Command>;
         read ack_command = AckCommand(account_id: Uuid, device_id: Uuid, id: Uuid) -> bool;
     }
 
     BlobStore {
         read create_blob = CreateBlob(
-            blob: &NewBlob,
-            defaults: &DefaultLimits,
-            limits: BlobLimits
+            blob: &NewBlob
         ) -> Uuid;
         read put_blob_chunk = PutBlobChunk(
             account_id: Uuid,
             sender: Uuid,
             blob_id: Uuid,
             index: u32,
-            data: &[u8],
-            limits: BlobLimits
+            data: &[u8]
         ) -> bool;
         read get_blob_chunk = GetBlobChunk(device_id: Uuid, blob_id: Uuid, index: u32) -> Option<serde_bytes::ByteBuf>;
         read delete_blob = DeleteBlob(account_id: Uuid, device_id: Uuid, blob_id: Uuid) -> bool;

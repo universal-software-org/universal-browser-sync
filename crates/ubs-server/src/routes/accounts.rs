@@ -265,13 +265,12 @@ pub async fn usage(
     auth: DeviceAuth,
 ) -> ApiResult<Json<ubs_proto::AccountUsage>> {
     let (used_bytes, limits) = state.store.usage(auth.account_id).await?;
-    let defaults = &state.settings.limits.account_defaults;
     Ok(Json(ubs_proto::AccountUsage {
         used_bytes,
-        quota_bytes: limits.quota_bytes(defaults),
-        denied_collections: limits.denied_collections(defaults).to_vec(),
-        retention_days: limits.retention_days(defaults),
-        max_file_bytes: limits.max_file_bytes(defaults),
+        quota_bytes: limits.quota_bytes,
+        denied_collections: limits.denied_collections,
+        retention_days: limits.retention_days,
+        max_file_bytes: limits.max_file_bytes,
     }))
 }
 

@@ -113,7 +113,6 @@ impl RecordStore for SqliteStore {
             device_id,
             collection,
             if_unmodified_since,
-            defaults,
         } = upload;
         let now = now_ms();
         // A batch that only deletes frees space, so it goes through on a full disk.
@@ -161,7 +160,7 @@ impl RecordStore for SqliteStore {
         let limits = limits_from_columns((quota, denied, retention, max_file))?;
         let added = rules::batch_cost(&batch);
         rules::check_collection(
-            limits.denied_collections(defaults),
+            limits.denied_collections(&self.defaults),
             collection,
             replaced,
             added,
@@ -172,8 +171,9 @@ impl RecordStore for SqliteStore {
         if if_unmodified_since.is_some_and(|since| since != collection_last.unwrap_or(0)) {
             return Err(ApiError::PreconditionFailed);
         }
-        let used_after = rules::usage_after(used, replaced, added, limits.quota_bytes(defaults))?;
-        let retention_days = limits.retention_days(defaults);
+        let used_after =
+            rules::usage_after(used, replaced, added, limits.quota_bytes(&self.defaults))?;
+        let retention_days = limits.retention_days(&self.defaults);
         for r in &mut batch {
             r.ttl_secs = rules::clamp_ttl(r.ttl_secs, retention_days);
         }

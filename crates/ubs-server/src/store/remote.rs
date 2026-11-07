@@ -8,9 +8,7 @@ use serde_bytes::ByteBuf;
 use ubs_proto::{NewPassphrase, RecordOrder, RecordUpload};
 use ubs_store_proto::client::{CallError, StoreClient};
 use ubs_store_proto::wire::{self, Method};
-use ubs_store_proto::{
-    AccountExport, BlobLimits, CommandLimits, Committed, DefaultLimits, LimitsChange, NewBlob,
-};
+use ubs_store_proto::{AccountExport, Committed, LimitsChange, NewBlob};
 use uuid::Uuid;
 
 use super::{NewAccount, Upload};
@@ -85,24 +83,9 @@ macro_rules! cloned {
     )*};
 }
 
-cloned!(
-    NewBlob,
-    DefaultLimits,
-    NewPassphrase,
-    AccountExport,
-    LimitsChange
-);
+cloned!(NewBlob, NewPassphrase, AccountExport, LimitsChange);
 
-copied!(
-    Uuid,
-    i64,
-    u32,
-    bool,
-    Option<i64>,
-    RecordOrder,
-    CommandLimits,
-    BlobLimits
-);
+copied!(Uuid, i64, u32, bool, Option<i64>, RecordOrder);
 
 impl<'a> Wire<'a> for &'a str {
     type Owned = String;
@@ -193,7 +176,6 @@ impl<'a> Wire<'a> for Upload<'a> {
             device_id: self.device_id,
             collection: self.collection.to_owned(),
             if_unmodified_since: self.if_unmodified_since,
-            defaults: DefaultLimits::clone(self.defaults),
         }
     }
     fn from_wire(owned: &'a mut wire::Upload) -> Self {
@@ -202,7 +184,6 @@ impl<'a> Wire<'a> for Upload<'a> {
             device_id: owned.device_id,
             collection: &owned.collection,
             if_unmodified_since: owned.if_unmodified_since,
-            defaults: &owned.defaults,
         }
     }
 }

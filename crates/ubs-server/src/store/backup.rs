@@ -316,7 +316,9 @@ mod tests {
     async fn restore_refuses_while_a_server_runs() {
         let dir = temp_dir("restore-running");
         let (path, backup) = database_and_backup(&dir, 2).await;
-        let server = Store::open_to_serve(&path, 1, 0).await.unwrap();
+        let server = Store::open_to_serve(&path, 1, 0, crate::store::default_account_limits())
+            .await
+            .unwrap();
 
         let err = restore(&path, &backup).await.err().unwrap();
         assert!(err.to_string().contains("stop it first"), "{err:#}");

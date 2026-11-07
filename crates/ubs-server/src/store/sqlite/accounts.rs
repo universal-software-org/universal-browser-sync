@@ -6,7 +6,7 @@ use super::{SqliteStore, limit_columns, limits_from_columns};
 use crate::error::{ApiError, ApiResult};
 use crate::push::Event;
 use crate::routes::now_ms;
-use crate::store::{AccountLimits, AccountStore, Committed, LoginRow, NewAccount, RecoveryRow};
+use crate::store::{AccountStore, Committed, DefaultLimits, LoginRow, NewAccount, RecoveryRow};
 
 /// Whether an invite code is unused and unexpired. `signup` runs the same statement inside its write transaction, so a concurrent signup
 /// with the same code finds it used.
@@ -157,7 +157,7 @@ impl AccountStore for SqliteStore {
         account_keys(&self.reader, account_id).await
     }
 
-    async fn usage(&self, account_id: Uuid) -> ApiResult<(i64, AccountLimits)> {
+    async fn usage(&self, account_id: Uuid) -> ApiResult<(i64, DefaultLimits)> {
         #[derive(sqlx::FromRow)]
         struct Usage {
             used_bytes: i64,
@@ -180,7 +180,16 @@ impl AccountStore for SqliteStore {
             row.retention_days,
             row.max_file_bytes,
         ))?;
-        Ok((row.used_bytes, limits))
+        let defaults = &self.defaults;
+        Ok((
+            row.used_bytes,
+            DefaultLimits {
+                quota_bytes: limits.quota_bytes(defaults),
+                denied_collections: limits.denied_collections(defaults).to_vec(),
+                retention_days: limits.retention_days(defaults),
+                max_file_bytes: limits.max_file_bytes(defaults),
+            },
+        ))
     }
 
     async fn auth_hash(&self, account_id: Uuid) -> ApiResult<String> {

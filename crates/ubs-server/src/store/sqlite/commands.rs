@@ -5,7 +5,6 @@ use super::SqliteStore;
 use crate::error::{ApiError, ApiResult};
 use crate::push::Event;
 use crate::routes::now_ms;
-use crate::store::CommandLimits;
 use crate::store::{CommandStore, Committed};
 
 impl CommandStore for SqliteStore {
@@ -15,7 +14,6 @@ impl CommandStore for SqliteStore {
         sender: Uuid,
         target: Uuid,
         payload: &[u8],
-        limits: CommandLimits,
     ) -> ApiResult<Committed<Uuid>> {
         let now = now_ms();
         self.check_disk(payload.len() as u64)?;
@@ -39,13 +37,13 @@ impl CommandStore for SqliteStore {
         .bind(now)
         .fetch_one(&mut *tx)
         .await?;
-        if pending >= limits.max_pending_commands {
+        if pending >= self.commands.max_pending_commands {
             return Err(ApiError::Conflict(
                 "too_many_commands",
                 "the target device has too many pending commands".into(),
             ));
         }
-        if pending_bytes + payload.len() as i64 > limits.max_pending_command_bytes {
+        if pending_bytes + payload.len() as i64 > self.commands.max_pending_command_bytes {
             return Err(ApiError::Conflict(
                 "too_many_commands",
                 "the account has too many pending commands".into(),
@@ -63,7 +61,7 @@ impl CommandStore for SqliteStore {
         .bind(sender)
         .bind(payload)
         .bind(now)
-        .bind(now + i64::from(limits.command_ttl_secs) * 1000)
+        .bind(now + i64::from(self.commands.command_ttl_secs) * 1000)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -78,7 +76,7 @@ impl CommandStore for SqliteStore {
         })
     }
 
-    async fn list_commands(&self, device_id: Uuid, limit: i64) -> ApiResult<Vec<Command>> {
+    async fn list_commands(&self, device_id: Uuid) -> ApiResult<Vec<Command>> {
         let rows: Vec<(Uuid, Uuid, i64, Vec<u8>)> = sqlx::query_as(
             "SELECT id, sender_device, created_at, payload
              FROM commands WHERE target_device = $1 AND expires_at > $2
@@ -86,7 +84,7 @@ impl CommandStore for SqliteStore {
         )
         .bind(device_id)
         .bind(now_ms())
-        .bind(limit)
+        .bind(self.commands.max_pending_commands)
         .fetch_all(&self.reader)
         .await?;
         Ok(rows

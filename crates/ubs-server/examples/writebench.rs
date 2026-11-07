@@ -39,16 +39,17 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let _ = std::fs::remove_dir_all(&cli.dir);
     std::fs::create_dir_all(&cli.dir)?;
-    let store = Store::connect(cli.dir.join("ubs.db"), 8).await?;
+    let mut sqlite = ubs_server::store::SqliteStore::connect(cli.dir.join("ubs.db"), 8).await?;
+    sqlite.set_default_limits(ubs_server::store::DefaultLimits {
+        quota_bytes: 1 << 40,
+        ..ubs_server::store::default_account_limits()
+    });
+    let store = Store::Sqlite(sqlite);
     let settings = Settings {
         cell: "c1".into(),
         server_secret: b"bench-secret-bench-secret-bench-secret".to_vec(),
         registration: Registration::Open,
         limits: Limits {
-            account_defaults: ubs_server::store::DefaultLimits {
-                quota_bytes: 1 << 40,
-                ..Limits::default().account_defaults
-            },
             rates: RateConfig {
                 auth_requests_per_minute: 1_000_000,
                 requests_per_minute: 100_000_000,
