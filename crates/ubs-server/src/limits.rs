@@ -175,6 +175,25 @@ pub async fn settle_attempt(store: &Store, key: &str, wrong_guess: bool) {
     }
 }
 
+/// Runs a credential check under the throttle: reserves an attempt under `key`, runs `check`, and settles the attempt (only a result for
+/// which `is_wrong_guess` is true keeps it).
+pub async fn guarded<T, Fut>(
+    state: &AppState,
+    guess: Guess,
+    key: &str,
+    check: Fut,
+    is_wrong_guess: impl FnOnce(&T) -> bool,
+) -> Result<T, ApiError>
+where
+    Fut: std::future::Future<Output = Result<T, ApiError>>,
+{
+    take_attempt(state, guess, key).await?;
+    let checked = check.await;
+    let wrong = matches!(&checked, Ok(value) if is_wrong_guess(value));
+    settle_attempt(&state.store, key, wrong).await;
+    checked
+}
+
 /// A push connection's slot while it authenticates; the slot is given back
 /// when this drops. Shared through the request's extensions, hence `Arc`.
 #[derive(Clone)]

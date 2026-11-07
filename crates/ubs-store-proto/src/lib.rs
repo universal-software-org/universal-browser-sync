@@ -4,6 +4,7 @@
 //!
 //! - [`export`]: an account as one value, for moving it between backends.
 //! - [`rules`]: timestamps and quotas.
+//! - [`throttle`]: the attempt counter servers sharing a store count together.
 //! - [`wire`]: one request per storage operation, sent as CBOR to
 //!   `POST /store/v1/{name}`, and the stream of push events at
 //!   `GET /store/v1/events`.
@@ -14,6 +15,7 @@
 
 pub mod export;
 pub mod rules;
+pub mod throttle;
 pub mod wire;
 
 #[cfg(feature = "client")]

@@ -2,6 +2,7 @@ mod accounts;
 mod blobs;
 mod commands;
 mod devices;
+mod misc;
 mod pairing;
 mod records;
 mod validate;
@@ -12,6 +13,7 @@ use axum::routing::get;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
+pub(crate) use misc::{healthz, pair_help};
 pub use validate::{validate_collection, validate_deniable};
 
 use crate::config::Registration;

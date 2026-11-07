@@ -1,0 +1,125 @@
+//! The attempt throttle shared by every server on a store: failed logins per login, wrong invite codes overall.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// How long a throttle counts attempts before starting over.
+pub const THROTTLE_WINDOW: Duration = Duration::from_secs(60);
+/// Bound on tracked keys, so a flood of made-up logins can't grow the map without limit.
+pub const THROTTLE_MAX_KEYS: usize = 100_000;
+/// When the map is full of live windows, this many of the oldest are dropped at once,
+/// so the cost of finding them is spread over many new keys.
+const THROTTLE_EVICT: usize = THROTTLE_MAX_KEYS / 10;
+
+/// Counts attempts per key (a login, an account, invite codes as a whole) in
+/// fixed one-minute windows. It lives with the store, so every server sharing
+/// the store counts together: guesses spread over servers and addresses still
+/// meet one limit.
+///
+/// A key is tracked whether or not the login behind it exists, so the throttle
+/// reveals nothing about which accounts do. The cost is that someone can keep a
+/// victim's login throttled by failing on purpose.
+#[derive(Default)]
+pub struct Throttle {
+    attempts: Mutex<HashMap<String, (u32, Instant)>>,
+}
+
+impl Throttle {
+    /// Reserves an attempt for `key`, or answers false once the window's `max`
+    /// are used up. Counting here, before the slow check, is what stops parallel
+    /// guesses from all passing a check that only looks at earlier failures.
+    /// An attempt that succeeds is returned through [`give_back`](Self::give_back).
+    pub fn take(&self, key: &str, max: u32) -> bool {
+        let mut map = self.attempts.lock().expect("throttle lock");
+        if map.len() >= THROTTLE_MAX_KEYS && !map.contains_key(key) {
+            map.retain(|_, (_, since)| since.elapsed() < THROTTLE_WINDOW);
+            if map.len() >= THROTTLE_MAX_KEYS {
+                // Full of live windows: a flood. Refusing new keys would lock out
+                // every real user and sign-up, so forget the oldest windows instead.
+                // That gives a flooder back a few guesses per hundred thousand
+                // requests, nothing more.
+                let mut started: Vec<Instant> = map.values().map(|(_, since)| *since).collect();
+                let (_, cutoff, _) = started.select_nth_unstable(THROTTLE_EVICT);
+                let cutoff = *cutoff;
+                map.retain(|_, (_, since)| *since > cutoff);
+            }
+        }
+        let entry = map.entry(key.to_owned()).or_insert((0, Instant::now()));
+        if entry.1.elapsed() >= THROTTLE_WINDOW {
+            *entry = (0, Instant::now());
+        }
+        if entry.0 >= max.max(1) {
+            return false;
+        }
+        entry.0 += 1;
+        true
+    }
+
+    /// Returns one attempt that succeeded, so only failures count.
+    pub fn give_back(&self, key: &str) {
+        let mut map = self.attempts.lock().expect("throttle lock");
+        if let Some(entry) = map.get_mut(key) {
+            entry.0 = entry.0.saturating_sub(1);
+        }
+    }
+
+    /// Forgets keys whose window has passed; called periodically.
+    pub fn prune(&self) {
+        self.attempts
+            .lock()
+            .expect("throttle lock")
+            .retain(|_, (_, since)| since.elapsed() < THROTTLE_WINDOW);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Moves every window of `t` a minute into the past.
+    fn age(t: &Throttle) {
+        for (_, since) in t.attempts.lock().unwrap().values_mut() {
+            *since = since
+                .checked_sub(THROTTLE_WINDOW)
+                .expect("uptime over a minute");
+        }
+    }
+
+    #[test]
+    fn throttle_counts_attempts_per_key() {
+        let t = Throttle::default();
+        for _ in 0..3 {
+            assert!(t.take("a", 3));
+        }
+        assert!(!t.take("a", 3));
+        assert!(t.take("b", 3), "other keys are unaffected");
+        // A success returns its own attempt, not the failures before it.
+        t.give_back("a");
+        assert!(t.take("a", 3));
+        assert!(!t.take("a", 3));
+        // A new window starts after a minute.
+        age(&t);
+        assert!(t.take("a", 3));
+    }
+
+    #[test]
+    fn a_flood_of_keys_neither_grows_the_map_nor_locks_anyone_out() {
+        let t = Throttle::default();
+        for i in 0..THROTTLE_MAX_KEYS {
+            assert!(t.take(&format!("login:bot{i}"), 3));
+        }
+        // New keys still get their attempts; the oldest windows make room.
+        assert!(t.take("invite", 3));
+        assert!(t.take("login:someone", 3));
+        let map = t.attempts.lock().unwrap();
+        assert!(map.len() <= THROTTLE_MAX_KEYS);
+        assert!(map.len() > THROTTLE_MAX_KEYS - THROTTLE_EVICT - 2);
+        assert!(map.contains_key("invite") && !map.contains_key("login:bot0"));
+        drop(map);
+        // Once the window has passed, pruning frees the space.
+        age(&t);
+        t.prune();
+        assert!(t.attempts.lock().unwrap().is_empty());
+    }
+}

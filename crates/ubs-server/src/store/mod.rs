@@ -428,7 +428,7 @@ pub trait MoveStore {
 }
 
 /// Attempt counters shared by every server on the store (see
-/// [`rules::Throttle`]): failed logins per login, wrong invite codes overall.
+/// [`throttle::Throttle`]): failed logins per login, wrong invite codes overall.
 pub trait ThrottleStore {
     /// Reserves an attempt under `key`; false once `max` are used this minute.
     fn throttle_take(&self, key: &str, max: u32) -> impl Future<Output = ApiResult<bool>> + Send;

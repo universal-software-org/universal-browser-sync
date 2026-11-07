@@ -31,7 +31,7 @@ use uuid::Uuid;
 
 use crate::disk::Disk;
 use crate::error::{ApiError, ApiResult};
-use crate::store::{AccountLimits, OpsStore, rules};
+use crate::store::{AccountLimits, OpsStore};
 
 /// The database's migrations. Ones it doesn't know are left alone: migrations
 /// are additive, so a server rolled back a release still runs on a database a
@@ -52,7 +52,7 @@ pub struct SqliteStore {
     reader: SqlitePool,
     /// Kept in memory: `store-serve` is the one process in front of the
     /// database, so every server sharing it counts here. A restart forgets them.
-    throttle: Arc<rules::Throttle>,
+    throttle: Arc<ubs_store_proto::throttle::Throttle>,
     /// Where the chunks of files in transit are kept: `<database>-files`.
     files: Arc<Path>,
     /// A serving process's shared lock on [`lock_path`], held while it runs.

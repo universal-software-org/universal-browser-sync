@@ -26,15 +26,13 @@ pub mod version;
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, header};
 use axum::routing::get;
 use axum::{Router, middleware};
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 use utoipa::OpenApi;
 use utoipa::openapi::security::{Http, HttpAuthScheme, SecurityScheme};
-
-use crate::store::OpsStore;
 
 pub use config::Settings;
 pub use serve::serve;
@@ -127,15 +125,28 @@ fn describe_responses(openapi: &mut utoipa::openapi::OpenApi) {
     }
 }
 
-/// Builds the router and the OpenAPI document describing it.
-pub fn app(state: AppState) -> (Router, utoipa::openapi::OpenApi) {
+/// The versioned API's routes and the OpenAPI document describing them, built in one place.
+fn api() -> (Router<AppState>, utoipa::openapi::OpenApi) {
     let (router, mut openapi) = utoipa_axum::router::OpenApiRouter::with_openapi(ApiDoc::openapi())
         .nest("/v1", routes::v1())
         .split_for_parts();
     describe_responses(&mut openapi);
+    (router, openapi)
+}
+
+/// Builds the router and the OpenAPI document describing it.
+pub fn app(state: AppState) -> (Router, utoipa::openapi::OpenApi) {
+    let (router, openapi) = api();
     let router = router
-        .route("/healthz", get(healthz))
-        .route("/pair", get(pair_help))
+        .route("/healthz", get(routes::healthz))
+        .route("/pair", get(routes::pair_help));
+    (middleware_stack(router, state), openapi)
+}
+
+/// The layers every request passes through, outermost last: the rate limit sees a request first, then the client-version check, the idle
+/// body timeout, and (when enabled) the metrics, and the body size limit and response headers come last. The order matters.
+fn middleware_stack(router: Router<AppState>, state: AppState) -> Router {
+    let router = router
         .layer(middleware::from_fn_with_state(
             state.clone(),
             body_idle_timeout,
@@ -153,7 +164,7 @@ pub fn app(state: AppState) -> (Router, utoipa::openapi::OpenApi) {
     } else {
         router
     };
-    let router = router
+    router
         .layer(DefaultBodyLimit::max(
             state.settings.limits.max_request_bytes,
         ))
@@ -168,8 +179,7 @@ pub fn app(state: AppState) -> (Router, utoipa::openapi::OpenApi) {
             HeaderValue::from_static("nosniff"),
         ))
         .layer(TraceLayer::new_for_http())
-        .with_state(state);
-    (router, openapi)
+        .with_state(state)
 }
 
 /// Cuts off a request body that stops sending (`Limits::request_body_idle_timeout`);
@@ -192,48 +202,9 @@ pub fn metrics_app(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Liveness and database reachability, for load balancers and orchestrators.
-/// Pairing links point here (`/pair#CODE`). The code after `#` never reaches the
-/// server; this page only tells someone who opened the link in a plain browser
-/// where to use it.
-async fn pair_help() -> impl axum::response::IntoResponse {
-    // The only HTML the server serves: no scripts, and never inside a frame.
-    let csp = (
-        header::CONTENT_SECURITY_POLICY,
-        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
-    );
-    (
-        [csp],
-        axum::response::Html(concat!(
-            "<!doctype html><meta charset=utf-8>",
-            "<meta name=viewport content=\"width=device-width,initial-scale=1\">",
-            "<title>Pair a device</title>",
-            "<body style=\"font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:2rem auto;padding:0 1rem\">",
-            "<h1>Pair a device</h1>",
-            "<p>This code adds a browser to a Universal Browser Sync account. ",
-            "In the browser you want to add, open the extension's settings, choose ",
-            "<b>Pair with a device</b> and scan the code again from there.</p>",
-            "<p>If you didn't expect to see this, close the page.</p>"
-        )),
-    )
-}
-
-async fn healthz(State(state): State<AppState>) -> (StatusCode, &'static str) {
-    if state.store.ping().await {
-        (StatusCode::OK, "ok")
-    } else {
-        (StatusCode::SERVICE_UNAVAILABLE, "database unavailable")
-    }
-}
-
+/// The OpenAPI document alone, for `openapi` on the command line and the client generator.
 pub fn openapi() -> utoipa::openapi::OpenApi {
-    let mut openapi =
-        utoipa_axum::router::OpenApiRouter::<AppState>::with_openapi(ApiDoc::openapi())
-            .nest("/v1", routes::v1())
-            .split_for_parts()
-            .1;
-    describe_responses(&mut openapi);
-    openapi
+    api().1
 }
 
 #[cfg(test)]

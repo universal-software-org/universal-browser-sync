@@ -565,7 +565,7 @@ pub mod call {
         StartSyncEpoch = "start_sync_epoch" { restored: bool } -> bool;
         StartAccountEpoch = "start_account_epoch" { login: String } -> bool;
 
-        // ---- throttles (see `rules::Throttle`) ----
+        // ---- throttles (see `throttle::Throttle`) ----
         /// Reserves an attempt under `key`; false once `max` are used this minute.
         ThrottleTake = "throttle_take" { key: String, max: u32 } -> bool;
         /// Returns an attempt that succeeded, so only failures count against `key`.

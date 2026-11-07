@@ -209,23 +209,21 @@ pub async fn login(
         return Err(ApiError::bad_request("auth_key has the wrong length"));
     }
     let throttle_key = format!("login:{login}");
-    limits::take_attempt(&state, Guess::Login, &throttle_key).await?;
-    let checked = async {
-        let row = state.store.login_lookup(&login).await?;
-        let stored_hash = row.as_ref().map(|r| r.auth_hash.clone());
-        Ok::<_, ApiError>((
-            password::verify_auth_key(req.auth_key, stored_hash).await?,
-            row,
-        ))
-    }
-    .await;
-    limits::settle_attempt(
-        &state.store,
+    let (verified, row) = limits::guarded(
+        &state,
+        Guess::Login,
         &throttle_key,
-        matches!(checked, Ok((false, _))),
+        async {
+            let row = state.store.login_lookup(&login).await?;
+            let stored_hash = row.as_ref().map(|r| r.auth_hash.clone());
+            Ok::<_, ApiError>((
+                password::verify_auth_key(req.auth_key, stored_hash).await?,
+                row,
+            ))
+        },
+        |(verified, _)| !verified,
     )
-    .await;
-    let (verified, row) = checked?;
+    .await?;
     if !verified {
         return Err(ApiError::InvalidCredentials);
     }
@@ -296,14 +294,18 @@ async fn verify_current(state: &AppState, account_id: Uuid, auth_key: Vec<u8>) -
         return Err(ApiError::bad_request("auth_key has the wrong length"));
     }
     let throttle_key = format!("account:{account_id}");
-    limits::take_attempt(state, Guess::Passphrase, &throttle_key).await?;
-    let checked = async {
-        let stored = state.store.auth_hash(account_id).await?;
-        password::verify_auth_key(auth_key, Some(stored)).await
-    }
-    .await;
-    limits::settle_attempt(&state.store, &throttle_key, matches!(checked, Ok(false))).await;
-    if !checked? {
+    let verified = limits::guarded(
+        state,
+        Guess::Passphrase,
+        &throttle_key,
+        async {
+            let stored = state.store.auth_hash(account_id).await?;
+            password::verify_auth_key(auth_key, Some(stored)).await
+        },
+        |verified| !verified,
+    )
+    .await?;
+    if !verified {
         return Err(ApiError::InvalidCredentials);
     }
     Ok(())
@@ -349,20 +351,18 @@ async fn verify_recovery(
         ));
     }
     let throttle_key = format!("recover:{login}");
-    limits::take_attempt(state, Guess::Recovery, &throttle_key).await?;
-    let checked = async {
-        let row = state.store.recovery_lookup(login).await?;
-        let stored = row.as_ref().map(|r| r.recovery_auth_hash.clone());
-        Ok::<_, ApiError>((password::verify_auth_key(key, stored).await?, row))
-    }
-    .await;
-    limits::settle_attempt(
-        &state.store,
+    let (verified, row) = limits::guarded(
+        state,
+        Guess::Recovery,
         &throttle_key,
-        matches!(checked, Ok((false, _))),
+        async {
+            let row = state.store.recovery_lookup(login).await?;
+            let stored = row.as_ref().map(|r| r.recovery_auth_hash.clone());
+            Ok::<_, ApiError>((password::verify_auth_key(key, stored).await?, row))
+        },
+        |(verified, _)| !verified,
     )
-    .await;
-    let (verified, row) = checked?;
+    .await?;
     if !verified {
         return Err(ApiError::InvalidCredentials);
     }
