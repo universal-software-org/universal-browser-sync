@@ -19,7 +19,7 @@ import type { AnnouncedFiles } from '@/lib/file-handover';
 import type { Handlers } from '@/lib/messages';
 import {
   type ShareEntry,
-  type ShareStatus,
+  CANCELLABLE_STATUSES,
   receiveFilesItem,
   shareHistoryItem,
   waitingFilesItem,
@@ -64,8 +64,6 @@ const FILE_NOTIFICATION_PREFIX = 'ubs-file:';
 const CHANGE_DEBOUNCE_MS = 1_000;
 /** A received file saved from the page keeps its inbox copy this long, in case Firefox is still reading it. */
 const SAVED_FILE_KEPT_MS = 10 * 60 * 1000;
-/** Sent files the other device hasn't got yet, which can still be cancelled. */
-const CANCELLABLE = new Set<ShareStatus>(['queued', 'waiting', 'sending', 'failed', 'sent']);
 /** Tries a send cut off for passing reasons gets to carry on by itself before it waits for Retry. */
 const MAX_FILE_SEND_TRIES = 5;
 /** How long a page may take between putting files in the outbox and asking for them to be sent. */
@@ -456,7 +454,8 @@ export class Controller {
       },
       cancelFileSend: async ({ id }) => {
         const entry = await this.history.find(id);
-        if (entry?.direction !== 'sent' || entry.kind !== 'file' || !CANCELLABLE.has(entry.status)) return {};
+        if (entry?.direction !== 'sent' || entry.kind !== 'file' || !CANCELLABLE_STATUSES.includes(entry.status))
+          return {};
         // First, so an upload under way neither carries on nor reports failing when its blob goes.
         if (entry.status === 'waiting' || entry.status === 'sending') this.cancelled.add(id);
         const blobId = entry.blobId ?? (await uploadState(id))?.blobId;

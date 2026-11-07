@@ -10,7 +10,15 @@ import { browser } from 'wxt/browser';
 import { addToOutbox, inboxFile } from '@/lib/file-store';
 import { handOverFiles } from '@/lib/file-handover';
 import { send } from '@/lib/messages';
-import { type ShareEntry, type ShareStatus, accountLimitsItem, devicesItem, shareHistoryItem } from '@/lib/page-state';
+import {
+  type ShareEntry,
+  accountLimitsItem,
+  canCancel,
+  canDiscard,
+  canRetry,
+  devicesItem,
+  shareHistoryItem,
+} from '@/lib/page-state';
 import { useAsync, useBusy, useStorageItem } from '@/ui/hooks';
 import { PageLink } from '@/ui/page-link';
 import { fileLimit, formatSize } from '@/ui/size';
@@ -216,7 +224,7 @@ function Row({ entry: e, now }: { entry: ShareEntry; now: number }) {
       </div>
       <div class="share-status">
         <span class={failed ? 'error' : 'muted'}>{`${kind} · ${statusText(e)}`}</span>
-        {e.direction === 'sent' && e.kind === 'file' && e.status === 'failed' && !e.noFile && (
+        {canRetry(e) && (
           <button
             class="link"
             onClick={() => void run(() => send('sendFiles', { deviceId: e.deviceId, fileIds: [e.id] }).then(() => {}))}
@@ -224,13 +232,13 @@ function Row({ entry: e, now }: { entry: ShareEntry; now: number }) {
             Retry
           </button>
         )}
-        {e.direction === 'sent' && e.kind === 'file' && CANCELLABLE.includes(e.status) && !e.noFile && (
+        {canCancel(e) && (
           <button class="link" onClick={() => void run(() => send('cancelFileSend', { id: e.id }).then(() => {}))}>
             Cancel
           </button>
         )}
         {e.direction === 'received' && e.chunks !== undefined && <SaveFile entry={e} />}
-        {e.direction === 'received' && e.chunks !== undefined && e.status === 'received' && (
+        {canDiscard(e) && (
           <button class="link" onClick={() => void run(() => send('discardReceivedFile', { id: e.id }).then(() => {}))}>
             Discard
           </button>
@@ -284,9 +292,6 @@ function SaveFile({ entry }: { entry: ShareEntry }) {
     </a>
   );
 }
-
-/** Sent files the other device hasn't got yet: cancelling deletes them from the server. */
-const CANCELLABLE: ShareStatus[] = ['queued', 'waiting', 'sending', 'failed', 'sent'];
 
 function statusText(e: ShareEntry): string {
   const name = e.deviceName;

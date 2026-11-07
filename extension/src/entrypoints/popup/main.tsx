@@ -18,26 +18,15 @@ import {
 } from '@/lib/page-state';
 import { BrandTitle, Form, SignOutNotice } from '@/ui/components';
 import { DataViews } from '@/ui/data-views';
+import { readLocal, writeLocal } from '@/ui/local-setting';
 import { errorMessage, useAsync, useBusy, useStorageItem } from '@/ui/hooks';
 import { pickerClosesPage } from '@/ui/page-link';
 import { timeAgo, useNow } from '@/ui/time';
 
 /** The popup reopens on the tab it was left on. */
 const VIEW_KEY = 'popupView';
-function loadView(): string | null {
-  try {
-    return localStorage.getItem(VIEW_KEY);
-  } catch {
-    return null;
-  }
-}
-function saveView(view: string): void {
-  try {
-    localStorage.setItem(VIEW_KEY, view);
-  } catch {
-    // Not remembered; the popup opens on Open tabs.
-  }
-}
+const loadView = () => readLocal(VIEW_KEY);
+const saveView = (view: string) => writeLocal(VIEW_KEY, view);
 
 const openSettings = () => void browser.runtime.openOptionsPage().then(() => window.close());
 

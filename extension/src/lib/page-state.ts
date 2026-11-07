@@ -129,6 +129,17 @@ export interface ShareEntry {
   error?: string;
 }
 
+/** Sent files the other device hasn't got yet: cancelling deletes them from the server. */
+export const CANCELLABLE_STATUSES: readonly ShareStatus[] = ['queued', 'waiting', 'sending', 'failed', 'sent'];
+
+/** Which actions a row of the share history offers (the UI shows the buttons, the background checks the same). */
+export const canRetry = (e: ShareEntry): boolean =>
+  e.direction === 'sent' && e.kind === 'file' && e.status === 'failed' && !e.noFile;
+export const canCancel = (e: ShareEntry): boolean =>
+  e.direction === 'sent' && e.kind === 'file' && CANCELLABLE_STATUSES.includes(e.status) && !e.noFile;
+export const canDiscard = (e: ShareEntry): boolean =>
+  e.direction === 'received' && e.chunks !== undefined && e.status === 'received';
+
 /**
  * Newest first. In session storage, so the list lasts until the browser closes and never reaches
  * the disk. Written only by the background (`sync/share-history.ts`).

@@ -13,6 +13,7 @@ import { send } from '@/lib/messages';
 import { devicesItem } from '@/lib/page-state';
 import { Tabs } from '@/ui/components';
 import { errorMessage, useAsync, useStorageItem } from '@/ui/hooks';
+import { readLocal, writeLocal } from '@/ui/local-setting';
 import { PageLink, openInTab } from '@/ui/page-link';
 import { Shared } from '@/ui/shared';
 import { timeAgo, useNow } from '@/ui/time';
@@ -92,18 +93,12 @@ export function DataViews(props: DataViewsProps) {
 const COLLAPSED_KEY = 'collapsedDevices';
 function loadCollapsed(): Set<string> {
   try {
-    return new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? '[]') as string[]);
+    return new Set(JSON.parse(readLocal(COLLAPSED_KEY) ?? '[]') as string[]);
   } catch {
     return new Set();
   }
 }
-function saveCollapsed(ids: Set<string>): void {
-  try {
-    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...ids]));
-  } catch {
-    // Not remembered; the list still works.
-  }
-}
+const saveCollapsed = (ids: Set<string>) => writeLocal(COLLAPSED_KEY, JSON.stringify([...ids]));
 
 /** A site's icon, or a letter badge when it has none or cannot be loaded. */
 function SiteIcon({ url, favIconUrl }: { url: string; favIconUrl?: string }) {
