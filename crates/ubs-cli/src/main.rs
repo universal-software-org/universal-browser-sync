@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand};
 
 mod run;
 mod session_file;
-use session_file::{device, load, save};
+use session_file::{SessionFile, device};
 use ubs_client::{Client, Session};
 use ubs_proto::DeviceMeta;
 
@@ -137,20 +137,20 @@ fn secret(var: &str, what: &str) -> anyhow::Result<String> {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let file = &cli.session;
+    let file = &SessionFile(cli.session);
     match cli.command {
         Command::Signup { server, login } => {
             let passphrase = secret("UBS_PASSPHRASE", "Passphrase")?;
             let (session, recovery) =
                 Session::signup(Client::new(&server), &login, &passphrase, device()).await?;
             println!("Recovery key (store it somewhere safe, it is shown once):\n{recovery}");
-            save(file, &server, &session)?;
+            file.save(&server, &session)?;
         }
         Command::Login { server, login } => {
             let passphrase = secret("UBS_PASSPHRASE", "Passphrase")?;
             let session =
                 Session::login(Client::new(&server), &login, &passphrase, device()).await?;
-            save(file, &server, &session)?;
+            file.save(&server, &session)?;
         }
         Command::Recover { server, login } => {
             let recovery_key = secret("UBS_RECOVERY_KEY", "Recovery key")?;
@@ -164,40 +164,40 @@ async fn main() -> anyhow::Result<()> {
             )
             .await?;
             println!("Recovered; the passphrase is now the one you gave.");
-            save(file, &server, &session)?;
+            file.save(&server, &session)?;
         }
         Command::ChangePassphrase { revoke_others } => {
             let current = secret("UBS_PASSPHRASE", "Current passphrase")?;
             let new = secret("UBS_NEW_PASSPHRASE", "New passphrase")?;
-            load(file)?
+            file.load()?
                 .change_passphrase(&current, &new, revoke_others)
                 .await?;
             println!("Passphrase changed.");
         }
-        Command::PairOffer { sas } => run::pair_offer(load(file)?, sas).await?,
+        Command::PairOffer { sas } => run::pair_offer(file.load()?, sas).await?,
         Command::PairJoin { server, code } => run::pair_join(file, server, &code).await?,
-        Command::Devices => run::devices(load(file)?).await?,
-        Command::DeviceId => println!("{}", load(file)?.device_id),
+        Command::Devices => run::devices(file.load()?).await?,
+        Command::DeviceId => println!("{}", file.load()?.device_id),
         Command::SendTab { device, url, title } => {
-            let s = load(file)?;
+            let s = file.load()?;
             let title = if title.is_empty() { url.clone() } else { title };
             println!("{}", s.send_tab(&device, &url, &title, "ubs-cli").await?.id);
         }
         Command::SendFile { device, path, mime } => {
-            run::send_file(load(file)?, &device, &path, &mime).await?
+            run::send_file(file.load()?, &device, &path, &mime).await?
         }
         Command::ReceiveFiles { enabled } => {
-            let s = load(file)?;
+            let s = file.load()?;
             let meta = DeviceMeta {
                 files: enabled,
                 ..self::device()
             };
             s.set_device_meta(&s.device_id, &meta).await?;
         }
-        Command::Commands { ack, save_to } => run::commands(load(file)?, ack, save_to).await?,
-        Command::Revoke { id } => load(file)?.client.revoke_device(&id).await?,
+        Command::Commands { ack, save_to } => run::commands(file.load()?, ack, save_to).await?,
+        Command::Revoke { id } => file.load()?.client.revoke_device(&id).await?,
         Command::Collections => {
-            for c in load(file)?.client.collections().await? {
+            for c in file.load()?.client.collections().await? {
                 println!("{}\t{}", c.name, c.last_modified);
             }
         }
@@ -207,7 +207,7 @@ async fn main() -> anyhow::Result<()> {
             data,
             raw_id,
         } => {
-            let s = load(file)?;
+            let s = file.load()?;
             let id = if raw_id {
                 natural_id
             } else {
@@ -221,7 +221,7 @@ async fn main() -> anyhow::Result<()> {
             println!("{id}\t{}", result.modified);
         }
         Command::Get { collection, since } => {
-            let pulled = load(file)?.pull(&collection, since, None).await?;
+            let pulled = file.load()?.pull(&collection, since, None).await?;
             for r in pulled.records {
                 let data = if r.deleted {
                     "<deleted>".into()

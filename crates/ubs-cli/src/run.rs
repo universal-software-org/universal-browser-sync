@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::Context;
 use ubs_client::{Client, DeviceCommand, JoinedPairing, Session, parse_pairing_link};
 
-use crate::session_file::{device, save};
+use crate::session_file::{SessionFile, device};
 
 const POLL_EVERY: Duration = Duration::from_millis(500);
 
@@ -45,7 +45,11 @@ pub async fn pair_offer(session: Session, sas: Option<String>) -> anyhow::Result
 }
 
 /// Joins the account whose pairing code or link is given, and saves the session.
-pub async fn pair_join(file: &PathBuf, server: Option<String>, code: &str) -> anyhow::Result<()> {
+pub async fn pair_join(
+    file: &SessionFile,
+    server: Option<String>,
+    code: &str,
+) -> anyhow::Result<()> {
     let (linked, code) = parse_pairing_link(code)?;
     let server = server
         .as_deref()
@@ -70,7 +74,7 @@ pub async fn pair_join(file: &PathBuf, server: Option<String>, code: &str) -> an
         tokio::time::sleep(POLL_EVERY).await;
     };
     println!("Paired.");
-    save(file, &server, &session)?;
+    file.save(&server, &session)?;
     Ok(())
 }
 

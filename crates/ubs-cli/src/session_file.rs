@@ -27,7 +27,20 @@ pub(crate) fn device() -> DeviceMeta {
     }
 }
 
-pub(crate) fn save(path: &PathBuf, server: &str, s: &Session) -> anyhow::Result<()> {
+/// The session file's place, with the two things done to it.
+pub(crate) struct SessionFile(pub(crate) PathBuf);
+
+impl SessionFile {
+    pub(crate) fn save(&self, server: &str, s: &Session) -> anyhow::Result<()> {
+        save(&self.0, server, s)
+    }
+
+    pub(crate) fn load(&self) -> anyhow::Result<Session> {
+        load(&self.0)
+    }
+}
+
+fn save(path: &PathBuf, server: &str, s: &Session) -> anyhow::Result<()> {
     let saved = SavedSession {
         server: server.into(),
         login: s.login.clone(),
@@ -62,7 +75,7 @@ fn write_private(path: &PathBuf, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(crate) fn load(path: &PathBuf) -> anyhow::Result<Session> {
+fn load(path: &PathBuf) -> anyhow::Result<Session> {
     let saved: SavedSession =
         serde_json::from_slice(&std::fs::read(path).context("no session; run signup or login")?)?;
     Ok(Session {
