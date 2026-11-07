@@ -5,6 +5,7 @@
 //! cleanup (which frees space) or a backup can't run. Quotas are per account
 //! and may add up to more than the disk; this is what keeps them honest.
 
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
@@ -40,12 +41,14 @@ impl Disk {
     /// Reads the free space again every [`REFRESH`] until the last other handle is dropped.
     pub fn spawn_refresh(self: &Arc<Self>) {
         let disk: Weak<Disk> = Arc::downgrade(self);
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(REFRESH);
-            loop {
-                tick.tick().await;
-                let Some(disk) = disk.upgrade() else { return };
-                disk.refresh();
+        crate::periodic::spawn(Duration::ZERO, REFRESH, move || {
+            let alive = disk.upgrade().map(|d| d.refresh()).is_some();
+            async move {
+                if alive {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
             }
         });
     }

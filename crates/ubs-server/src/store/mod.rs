@@ -16,6 +16,7 @@
 pub mod backup;
 mod methods;
 mod remote;
+pub mod restore;
 mod sqlite;
 
 use std::path::Path;

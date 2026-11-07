@@ -16,6 +16,7 @@ pub mod maintenance;
 pub mod metrics;
 pub mod metrics_view;
 pub mod password;
+pub mod periodic;
 pub mod private_file;
 pub mod push;
 pub mod routes;

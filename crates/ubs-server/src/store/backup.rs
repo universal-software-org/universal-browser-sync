@@ -4,18 +4,16 @@
 //! backup: a server started on a restored one gives every account a new sync
 //! epoch, and devices upload what the backup lacks.
 //!
-//! [`restore`] puts one back, while no server runs on the database.
+//! [`restore`](super::restore::restore) puts one back, while no server runs on the database.
 
-use std::fs::{File, TryLockError};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Context;
-use sqlx::Connection;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
-use super::{Store, lock_path};
+use super::Store;
 use crate::metrics::Metrics;
 
 const PREFIX: &str = "ubs-";
@@ -24,20 +22,19 @@ const SUFFIX: &str = ".db";
 /// Backs up into `dir` at start (unless the newest backup is younger than `every`) and then
 /// every `every`, keeping the newest `keep`.
 pub fn spawn(store: Store, dir: PathBuf, every: Duration, keep: usize, metrics: Arc<Metrics>) {
-    tokio::spawn(async move {
-        let newest = newest(&dir);
-        if let Some((at, bytes)) = newest {
-            metrics.backed_up(at, bytes);
-        }
-        // A restart soon after a backup must not take another: a crash loop would
-        // otherwise replace every older backup with copies of the current state.
-        let first = match newest.and_then(|(at, _)| at.elapsed().ok()) {
-            Some(age) if age < every => every - age,
-            _ => Duration::ZERO,
-        };
-        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + first, every);
-        loop {
-            tick.tick().await;
+    let newest = newest(&dir);
+    if let Some((at, bytes)) = newest {
+        metrics.backed_up(at, bytes);
+    }
+    // A restart soon after a backup must not take another: a crash loop would
+    // otherwise replace every older backup with copies of the current state.
+    let first = match newest.and_then(|(at, _)| at.elapsed().ok()) {
+        Some(age) if age < every => every - age,
+        _ => Duration::ZERO,
+    };
+    crate::periodic::spawn(first, every, move || {
+        let (store, dir, metrics) = (store.clone(), dir.clone(), metrics.clone());
+        async move {
             match run(&store, &dir, keep).await {
                 Ok(path) => {
                     let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
@@ -49,6 +46,7 @@ pub fn spawn(store: Store, dir: PathBuf, every: Duration, keep: usize, metrics: 
                     tracing::warn!(error = format!("{e:#}"), "backup failed");
                 }
             }
+            ControlFlow::Continue(())
         }
     });
 }
@@ -93,7 +91,7 @@ pub async fn run(store: &Store, dir: &Path, keep: usize) -> anyhow::Result<PathB
 
 /// Creates the empty file the copy is written into, readable only by its owner from the start:
 /// it holds logins and wrapped keys. (`VACUUM INTO` accepts an empty existing file.)
-fn create_private(path: &Path) -> std::io::Result<()> {
+pub(super) fn create_private(path: &Path) -> std::io::Result<()> {
     crate::private_file::create_new(path).map(drop)
 }
 
@@ -123,123 +121,6 @@ pub fn resolve(dir: Option<&Path>, which: &str) -> anyhow::Result<PathBuf> {
                 dir.display()
             )
         })
-}
-
-/// What [`restore`] did.
-pub struct Restored {
-    /// Where the database that was replaced now is, if there was one.
-    pub previous: Option<PathBuf>,
-}
-
-/// Replaces the database at `database` with a copy of `source`, which must
-/// be a UBS database. Refuses while a server runs on it (one holds a lock on
-/// [`lock_path`]). The database it replaces is renamed aside, not deleted.
-///
-/// The copy is marked as a backup whether or not `source` was, so a server
-/// started on it gives every account a new sync epoch.
-pub async fn restore(database: &Path, source: &Path) -> anyhow::Result<Restored> {
-    let lock_path = lock_path(database);
-    let lock =
-        File::create(&lock_path).with_context(|| format!("creating {}", lock_path.display()))?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => anyhow::bail!(
-            "a server is running on {} (it holds {}): stop it first",
-            database.display(),
-            lock_path.display()
-        ),
-        Err(TryLockError::Error(e)) => {
-            return Err(e).with_context(|| format!("locking {}", lock_path.display()));
-        }
-    }
-
-    let tmp = with_suffix(database, ".restoring");
-    let prepared = prepare(source, &tmp).await;
-    if prepared.is_err() {
-        for leftover in [
-            tmp.clone(),
-            with_suffix(&tmp, "-wal"),
-            with_suffix(&tmp, "-shm"),
-        ] {
-            let _ = std::fs::remove_file(leftover);
-        }
-    }
-    prepared?;
-
-    let previous = if database.exists() {
-        let aside = with_suffix(
-            database,
-            &format!(".before-restore-{}", timestamp(SystemTime::now())),
-        );
-        std::fs::rename(database, &aside)
-            .with_context(|| format!("moving {} aside", database.display()))?;
-        // The log goes with it, so the pair still opens with all it held. If
-        // it can't, the database goes back: apart, the log's last writes are
-        // lost, and beside the restored copy it would corrupt it.
-        let wal = with_suffix(database, "-wal");
-        if wal.exists()
-            && let Err(e) = std::fs::rename(&wal, with_suffix(&aside, "-wal"))
-        {
-            let _ = std::fs::rename(&aside, database);
-            return Err(e).with_context(|| format!("moving {} aside", wal.display()));
-        }
-        Some(aside)
-    } else {
-        None
-    };
-    let _ = std::fs::remove_file(with_suffix(database, "-shm"));
-    if let Err(e) = std::fs::rename(&tmp, database) {
-        // Put back what was moved aside, so the server starts as it was.
-        if let Some(aside) = &previous {
-            let _ = std::fs::rename(with_suffix(aside, "-wal"), with_suffix(database, "-wal"));
-            let _ = std::fs::rename(aside, database);
-        }
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("moving the copy to {}", database.display()));
-    }
-    Ok(Restored { previous })
-}
-
-/// Copies `source` to `tmp`, checks it is a UBS database and marks it as a
-/// backup.
-async fn prepare(source: &Path, tmp: &Path) -> anyhow::Result<()> {
-    let _ = std::fs::remove_file(tmp);
-    create_private(tmp).with_context(|| format!("creating {}", tmp.display()))?;
-    let mut from = File::open(source).with_context(|| format!("opening {}", source.display()))?;
-    let mut to = std::fs::OpenOptions::new().write(true).open(tmp)?;
-    std::io::copy(&mut from, &mut to)
-        .with_context(|| format!("copying {} to {}", source.display(), tmp.display()))?;
-    drop(to);
-
-    // Checked on the copy, so the source is only ever read.
-    let not_ubs = || format!("{} is not a UBS database", source.display());
-    let mut copy = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(tmp))
-        .await
-        .with_context(not_ubs)?;
-    let check: String = sqlx::query_scalar("PRAGMA quick_check")
-        .fetch_one(&mut copy)
-        .await
-        .with_context(not_ubs)?;
-    anyhow::ensure!(check == "ok", "{} is damaged: {check}", source.display());
-    let marker: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'restore_marker'",
-    )
-    .fetch_one(&mut copy)
-    .await?;
-    anyhow::ensure!(marker == 1, not_ubs());
-    sqlx::query("DELETE FROM restore_marker")
-        .execute(&mut copy)
-        .await?;
-    copy.close().await?;
-    File::open(tmp)?.sync_all()?;
-    Ok(())
-}
-
-/// `path` with `suffix` added to its file name.
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(suffix);
-    name.into()
 }
 
 /// When the backup at `path` was taken, from its name: `2026-10-27 04:00:00 UTC`.
@@ -294,7 +175,7 @@ fn prune(dir: &Path, keep: usize) -> anyhow::Result<()> {
 }
 
 /// `YYYYMMDDTHHMMSSZ`, as the old pg_dump job named its dumps.
-fn timestamp(at: SystemTime) -> String {
+pub(super) fn timestamp(at: SystemTime) -> String {
     let secs = at
         .duration_since(SystemTime::UNIX_EPOCH)
         .expect("clock after 1970")
@@ -326,8 +207,11 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::restore::{restore, with_suffix};
     use super::*;
     use crate::store::SqliteStore;
+    use sqlx::Connection;
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ubs-{name}-{}", uuid::Uuid::new_v4()));

@@ -1,6 +1,7 @@
 //! Background cleanup: expired records, commands and pairing channels, and
 //! very old tombstones.
 
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use crate::AppState;
@@ -14,10 +15,9 @@ pub use crate::store::PurgeReport;
 pub const TOMBSTONE_RETENTION_DAYS: i32 = 90;
 
 pub fn spawn(state: AppState, every: Duration) {
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(every);
-        loop {
-            tick.tick().await;
+    crate::periodic::spawn(Duration::ZERO, every, move || {
+        let state = state.clone();
+        async move {
             match purge(&state.store).await {
                 Ok(r) => {
                     state.metrics.purged(&r);
@@ -31,6 +31,7 @@ pub fn spawn(state: AppState, every: Duration) {
                 }
             }
             state.limits.prune();
+            ControlFlow::Continue(())
         }
     });
 }

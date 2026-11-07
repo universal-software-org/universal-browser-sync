@@ -377,7 +377,7 @@ async fn run_backup(
         }
         BackupCommand::Restore { backup: which } => {
             let source = backup::resolve(dir, &which)?;
-            let restored = backup::restore(database, &source).await?;
+            let restored = ubs_server::store::restore::restore(database, &source).await?;
             println!("restored {} to {}", source.display(), database.display());
             if let Some(previous) = restored.previous {
                 println!(
