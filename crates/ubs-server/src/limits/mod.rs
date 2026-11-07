@@ -54,15 +54,15 @@ impl RateLimits {
     pub fn new(limits: &Limits) -> Arc<Self> {
         let nonzero = |n: u32| NonZeroU32::new(n.max(1)).expect("nonzero");
         let quota = |n: u32| Quota::per_minute(nonzero(n));
-        let file_chunks = NonZeroU32::new(limits.file_mib_per_sec).map(|rate| {
+        let file_chunks = NonZeroU32::new(limits.rates.file_mib_per_sec).map(|rate| {
             RateLimiter::keyed(Quota::per_second(rate).allow_burst(nonzero(FILE_CHUNK_BURST)))
         });
         Arc::new(RateLimits {
-            auth: RateLimiter::keyed(quota(limits.auth_requests_per_minute)),
-            general: RateLimiter::keyed(quota(limits.requests_per_minute)),
-            chunks: RateLimiter::keyed(quota(limits.file_chunk_requests_per_minute)),
+            auth: RateLimiter::keyed(quota(limits.rates.auth_requests_per_minute)),
+            general: RateLimiter::keyed(quota(limits.rates.requests_per_minute)),
+            chunks: RateLimiter::keyed(quota(limits.rates.file_chunk_requests_per_minute)),
             file_chunks,
-            max_pending_push: limits.max_unauthenticated_push_per_address.max(1),
+            max_pending_push: limits.push.max_unauthenticated_push_per_address.max(1),
             pending_push: Mutex::default(),
         })
     }
@@ -226,6 +226,7 @@ pub async fn rate_limit(State(state): State<AppState>, mut req: Request, next: N
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::RateConfig;
 
     #[test]
     fn ipv6_clients_share_a_limit_per_64() {
@@ -254,7 +255,10 @@ mod tests {
     #[tokio::test]
     async fn file_chunks_wait_their_turn_per_account() {
         let limits = RateLimits::new(&Limits {
-            file_mib_per_sec: 50,
+            rates: RateConfig {
+                file_mib_per_sec: 50,
+                ..Limits::default().rates
+            },
             ..Limits::default()
         });
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
@@ -300,7 +304,10 @@ mod tests {
     #[tokio::test]
     async fn file_chunks_go_at_once_without_a_rate() {
         let limits = RateLimits::new(&Limits {
-            file_mib_per_sec: 0,
+            rates: RateConfig {
+                file_mib_per_sec: 0,
+                ..Limits::default().rates
+            },
             ..Limits::default()
         });
         let a = Uuid::new_v4();

@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
-use ubs_server::config::{Limits, Registration};
+use ubs_server::config::{Limits, RateConfig, Registration};
 use ubs_server::store::{DefaultLimits, LimitChange, LimitsChange, RemoteStore, backup};
 use ubs_server::{
     AppState, Settings, Store, admin, admin_api, auth, maintenance, metrics_view, store_serve,
@@ -686,12 +686,14 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
                 retention_days: args.retention_days,
                 max_file_bytes: args.max_file_mib * 1024 * 1024,
             },
-            auth_requests_per_minute: args.auth_rate_per_min,
-            requests_per_minute: args.rate_per_min,
-            file_chunk_requests_per_minute: args.file_chunks_per_min,
-            file_mib_per_sec: args.file_mib_per_sec,
-            login_failures_per_minute: args.login_failures_per_min,
-            invite_failures_per_minute: args.invite_failures_per_min,
+            rates: RateConfig {
+                auth_requests_per_minute: args.auth_rate_per_min,
+                requests_per_minute: args.rate_per_min,
+                file_chunk_requests_per_minute: args.file_chunks_per_min,
+                file_mib_per_sec: args.file_mib_per_sec,
+                login_failures_per_minute: args.login_failures_per_min,
+                invite_failures_per_minute: args.invite_failures_per_min,
+            },
             ..Limits::default()
         },
         trust_proxy: args.trust_proxy,

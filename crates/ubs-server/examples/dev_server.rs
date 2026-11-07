@@ -24,7 +24,7 @@
 
 use std::path::PathBuf;
 
-use ubs_server::config::{Limits, Registration};
+use ubs_server::config::{Limits, PushConfig, RateConfig, Registration};
 use ubs_server::{AppState, Settings, Store};
 
 fn env<T: std::str::FromStr>(name: &str) -> Option<T> {
@@ -60,16 +60,22 @@ async fn main() -> anyhow::Result<()> {
         registration: Registration::Open,
         // Tests sign up many accounts quickly from one address.
         limits: Limits {
-            auth_requests_per_minute: 100_000,
-            requests_per_minute: 1_000_000,
-            file_chunk_requests_per_minute: 1_000_000,
-            // Load tests connect tens of thousands of browsers from one address.
-            max_unauthenticated_push_per_address: 1_000_000,
-            // The load test paces files as a shared server would.
-            file_mib_per_sec: std::env::var("UBS_DEV_FILE_MIB_PER_SEC")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0),
+            rates: RateConfig {
+                auth_requests_per_minute: 100_000,
+                requests_per_minute: 1_000_000,
+                file_chunk_requests_per_minute: 1_000_000,
+                // The load test paces files as a shared server would.
+                file_mib_per_sec: std::env::var("UBS_DEV_FILE_MIB_PER_SEC")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0),
+                ..Limits::default().rates
+            },
+            push: PushConfig {
+                // Load tests connect tens of thousands of browsers from one address.
+                max_unauthenticated_push_per_address: 1_000_000,
+                ..Limits::default().push
+            },
             ..Limits::default()
         },
         trust_proxy: false,

@@ -206,7 +206,7 @@ async fn session(
     // Subscribe before acknowledging, so no event between "ready" and now is lost.
     let Some(mut sub) = state.hub.try_subscribe(
         auth.account_id,
-        state.settings.limits.max_push_connections_per_account,
+        state.settings.limits.push.max_push_connections_per_account,
     ) else {
         return close(socket, close_code::TOO_MANY, "too many connections").await;
     };
@@ -215,7 +215,7 @@ async fn session(
         return;
     }
 
-    let mut ping = tokio::time::interval(state.settings.limits.push_ping_interval);
+    let mut ping = tokio::time::interval(state.settings.limits.push.push_ping_interval);
     ping.tick().await;
     let mut pings = 0u32;
     let exit = loop {

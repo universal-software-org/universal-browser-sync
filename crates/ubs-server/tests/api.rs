@@ -19,7 +19,7 @@ use ubs_proto::{
     LoginRequest, NewPassphrase, PairingJoin, PairingOffer, PushMessage, RecordOrder, RecordQuery,
     RecordUpload, RecoverStartRequest, SignupRequest,
 };
-use ubs_server::config::{Limits, Registration};
+use ubs_server::config::{Limits, PushConfig, RateConfig, Registration};
 use ubs_server::store::{DefaultLimits, LimitChange, LimitsChange};
 use ubs_server::{AppState, Settings, Store};
 
@@ -214,8 +214,11 @@ fn test_settings(limits: Limits) -> Settings {
 /// Defaults, minus rate limits: tests make many requests from one address.
 fn test_limits() -> Limits {
     Limits {
-        auth_requests_per_minute: 100_000,
-        requests_per_minute: 1_000_000,
+        rates: RateConfig {
+            auth_requests_per_minute: 100_000,
+            requests_per_minute: 1_000_000,
+            ..Limits::default().rates
+        },
         ..Limits::default()
     }
 }
@@ -913,8 +916,11 @@ async fn version_handshake(dbs: &Databases) {
 
 async fn rate_limits(dbs: &Databases) {
     let limits = Limits {
-        auth_requests_per_minute: 3,
-        requests_per_minute: 1_000,
+        rates: RateConfig {
+            auth_requests_per_minute: 3,
+            requests_per_minute: 1_000,
+            ..test_limits().rates
+        },
         ..test_limits()
     };
     let srv = TestServer::start(dbs, Registration::Open, limits).await;
@@ -949,8 +955,11 @@ async fn rate_limits(dbs: &Databases) {
 /// allowance, so sending one leaves syncing's alone, and the other way round.
 async fn file_chunks_have_their_own_rate_limit(dbs: &Databases) {
     let limits = Limits {
-        requests_per_minute: 25,
-        file_chunk_requests_per_minute: 70,
+        rates: RateConfig {
+            requests_per_minute: 25,
+            file_chunk_requests_per_minute: 70,
+            ..test_limits().rates
+        },
         ..test_limits()
     };
     let srv = TestServer::start(dbs, Registration::Open, limits).await;
@@ -998,7 +1007,10 @@ async fn file_chunks_have_their_own_rate_limit(dbs: &Databases) {
 
 async fn push_connection_cap(dbs: &Databases) {
     let limits = Limits {
-        max_push_connections_per_account: 2,
+        push: PushConfig {
+            max_push_connections_per_account: 2,
+            ..test_limits().push
+        },
         ..test_limits()
     };
     let srv = TestServer::start(dbs, Registration::Open, limits).await;
@@ -1471,7 +1483,10 @@ async fn change_passphrase(dbs: &Databases) {
 
 async fn login_throttle(dbs: &Databases) {
     let limits = Limits {
-        login_failures_per_minute: 3,
+        rates: RateConfig {
+            login_failures_per_minute: 3,
+            ..test_limits().rates
+        },
         ..test_limits()
     };
     let srv = TestServer::start(dbs, Registration::Open, limits).await;
@@ -3193,7 +3208,10 @@ fn bad_request() -> (Option<u16>, String) {
 
 async fn push_rechecks_revocation(dbs: &Databases) {
     let limits = Limits {
-        push_ping_interval: std::time::Duration::from_millis(20),
+        push: PushConfig {
+            push_ping_interval: std::time::Duration::from_millis(20),
+            ..test_limits().push
+        },
         ..test_limits()
     };
     let srv = TestServer::start(dbs, Registration::Open, limits).await;
@@ -3317,8 +3335,11 @@ async fn servers_share_throttles(dbs: &Databases) {
         let settings = || Settings {
             registration,
             ..test_settings(Limits {
-                login_failures_per_minute: 3,
-                invite_failures_per_minute: 3,
+                rates: RateConfig {
+                    login_failures_per_minute: 3,
+                    invite_failures_per_minute: 3,
+                    ..test_limits().rates
+                },
                 ..test_limits()
             })
         };
@@ -3775,7 +3796,10 @@ async fn trusted_proxy(dbs: &Databases) {
     let settings = Settings {
         trust_proxy: true,
         ..test_settings(Limits {
-            auth_requests_per_minute: 2,
+            rates: RateConfig {
+                auth_requests_per_minute: 2,
+                ..test_limits().rates
+            },
             ..test_limits()
         })
     };
@@ -3893,7 +3917,10 @@ async fn permanent_invites(dbs: &Databases) {
         registration: Registration::Invite,
         invite_codes: vec![ubs_server::admin::permanent_invite_hash(SECRET, &family).unwrap()],
         ..test_settings(Limits {
-            invite_failures_per_minute: 3,
+            rates: RateConfig {
+                invite_failures_per_minute: 3,
+                ..test_limits().rates
+            },
             ..test_limits()
         })
     };
@@ -4010,7 +4037,10 @@ async fn slow_clients(dbs: &Databases) {
 
 async fn unauthenticated_push_cap(dbs: &Databases) {
     let limits = Limits {
-        max_unauthenticated_push_per_address: 2,
+        push: PushConfig {
+            max_unauthenticated_push_per_address: 2,
+            ..test_limits().push
+        },
         ..test_limits()
     };
     let srv = TestServer::start(dbs, Registration::Open, limits).await;

@@ -37,8 +37,8 @@ impl Guess {
 
     fn max(self, limits: &Limits) -> u32 {
         match self {
-            Guess::Invite => limits.invite_failures_per_minute,
-            _ => limits.login_failures_per_minute,
+            Guess::Invite => limits.rates.invite_failures_per_minute,
+            _ => limits.rates.login_failures_per_minute,
         }
     }
 }

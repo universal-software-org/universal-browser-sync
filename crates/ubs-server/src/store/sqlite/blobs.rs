@@ -85,11 +85,7 @@ impl BlobStore for SqliteStore {
         .bind(now + i64::from(limits.upload_ttl_secs) * 1000)
         .execute(&mut *tx)
         .await?;
-        sqlx::query("UPDATE accounts SET used_bytes = $2 WHERE id = $1")
-            .bind(blob.account_id)
-            .bind(used_after)
-            .execute(&mut *tx)
-            .await?;
+        super::set_used(&mut tx, blob.account_id, used_after).await?;
         tx.commit().await?;
         Ok(id)
     }

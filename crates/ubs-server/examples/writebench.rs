@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use ubs_client::{Client, Session};
 use ubs_proto::{Browser, DeviceMeta, RecordUpload};
-use ubs_server::config::{Limits, Registration};
+use ubs_server::config::{Limits, RateConfig, Registration};
 use ubs_server::{AppState, Settings, Store};
 
 #[derive(Parser)]
@@ -45,11 +45,14 @@ async fn main() -> anyhow::Result<()> {
         server_secret: b"bench-secret-bench-secret-bench-secret".to_vec(),
         registration: Registration::Open,
         limits: Limits {
-            auth_requests_per_minute: 1_000_000,
-            requests_per_minute: 100_000_000,
             account_defaults: ubs_server::store::DefaultLimits {
                 quota_bytes: 1 << 40,
                 ..Limits::default().account_defaults
+            },
+            rates: RateConfig {
+                auth_requests_per_minute: 1_000_000,
+                requests_per_minute: 100_000_000,
+                ..Limits::default().rates
             },
             ..Limits::default()
         },

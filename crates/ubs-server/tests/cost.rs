@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tracing_subscriber::layer::SubscriberExt;
 use ubs_client::{Client, Session};
 use ubs_proto::{Browser, DeviceMeta, RecordUpload};
-use ubs_server::config::{Limits, Registration};
+use ubs_server::config::{Limits, RateConfig, Registration};
 use ubs_server::{AppState, Settings, Store};
 
 /// Statements sqlx ran, from its `sqlx::query` events. Not the pragmas that
@@ -152,8 +152,11 @@ async fn serve(store: Store) -> String {
         server_secret: b"cost-secret-cost-secret-cost-secret".to_vec(),
         registration: Registration::Open,
         limits: Limits {
-            auth_requests_per_minute: 100_000,
-            requests_per_minute: 1_000_000,
+            rates: RateConfig {
+                auth_requests_per_minute: 100_000,
+                requests_per_minute: 1_000_000,
+                ..Limits::default().rates
+            },
             ..Limits::default()
         },
         trust_proxy: false,

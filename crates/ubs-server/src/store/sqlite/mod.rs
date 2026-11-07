@@ -166,6 +166,21 @@ fn limits_to_columns(limits: &AccountLimits) -> LimitColumns {
     )
 }
 
+/// Sets an account's charged storage to `used_after`, as worked out by `rules` from what it was just read as. (A record batch does this
+/// in its own statement, together with the collection's timestamp.)
+pub(super) async fn set_used(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: Uuid,
+    used_after: i64,
+) -> ApiResult<()> {
+    sqlx::query("UPDATE accounts SET used_bytes = $2 WHERE id = $1")
+        .bind(account_id)
+        .bind(used_after)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 /// Gives back storage an account was charged for what was deleted (blobs, a device's tabs record).
 pub(super) async fn refund(
     conn: &mut sqlx::SqliteConnection,
