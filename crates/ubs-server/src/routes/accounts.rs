@@ -37,21 +37,15 @@ fn normalize_login(login: &str) -> ApiResult<String> {
 }
 
 fn validate_kdf(kdf: &KdfParams) -> ApiResult<()> {
-    let alg = ubs_crypto::KdfAlg::parse(&kdf.alg)
-        .map_err(|_| ApiError::BadRequest("unsupported_kdf", "unknown KDF algorithm".into()))?;
-    ubs_crypto::KdfParams {
-        alg,
-        m_cost: kdf.m_cost,
-        t_cost: kdf.t_cost,
-        p_cost: kdf.p_cost,
-    }
-    .validate()
-    .map_err(|_| {
-        ApiError::BadRequest(
-            "weak_kdf",
-            "KDF parameters are outside the allowed range".into(),
-        )
-    })
+    ubs_crypto::KdfParams::try_from(kdf)
+        .map_err(|_| ApiError::BadRequest("unsupported_kdf", "unknown KDF algorithm".into()))?
+        .validate()
+        .map_err(|_| {
+            ApiError::BadRequest(
+                "weak_kdf",
+                "KDF parameters are outside the allowed range".into(),
+            )
+        })
 }
 
 fn validate_new_passphrase(new: &NewPassphrase) -> ApiResult<()> {

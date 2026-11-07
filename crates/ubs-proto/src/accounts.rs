@@ -15,6 +15,31 @@ pub struct KdfParams {
     pub p_cost: u32,
 }
 
+impl From<&ubs_crypto::KdfParams> for KdfParams {
+    fn from(kdf: &ubs_crypto::KdfParams) -> Self {
+        KdfParams {
+            alg: kdf.alg.as_str().into(),
+            m_cost: kdf.m_cost,
+            t_cost: kdf.t_cost,
+            p_cost: kdf.p_cost,
+        }
+    }
+}
+
+/// Fails for an algorithm name this build doesn't know.
+impl TryFrom<&KdfParams> for ubs_crypto::KdfParams {
+    type Error = ubs_crypto::Error;
+
+    fn try_from(kdf: &KdfParams) -> Result<Self, Self::Error> {
+        Ok(ubs_crypto::KdfParams {
+            alg: ubs_crypto::KdfAlg::parse(&kdf.alg)?,
+            m_cost: kdf.m_cost,
+            t_cost: kdf.t_cost,
+            p_cost: kdf.p_cost,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PreloginRequest {

@@ -5,14 +5,13 @@
 
 use std::path::PathBuf;
 
-use anyhow::Context;
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use clap::{Parser, Subcommand};
-use serde::{Deserialize, Serialize};
-use ubs_client::{Client, DeviceCommand, JoinedPairing, Session, parse_pairing_link};
-use ubs_crypto::AccountKey;
-use ubs_proto::{Browser, DeviceMeta};
+
+mod run;
+mod session_file;
+use session_file::{device, load, save};
+use ubs_client::{Client, Session};
+use ubs_proto::DeviceMeta;
 
 #[derive(Parser)]
 #[command(version, about = "Universal Browser Sync development client")]
@@ -131,73 +130,10 @@ enum Command {
     },
 }
 
-#[derive(Serialize, Deserialize)]
-struct SavedSession {
-    server: String,
-    login: String,
-    device_id: String,
-    device_token: String,
-    account_key: String,
-}
-
-fn device() -> DeviceMeta {
-    DeviceMeta {
-        name: format!("ubs-cli on {}", std::env::consts::OS),
-        browser: Browser::Other,
-        files: false,
-    }
-}
-
-fn save(path: &PathBuf, server: &str, s: &Session) -> anyhow::Result<()> {
-    let saved = SavedSession {
-        server: server.into(),
-        login: s.login.clone(),
-        device_id: s.device_id.clone(),
-        device_token: s.device_token.clone(),
-        account_key: STANDARD.encode(s.account_key.as_bytes()),
-    };
-    write_private(path, &serde_json::to_vec_pretty(&saved)?)?;
-    eprintln!(
-        "session saved to {} (contains the unlocked account key)",
-        path.display()
-    );
-    Ok(())
-}
-
-/// Writes a file only its owner can read: it holds the unlocked account key.
-fn write_private(path: &PathBuf, bytes: &[u8]) -> anyhow::Result<()> {
-    use std::io::Write as _;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-        options.mode(0o600);
-        // The mode applies only when the file is created; an existing one, made
-        // some other way, may be readable by others.
-        if path.exists() {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        }
-    }
-    options.open(path)?.write_all(bytes)?;
-    Ok(())
-}
-
-fn load(path: &PathBuf) -> anyhow::Result<Session> {
-    let saved: SavedSession =
-        serde_json::from_slice(&std::fs::read(path).context("no session; run signup or login")?)?;
-    Ok(Session {
-        client: Client::new(&saved.server).with_token(&saved.device_token),
-        login: saved.login,
-        device_id: saved.device_id,
-        device_token: saved.device_token,
-        account_key: AccountKey::from_slice(&STANDARD.decode(saved.account_key)?)?,
-    })
-}
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    let file = &cli.session;
     match cli.command {
         Command::Signup {
             server,
@@ -207,7 +143,7 @@ async fn main() -> anyhow::Result<()> {
             let (session, recovery) =
                 Session::signup(Client::new(&server), &login, &passphrase, device()).await?;
             println!("Recovery key (store it somewhere safe, it is shown once):\n{recovery}");
-            save(&cli.session, &server, &session)?;
+            save(file, &server, &session)?;
         }
         Command::Login {
             server,
@@ -216,7 +152,7 @@ async fn main() -> anyhow::Result<()> {
         } => {
             let session =
                 Session::login(Client::new(&server), &login, &passphrase, device()).await?;
-            save(&cli.session, &server, &session)?;
+            save(file, &server, &session)?;
         }
         Command::Recover {
             server,
@@ -233,189 +169,42 @@ async fn main() -> anyhow::Result<()> {
             )
             .await?;
             println!("Recovered; the passphrase is now the one you gave.");
-            save(&cli.session, &server, &session)?;
+            save(file, &server, &session)?;
         }
         Command::ChangePassphrase {
             current,
             new,
             revoke_others,
         } => {
-            load(&cli.session)?
+            load(file)?
                 .change_passphrase(&current, &new, revoke_others)
                 .await?;
             println!("Passphrase changed.");
         }
-        Command::PairOffer { sas } => {
-            let session = load(&cli.session)?;
-            let mut offer = session.offer_pairing(device()).await?;
-            println!(
-                "Pairing link: {}\nPairing code: {}",
-                offer.link(),
-                offer.code
-            );
-            while !offer.poll().await? {
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            }
-            let name = offer
-                .new_device
-                .as_ref()
-                .map_or("Unnamed device", |d| d.name.as_str());
-            println!("{name} wants to join.");
-            let typed = match sas {
-                Some(sas) => sas,
-                None => {
-                    eprint!("Enter the number it shows: ");
-                    let mut line = String::new();
-                    std::io::stdin().read_line(&mut line)?;
-                    line
-                }
-            };
-            if !offer.check_sas(&typed) {
-                offer.cancel().await?;
-                anyhow::bail!("wrong number; pairing cancelled");
-            }
-            offer.approve().await?;
-            println!("Approved.");
-        }
-        Command::PairJoin { server, code } => {
-            let (linked, code) = parse_pairing_link(&code);
-            let server = server
-                .as_deref()
-                .or(linked)
-                .context("give --server or the pairing link")?
-                .to_owned();
-            let mut pairing = JoinedPairing::join(Client::new(&server), code, device()).await?;
-            println!(
-                "Joining {}'s account from {}.",
-                pairing.offer.login, pairing.offer.device.name
-            );
-            let mut shown = false;
-            let session = loop {
-                let polled = pairing.poll().await?;
-                if !shown && let Some(sas) = pairing.sas() {
-                    println!("Enter this number on the other device: {sas}");
-                    shown = true;
-                }
-                if let Some((session, _)) = polled {
-                    break session;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            };
-            println!("Paired.");
-            save(&cli.session, &server, &session)?;
-        }
-        Command::Devices => {
-            for d in load(&cli.session)?.devices().await? {
-                let (browser, name) = d
-                    .meta
-                    .as_ref()
-                    .map_or(("?".to_string(), "Unnamed device"), |m| {
-                        (format!("{:?}", m.browser), m.name.as_str())
-                    });
-                let files = d.meta.as_ref().is_some_and(|m| m.files);
-                println!(
-                    "{}{}  {}  {}{}",
-                    if d.current { "* " } else { "  " },
-                    d.id,
-                    browser,
-                    name,
-                    if files { "  (receives files)" } else { "" }
-                );
-            }
-        }
-        Command::DeviceId => println!("{}", load(&cli.session)?.device_id),
+        Command::PairOffer { sas } => run::pair_offer(load(file)?, sas).await?,
+        Command::PairJoin { server, code } => run::pair_join(file, server, &code).await?,
+        Command::Devices => run::devices(load(file)?).await?,
+        Command::DeviceId => println!("{}", load(file)?.device_id),
         Command::SendTab { device, url, title } => {
-            let s = load(&cli.session)?;
+            let s = load(file)?;
             let title = if title.is_empty() { url.clone() } else { title };
             println!("{}", s.send_tab(&device, &url, &title, "ubs-cli").await?.id);
         }
         Command::SendFile { device, path, mime } => {
-            let s = load(&cli.session)?;
-            let accepts = s
-                .devices()
-                .await?
-                .into_iter()
-                .any(|d| d.id == device && d.meta.is_some_and(|m| m.files));
-            anyhow::ensure!(accepts, "that device doesn't accept files");
-            let name = path
-                .file_name()
-                .context("not a file")?
-                .to_string_lossy()
-                .into_owned();
-            let file = tokio::fs::File::open(&path).await?;
-            let size = file.metadata().await?.len();
-            let reader = tokio::io::BufReader::new(file);
-            println!(
-                "{}",
-                s.send_file(&device, &name, &mime, size, reader, "ubs-cli")
-                    .await?
-                    .id
-            );
+            run::send_file(load(file)?, &device, &path, &mime).await?
         }
         Command::ReceiveFiles { enabled } => {
-            let s = load(&cli.session)?;
+            let s = load(file)?;
             let meta = DeviceMeta {
                 files: enabled,
-                ..device()
+                ..self::device()
             };
             s.set_device_meta(&s.device_id, &meta).await?;
         }
-        Command::Commands { ack, save_to } => {
-            let s = load(&cli.session)?;
-            for (command, opened) in s.receive_commands().await? {
-                match opened {
-                    Ok(DeviceCommand::OpenTab(tab)) => println!(
-                        "{}\t{}\t{}\t{}",
-                        command.id, tab.sender_name, tab.url, tab.title
-                    ),
-                    Ok(DeviceCommand::File(file)) => {
-                        println!(
-                            "{}\t{}\tfile\t{}\t{} bytes",
-                            command.id, file.sender_name, file.name, file.size
-                        );
-                        if let Some(dir) = &save_to {
-                            // Only the last path component: the name comes from another device.
-                            let name = std::path::Path::new(&file.name)
-                                .file_name()
-                                .context("the file has no usable name")?;
-                            // Written beside its final name, which it takes only once whole.
-                            let part = dir.join(format!(".{}.part", name.to_string_lossy()));
-                            let mut out =
-                                tokio::io::BufWriter::new(tokio::fs::File::create(&part).await?);
-                            match s.receive_file(&file, &mut out).await {
-                                Ok(()) => {
-                                    out.into_inner().sync_all().await?;
-                                    tokio::fs::rename(&part, dir.join(name)).await?;
-                                }
-                                // Cancelled by the sender, or expired: nothing to save, and
-                                // acknowledging the command is all that is left.
-                                Err(e) if e.status() == Some(reqwest::StatusCode::NOT_FOUND) => {
-                                    drop(out);
-                                    let _ = tokio::fs::remove_file(&part).await;
-                                    eprintln!("{}: gone from the server, not saved", file.name);
-                                }
-                                Err(e) => {
-                                    drop(out);
-                                    let _ = tokio::fs::remove_file(&part).await;
-                                    return Err(e.into());
-                                }
-                            }
-                        }
-                    }
-                    Ok(DeviceCommand::Receipt(receipt)) => println!(
-                        "{}\t{}\treceipt\t{}\t{}",
-                        command.id, receipt.sender_name, receipt.reference, receipt.status
-                    ),
-                    Err(e) => println!("{}\t<unreadable: {e}>", command.id),
-                }
-                if ack {
-                    s.client.ack_command(&command.id).await?;
-                }
-            }
-        }
-        Command::Revoke { id } => load(&cli.session)?.client.revoke_device(&id).await?,
+        Command::Commands { ack, save_to } => run::commands(load(file)?, ack, save_to).await?,
+        Command::Revoke { id } => load(file)?.client.revoke_device(&id).await?,
         Command::Collections => {
-            for c in load(&cli.session)?.client.collections().await? {
+            for c in load(file)?.client.collections().await? {
                 println!("{}\t{}", c.name, c.last_modified);
             }
         }
@@ -425,7 +214,7 @@ async fn main() -> anyhow::Result<()> {
             data,
             raw_id,
         } => {
-            let s = load(&cli.session)?;
+            let s = load(file)?;
             let id = if raw_id {
                 natural_id
             } else {
@@ -439,7 +228,7 @@ async fn main() -> anyhow::Result<()> {
             println!("{id}\t{}", result.modified);
         }
         Command::Get { collection, since } => {
-            let pulled = load(&cli.session)?.pull(&collection, since, None).await?;
+            let pulled = load(file)?.pull(&collection, since, None).await?;
             for r in pulled.records {
                 let data = if r.deleted {
                     "<deleted>".into()
