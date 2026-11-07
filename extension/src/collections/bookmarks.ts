@@ -378,7 +378,7 @@ export class BookmarksCollection implements Collection {
     const apply = async (guid: string, match: UrlMatch) => {
       const record = staged.get(guid) ?? null;
       try {
-        const done = await this.applyOne(tree, guid, record, changedLocally.has(guid), mirror, claimed, match);
+        const done = await this.applyOne(tree, guid, record, changedLocally.has(guid), mirror, claimed, match, remote);
         if (!done) later.push(guid);
       } catch (err) {
         // e.g. a concurrent move that would put a folder inside itself. Keep
@@ -419,6 +419,7 @@ export class BookmarksCollection implements Collection {
     mirror: Map<string, BookmarkMirrorEntry>,
     claimed: Set<string>,
     byUrl: UrlMatch,
+    remote: Map<string, BookmarkRecord>,
   ): Promise<boolean> {
     const { api, store } = this.deps;
     if (isRoot(guid)) {
@@ -436,7 +437,7 @@ export class BookmarksCollection implements Collection {
 
     const parentId = await this.localParent(tree, record.parentId);
     if (!node) {
-      const local = await this.createLocal(tree, parentId, record, claimed, byUrl);
+      const local = await this.createLocal(tree, parentId, record, claimed, byUrl, remote);
       if (local === 'later') return false;
       if (local) {
         claimed.add(local.node.id);
@@ -505,6 +506,7 @@ export class BookmarksCollection implements Collection {
     record: BookmarkRecord,
     claimed: Set<string>,
     byUrl: UrlMatch,
+    remote: Map<string, BookmarkRecord>,
   ): Promise<{ node: BookmarkNode; adopted: boolean } | 'later' | undefined> {
     const twin = tree.nodes
       .get(parentId)
@@ -517,6 +519,16 @@ export class BookmarksCollection implements Collection {
           (record.type !== 'bookmark' || c.url === record.url),
       );
     if (twin) return { node: twin, adopted: true };
+    if (byUrl !== 'off' && record.type === 'folder') {
+      const renamed = this.renamedTwin(tree, parentId, record, claimed, remote);
+      if (renamed) {
+        if (renamed.title !== record.title) {
+          await this.deps.api.update(renamed.id, { title: record.title });
+          renamed.title = record.title;
+        }
+        return { node: renamed, adopted: true };
+      }
+    }
     if (byUrl !== 'off' && record.type === 'bookmark') {
       const same = [...tree.nodes.values()].find(
         (n) =>
@@ -555,6 +567,35 @@ export class BookmarksCollection implements Collection {
       console.warn('[ubs] cannot create bookmark here', err);
       return undefined;
     }
+  }
+
+  /** On a first sync, an unmapped folder in the same parent that holds the same bookmarks as the
+   *  record's folder under another title (it was renamed on the account meanwhile). Without this
+   *  the bookmarks move into a new folder and the old one stays behind, empty. Never a folder
+   *  that another record in that parent matches by title. */
+  private renamedTwin(
+    tree: LocalTree,
+    parentId: string,
+    record: Extract<BookmarkRecord, { type: 'folder' }>,
+    claimed: Set<string>,
+    remote: Map<string, BookmarkRecord>,
+  ): BookmarkNode | undefined {
+    const urlsOf = (guids: string[]) =>
+      new Set(guids.map((g) => remote.get(g)).flatMap((r) => (r?.type === 'bookmark' ? [r.url] : [])));
+    const wanted = urlsOf(record.children);
+    if (wanted.size === 0) return undefined;
+    const parentGuid = tree.guidOf.get(parentId);
+    const takenTitles = new Set<string>();
+    for (const r of remote.values()) if (r.type === 'folder' && r.parentId === parentGuid) takenTitles.add(r.title);
+    let best: BookmarkNode | undefined;
+    let bestScore = 0;
+    for (const c of tree.nodes.get(parentId)?.children ?? []) {
+      if (kindOf(c) !== 'folder' || !isSyncableNode(c) || claimed.has(c.id) || tree.guidOf.has(c.id)) continue;
+      if (takenTitles.has(c.title)) continue;
+      const score = (c.children ?? []).filter((k) => k.url !== undefined && wanted.has(k.url)).length;
+      if (score > bestScore) [best, bestScore] = [c, score];
+    }
+    return best;
   }
 
   /** Removes a node for a remote deletion, keeping descendants changed locally

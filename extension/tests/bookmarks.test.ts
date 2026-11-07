@@ -216,6 +216,25 @@ describe('bookmark sync through the real server', () => {
     await expectStable(a, b);
   });
 
+  it('matches a folder renamed on the account by its bookmarks when a device lost its sync state', async () => {
+    for (const [fa, fb] of [
+      ['chrome', 'firefox'],
+      ['chrome', 'chrome'],
+    ] as const) {
+      const { a, b } = await twoProfiles(fa, fb);
+      const f = await a.bookmarks.create({ parentId: a.bookmarks.root('toolbar'), title: 'Old' });
+      await a.bookmarks.create({ parentId: f.id, title: 'In', url: 'https://in.example/' });
+      await settle(a, b);
+      b.forget();
+      await a.bookmarks.update(f.id, { title: 'New' });
+      await settle(a, b);
+      for (const p of [a, b]) {
+        expect(p.bookmarks.shape(p.bookmarks.root('toolbar'))).toEqual([{ New: ['In <https://in.example/>'] }]);
+      }
+      await expectStable(a, b);
+    }
+  });
+
   it('propagates renames, URL edits, moves and reorders', async () => {
     const { a, b } = await twoProfiles('chrome', 'firefox');
     const bar = a.bookmarks.root('toolbar');

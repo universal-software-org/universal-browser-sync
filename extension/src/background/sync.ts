@@ -39,7 +39,7 @@ import {
   accountLimitsItem,
   lastSyncItem,
 } from '@/lib/page-state';
-import { type Collection, SyncEngine, type SyncOptions, storageCursorStore } from '@/sync/engine';
+import { type Collection, SyncEngine, type SyncOptions, storageCursorStore, whileNotSyncing } from '@/sync/engine';
 
 import { type AccountManager, type BrowserName, NotUnlockedError } from './account';
 
@@ -97,9 +97,11 @@ export class Syncer {
    * again.
    */
   async forgetHistory(): Promise<void> {
-    await this.historyStore.clearQueue();
-    await this.historyStore.clearMirror();
-    await forgetCursor('history');
+    await whileNotSyncing('history', async () => {
+      await this.historyStore.clearQueue();
+      await this.historyStore.clearMirror();
+      await forgetCursor('history');
+    });
   }
 
   /**
@@ -109,8 +111,10 @@ export class Syncer {
    * come back, and ones renamed or moved on either side appear in both versions.
    */
   async forgetBookmarks(): Promise<void> {
-    await clearBookmarkState();
-    await forgetCursor('bookmarks');
+    await whileNotSyncing('bookmarks', async () => {
+      await clearBookmarkState();
+      await forgetCursor('bookmarks');
+    });
   }
 
   /** Registers alarms and browser event listeners. Call once at background startup. */

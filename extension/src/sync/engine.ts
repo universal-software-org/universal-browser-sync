@@ -130,6 +130,13 @@ export class SyncConflictError extends Error {
 /** Syncs of the same collection take turns. */
 const locks = new KeyedSerial();
 
+/** Runs `fn` when no sync of the collection is running, and keeps syncs of it out meanwhile. For
+ *  changes to the state a sync reads and writes, such as forgetting it when the collection is
+ *  switched off: done mid-sync, they leave the sync's uploads and the cleared state disagreeing. */
+export function whileNotSyncing<T>(collection: string, fn: () => Promise<T>): Promise<T> {
+  return locks.run(`/${collection}`, fn);
+}
+
 export class SyncEngine {
   private readonly pageSize: number;
   private readonly batchSize: number;
