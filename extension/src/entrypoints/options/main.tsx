@@ -1,6 +1,9 @@
 import '@/lib/ui.css';
 import { render } from 'preact';
 
+import { initCrypto } from '@/crypto';
+
 import { App } from './App';
 
-render(<App />, document.querySelector<HTMLElement>('#app')!);
+// The pairing-link and cell rules are ubs-wasm's (see lib/pairing-link.ts), so the page starts once it is loaded.
+void initCrypto().then(() => render(<App />, document.querySelector<HTMLElement>('#app')!));

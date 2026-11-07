@@ -144,3 +144,82 @@ pub struct PairedSession {
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = Byte))]
     pub wrapped_ak: Vec<u8>,
 }
+
+/// What a pairing code's QR shows: a link to the server's `/pair` help page, with the code in the fragment so it never reaches a server.
+pub fn pairing_link(server: &str, code: &str) -> String {
+    format!("{}/pair#{code}", server.trim_end_matches('/'))
+}
+
+/// The input is shaped like a link (it starts with a scheme) but not like a pairing link.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NotAPairingLink;
+
+impl std::fmt::Display for NotAPairingLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("that is not a pairing link")
+    }
+}
+
+impl std::error::Error for NotAPairingLink {}
+
+/// Splits a scanned or pasted link into its server and code; a bare code has no server. A link is an `http(s)` server, then `/pair`,
+/// then `#` and a non-empty code. Input that starts with a scheme but is not that (`ftp://…`, `https://elsewhere/login#…`,
+/// `javascript:…`) is an error rather than a code. One implementation for the CLI and, through ubs-wasm, the extension.
+pub fn parse_pairing_link(input: &str) -> Result<(Option<&str>, &str), NotAPairingLink> {
+    let input = input.trim();
+    let scheme_len = input.find(':').filter(|&i| {
+        let scheme = &input[..i];
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+    });
+    if scheme_len.is_none() {
+        return Ok((None, input));
+    }
+    let (before, code) = input.split_once('#').ok_or(NotAPairingLink)?;
+    let server = before
+        .trim_end_matches('/')
+        .strip_suffix("/pair")
+        .ok_or(NotAPairingLink)?;
+    let has_host = server
+        .strip_prefix("https://")
+        .or_else(|| server.strip_prefix("http://"))
+        .is_some_and(|rest| !rest.is_empty());
+    if code.is_empty() || !has_host {
+        return Err(NotAPairingLink);
+    }
+    Ok((Some(server), code))
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    #[test]
+    fn links_need_an_http_server_and_a_code() {
+        assert_eq!(
+            parse_pairing_link(" https://sync.example.com/pair#AB.CD "),
+            Ok((Some("https://sync.example.com"), "AB.CD"))
+        );
+        assert_eq!(
+            parse_pairing_link("http://h:8080/base/pair#X"),
+            Ok((Some("http://h:8080/base"), "X"))
+        );
+        assert_eq!(
+            parse_pairing_link("https://h/pair/#X"),
+            Ok((Some("https://h"), "X"))
+        );
+        assert_eq!(parse_pairing_link("AB.CD"), Ok((None, "AB.CD")));
+        for bad in [
+            "ftp://h/pair#X",
+            "https://h/pair#",
+            "https://evil.example.com/login#ABC.DEF",
+            "javascript:alert(1)/pair#A.B",
+            "https://h/pair",
+        ] {
+            assert_eq!(parse_pairing_link(bad), Err(NotAPairingLink), "{bad}");
+        }
+        assert_eq!(pairing_link("https://h/", "A.B"), "https://h/pair#A.B");
+    }
+}

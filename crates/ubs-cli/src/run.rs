@@ -46,7 +46,7 @@ pub async fn pair_offer(session: Session, sas: Option<String>) -> anyhow::Result
 
 /// Joins the account whose pairing code or link is given, and saves the session.
 pub async fn pair_join(file: &PathBuf, server: Option<String>, code: &str) -> anyhow::Result<()> {
-    let (linked, code) = parse_pairing_link(code);
+    let (linked, code) = parse_pairing_link(code)?;
     let server = server
         .as_deref()
         .or(linked)

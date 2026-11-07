@@ -378,3 +378,19 @@ pub fn channel_cell(channel_id: &str) -> Option<String> {
 pub fn join_token(cell: &str, secret: &str) -> String {
     ubs_proto::cell::token(cell, secret)
 }
+
+/// The server and code of a pairing link: `[server, code]`, or `[code]` for a bare code. Throws if it looks like a link but is not one.
+#[wasm_bindgen(js_name = parsePairingLink)]
+pub fn parse_pairing_link(input: &str) -> Result<Vec<String>, JsError> {
+    match ubs_proto::pairing::parse_pairing_link(input) {
+        Ok((Some(server), code)) => Ok(vec![server.to_owned(), code.to_owned()]),
+        Ok((None, code)) => Ok(vec![code.to_owned()]),
+        Err(_) => Err(JsError::new("That is not a pairing link")),
+    }
+}
+
+/// `<server>/pair#<code>`.
+#[wasm_bindgen(js_name = pairingLink)]
+pub fn pairing_link(server: &str, code: &str) -> String {
+    ubs_proto::pairing::pairing_link(server, code)
+}
