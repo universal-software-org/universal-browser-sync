@@ -13,6 +13,7 @@ use crate::auth::{self, DeviceAuth};
 use crate::config::Registration;
 use crate::error::{ApiError, ApiResult, ErrorBody};
 use crate::limits::{self, Guess};
+use crate::password;
 use crate::store::{AccountStore, LoginRow, NewAccount, RecoveryRow};
 
 /// Wrong invite codes are counted together, whatever login they came with.
@@ -82,7 +83,7 @@ pub async fn prelogin(
         None => {
             let d = ubs_crypto::KdfParams::default();
             PreloginResponse {
-                salt: auth::fake_salt(&state.settings.server_secret, &login),
+                salt: password::fake_salt(&state.settings.server_secret, &login),
                 kdf: KdfParams {
                     alg: d.alg.as_str().into(),
                     m_cost: d.m_cost,
@@ -162,8 +163,8 @@ pub async fn signup(
     // Hash before taking a connection, so neither the pool slot nor the invite
     // row lock is held while argon2 runs.
     let (auth_hash, recovery_auth_hash) = tokio::try_join!(
-        auth::hash_auth_key(req.auth_key),
-        auth::hash_auth_key(req.recovery_auth_key)
+        password::hash_auth_key(req.auth_key),
+        password::hash_auth_key(req.recovery_auth_key)
     )?;
     let (token, token_hash) = auth::new_device_token(&state.settings.cell);
     let account = NewAccount {
@@ -212,7 +213,10 @@ pub async fn login(
     let checked = async {
         let row = state.store.login_lookup(&login).await?;
         let stored_hash = row.as_ref().map(|r| r.auth_hash.clone());
-        Ok::<_, ApiError>((auth::verify_auth_key(req.auth_key, stored_hash).await?, row))
+        Ok::<_, ApiError>((
+            password::verify_auth_key(req.auth_key, stored_hash).await?,
+            row,
+        ))
     }
     .await;
     limits::settle_attempt(
@@ -295,7 +299,7 @@ async fn verify_current(state: &AppState, account_id: Uuid, auth_key: Vec<u8>) -
     limits::take_attempt(state, Guess::Passphrase, &throttle_key).await?;
     let checked = async {
         let stored = state.store.auth_hash(account_id).await?;
-        auth::verify_auth_key(auth_key, Some(stored)).await
+        password::verify_auth_key(auth_key, Some(stored)).await
     }
     .await;
     limits::settle_attempt(&state.store, &throttle_key, matches!(checked, Ok(false))).await;
@@ -318,7 +322,7 @@ pub async fn change_passphrase(
 ) -> ApiResult<StatusCode> {
     validate_new_passphrase(&req.new)?;
     verify_current(&state, auth.account_id, req.current_auth_key).await?;
-    let auth_hash = auth::hash_auth_key(req.new.auth_key.clone()).await?;
+    let auth_hash = password::hash_auth_key(req.new.auth_key.clone()).await?;
     let committed = state
         .store
         .change_passphrase(
@@ -349,7 +353,7 @@ async fn verify_recovery(
     let checked = async {
         let row = state.store.recovery_lookup(login).await?;
         let stored = row.as_ref().map(|r| r.recovery_auth_hash.clone());
-        Ok::<_, ApiError>((auth::verify_auth_key(key, stored).await?, row))
+        Ok::<_, ApiError>((password::verify_auth_key(key, stored).await?, row))
     }
     .await;
     limits::settle_attempt(
@@ -401,7 +405,7 @@ pub async fn recover_finish(
     validate_new_passphrase(&req.new)?;
     let (account_id, _) = verify_recovery(&state, &login, req.recovery_auth_key).await?;
     let wrapped_ak = req.new.wrapped_ak.clone();
-    let auth_hash = auth::hash_auth_key(req.new.auth_key.clone()).await?;
+    let auth_hash = password::hash_auth_key(req.new.auth_key.clone()).await?;
     let (token, token_hash) = auth::new_device_token(&state.settings.cell);
     let committed = state
         .store

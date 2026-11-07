@@ -26,6 +26,7 @@ export interface PushOptions {
   WebSocketImpl?: typeof WebSocket;
 }
 
+// Mirrors `ubs_proto::close_code` (crates/ubs-proto); docs/protocol.md lists them.
 const CLOSE_REVOKED = 4403;
 /** The account moved to another cell, named in the close reason. */
 const CLOSE_MOVED = 4421;

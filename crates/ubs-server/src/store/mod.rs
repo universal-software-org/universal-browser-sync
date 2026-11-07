@@ -436,40 +436,27 @@ pub trait ThrottleStore {
     fn throttle_give_back(&self, key: &str) -> impl Future<Output = ApiResult<()>> + Send;
 }
 
-/// Everything a storage backend provides.
-pub trait Backend:
-    AccountStore
-    + DeviceStore
-    + RecordStore
-    + CommandStore
-    + BlobStore
-    + PairingStore
-    + OpsStore
-    + MoveStore
-    + ThrottleStore
-    + Clone
-    + Send
-    + Sync
-    + 'static
-{
+/// Declares `Backend` and its blanket impl from one list of store traits, so adding a trait is a one-line change.
+macro_rules! backend {
+    ($($store:ident),+ $(,)?) => {
+        /// Everything a storage backend provides.
+        pub trait Backend: $($store +)+ Clone + Send + Sync + 'static {}
+
+        impl<T> Backend for T where T: $($store +)+ Clone + Send + Sync + 'static {}
+    };
 }
 
-impl<T> Backend for T where
-    T: AccountStore
-        + DeviceStore
-        + RecordStore
-        + CommandStore
-        + BlobStore
-        + PairingStore
-        + OpsStore
-        + MoveStore
-        + ThrottleStore
-        + Clone
-        + Send
-        + Sync
-        + 'static
-{
-}
+backend!(
+    AccountStore,
+    DeviceStore,
+    RecordStore,
+    CommandStore,
+    BlobStore,
+    PairingStore,
+    OpsStore,
+    MoveStore,
+    ThrottleStore,
+);
 
 const _: fn() = {
     fn assert_backend<B: Backend>() {}

@@ -42,11 +42,9 @@ impl PairingCode {
     /// token and device info need only the secret, so the offering device can
     /// send both when it asks for the channel, then [`assign`](Self::assign) it.
     pub fn generate() -> Self {
-        let mut secret = [0u8; CODE_SECRET_LEN];
-        getrandom::fill(&mut secret).expect("system random number generator");
         PairingCode {
             channel_id: String::new(),
-            secret,
+            secret: crate::random_bytes(),
         }
     }
 
@@ -179,8 +177,7 @@ pub struct PairingKeypair {
 
 impl PairingKeypair {
     pub fn generate() -> Self {
-        let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes).expect("system random number generator");
+        let mut bytes: [u8; 32] = crate::random_bytes();
         let secret = StaticSecret::from(bytes);
         bytes.zeroize();
         let public = PublicKey::from(&secret);

@@ -7,12 +7,8 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::DeviceAuth;
 use crate::error::{ApiError, ApiResult, ErrorBody};
+use crate::routes::{META_MAX_LEN, META_MIN_LEN};
 use crate::store::DeviceStore;
-
-/// An envelope is `version (1) + nonce (24) + ciphertext + tag (16)`; the plaintext is
-/// padded to at least 256 bytes. The server cannot read it, so it only checks the shape.
-const META_MIN_LEN: usize = 1 + 24 + 16;
-const META_MAX_LEN: usize = 1024;
 
 /// Lists the account's devices; `current` marks the caller.
 #[utoipa::path(get, path = "/devices", operation_id = "list_devices", tag = "devices", security(("device_token" = [])),

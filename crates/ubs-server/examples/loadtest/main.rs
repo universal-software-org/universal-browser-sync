@@ -617,7 +617,7 @@ async fn main() -> anyhow::Result<()> {
         max_file_bytes: cli.max_file_mib * 1024 * 1024,
     };
     let shared = Arc::new(Shared::new(behaviour, stop_rx, storm_rx));
-    let auth_hash = ubs_server::auth::hash_auth_key(AUTH_KEY.to_vec())
+    let auth_hash = ubs_server::password::hash_auth_key(AUTH_KEY.to_vec())
         .await
         .map_err(|e| anyhow::anyhow!("hashing the auth key: {e}"))?;
     let run_id = uuid::Uuid::new_v4().simple().to_string()[..8].to_owned();

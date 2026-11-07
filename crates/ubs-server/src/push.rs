@@ -15,7 +15,7 @@ use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
 use tokio::sync::broadcast;
-use ubs_proto::{ClientMessage, PushMessage};
+use ubs_proto::{ClientMessage, PushMessage, close_code};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -27,12 +27,6 @@ const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 /// Pings between checks that an open connection's device still exists, in
 /// case the revocation notification was missed.
 const RECHECK_EVERY_PINGS: u32 = 10;
-/// Close codes in the private range (4000-4999).
-const CLOSE_UNAUTHORIZED: u16 = 4401;
-const CLOSE_REVOKED: u16 = 4403;
-/// The account moved to another cell; the close reason is the cell.
-const CLOSE_MOVED: u16 = 4421;
-const CLOSE_TOO_MANY: u16 = 4429;
 
 pub use ubs_store_proto::Event;
 
@@ -66,19 +60,6 @@ impl Hub {
             hub: self.clone(),
             account,
         })
-    }
-
-    pub fn subscribe(self: &Arc<Self>, account: Uuid) -> Subscription {
-        let mut accounts = self.accounts.lock().expect("hub lock");
-        let rx = accounts
-            .entry(account)
-            .or_insert_with(|| broadcast::channel(64).0)
-            .subscribe();
-        Subscription {
-            rx,
-            hub: self.clone(),
-            account,
-        }
     }
 
     pub(crate) fn dispatch(&self, event: Event) {
@@ -166,7 +147,7 @@ async fn gone(state: &AppState, mut socket: WebSocket, token_hash: &[u8]) {
         Ok(Some(cell)) => moved(socket, cell).await,
         _ => {
             let _ = socket.send(json(&PushMessage::DeviceRevoked)).await;
-            close(socket, CLOSE_REVOKED, "device revoked").await
+            close(socket, close_code::REVOKED, "device revoked").await
         }
     }
 }
@@ -175,7 +156,7 @@ async fn moved(mut socket: WebSocket, cell: String) {
     let _ = socket
         .send(json(&PushMessage::AccountMoved { cell: cell.clone() }))
         .await;
-    close(socket, CLOSE_MOVED, cell).await
+    close(socket, close_code::MOVED, cell).await
 }
 
 async fn device_exists(state: &AppState, device: Uuid) -> bool {
@@ -215,14 +196,14 @@ async fn session(
     let (auth, token_hash) = match auth {
         Ok(found) => found,
         Err(ApiError::AccountMoved(cell)) => return moved(socket, cell).await,
-        Err(_) => return close(socket, CLOSE_UNAUTHORIZED, "unauthorized").await,
+        Err(_) => return close(socket, close_code::UNAUTHORIZED, "unauthorized").await,
     };
     // Subscribe before acknowledging, so no event between "ready" and now is lost.
     let Some(mut sub) = state.hub.try_subscribe(
         auth.account_id,
         state.settings.limits.max_push_connections_per_account,
     ) else {
-        return close(socket, CLOSE_TOO_MANY, "too many connections").await;
+        return close(socket, close_code::TOO_MANY, "too many connections").await;
     };
     let _gauge = ConnectionGauge::new(&state);
     if socket.send(json(&PushMessage::Ready)).await.is_err() {
@@ -260,7 +241,7 @@ async fn session(
                     return;
                 }
                 if revoked {
-                    return close(socket, CLOSE_REVOKED, "device revoked").await;
+                    return close(socket, close_code::REVOKED, "device revoked").await;
                 }
             }
             _ = ping.tick() => {

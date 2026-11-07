@@ -24,11 +24,9 @@ use ubs_store_proto::wire::{self, KEEPALIVE_SECS, Method, Published, REPLICA_HEA
 use ubs_store_proto::{Committed, StoreError};
 use uuid::Uuid;
 
+use crate::auth;
 use crate::error::ApiResult;
 use crate::store::Store;
-
-/// The fewest characters accepted in `UBS_STORE_TOKEN`.
-pub const MIN_TOKEN_LEN: usize = 32;
 
 /// An import holds an account's whole quota, and then some.
 const MAX_REQUEST_BYTES: usize = 1 << 30;
@@ -63,13 +61,7 @@ pub fn store_app(store: Store, token: &str) -> Router {
 }
 
 async fn require_token(State(served): State<Served>, req: Request, next: Next) -> Response {
-    let given = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(|t| <[u8; 32]>::from(Sha256::digest(t.as_bytes())));
-    if given.as_ref() != Some(&*served.token_hash) {
+    if !auth::bearer_matches(req.headers(), &served.token_hash) {
         return (StatusCode::UNAUTHORIZED, "wrong store token").into_response();
     }
     next.run(req).await

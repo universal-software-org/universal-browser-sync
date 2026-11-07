@@ -3499,7 +3499,10 @@ async fn accounts_move(dbs: &Databases) {
         next_push(&mut wb).await,
         Some(PushMessage::AccountMoved { cell: "c8".into() })
     );
-    assert_eq!(push_close(&mut wb).await, (4421, "c8".into()));
+    assert_eq!(
+        push_close(&mut wb).await,
+        (ubs_proto::close_code::MOVED, "c8".into())
+    );
     let old = a.client.devices().await.err().unwrap();
     assert_eq!(old.status().map(|s| s.as_u16()), Some(421));
     assert_eq!(old.moved_to(), Some("c8"));
@@ -3526,7 +3529,10 @@ async fn accounts_move(dbs: &Databases) {
         next_push(&mut late).await,
         Some(PushMessage::AccountMoved { cell: "c8".into() })
     );
-    assert_eq!(push_close(&mut late).await, (4421, "c8".into()));
+    assert_eq!(
+        push_close(&mut late).await,
+        (ubs_proto::close_code::MOVED, "c8".into())
+    );
     let gone: i64 = sqlx::query_scalar("SELECT count(*) FROM accounts")
         .fetch_one(&from.db)
         .await

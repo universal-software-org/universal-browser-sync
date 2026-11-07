@@ -15,6 +15,7 @@ pub mod limits;
 pub mod maintenance;
 pub mod metrics;
 pub mod metrics_view;
+pub mod password;
 pub mod push;
 pub mod routes;
 pub mod serve;
@@ -55,13 +56,7 @@ impl AppState {
     pub fn new(store: Store, settings: Settings) -> Self {
         let hub = Arc::new(push::Hub::default());
         let bus = bus::Bus::start(&hub, &store);
-        let limits = limits::RateLimits::new(
-            settings.limits.auth_requests_per_minute,
-            settings.limits.requests_per_minute,
-            settings.limits.file_chunk_requests_per_minute,
-            settings.limits.file_mib_per_sec,
-            settings.limits.max_unauthenticated_push_per_address,
-        );
+        let limits = limits::RateLimits::new(&settings.limits);
         AppState {
             store,
             bus,

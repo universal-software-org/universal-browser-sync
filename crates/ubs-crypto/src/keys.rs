@@ -19,9 +19,7 @@ pub struct AccountKey([u8; KEY_LEN]);
 
 impl AccountKey {
     pub fn generate() -> Self {
-        let mut key = [0u8; KEY_LEN];
-        getrandom::fill(&mut key).expect("system random number generator");
-        AccountKey(key)
+        AccountKey(crate::random_bytes())
     }
 
     pub fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
@@ -77,9 +75,7 @@ pub struct RecoveryKey([u8; KEY_LEN]);
 
 impl RecoveryKey {
     pub fn generate() -> Self {
-        let mut key = [0u8; KEY_LEN];
-        getrandom::fill(&mut key).expect("system random number generator");
-        RecoveryKey(key)
+        RecoveryKey(crate::random_bytes())
     }
 
     fn checksum(key: &[u8; KEY_LEN]) -> [u8; RECOVERY_CHECK_LEN] {

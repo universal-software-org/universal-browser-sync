@@ -19,6 +19,7 @@ use crate::AppState;
 use crate::auth::DeviceAuth;
 use crate::error::{ApiError, ApiResult, ErrorBody};
 use crate::routes::accounts::WRAPPED_KEY_LEN;
+use crate::routes::{META_MAX_LEN, META_MIN_LEN, check_len};
 use crate::store::{DeviceStore, PairingStore};
 
 /// Short: the code on screen is an offer of the account to whoever scans it.
@@ -26,8 +27,6 @@ const TTL_SECS: i64 = 2 * 60;
 const PUBLIC_KEY_LEN: usize = 32;
 const HASH_LEN: usize = 32;
 /// Sealed device details: version (1) + nonce (24) + padded plaintext + tag (16), at most 1 KiB.
-const META_MIN_LEN: usize = 1 + 24 + 16;
-const META_MAX_LEN: usize = 1024;
 pub const JOIN_HEADER: &str = "x-pairing-join";
 pub const TOKEN_HEADER: &str = "x-pairing-token";
 
@@ -52,10 +51,7 @@ fn header_hash(headers: &HeaderMap, name: &str) -> ApiResult<Vec<u8>> {
 }
 
 fn check_public_key(key: &[u8]) -> ApiResult<()> {
-    if key.len() != PUBLIC_KEY_LEN {
-        return Err(ApiError::bad_request("public_key must be 32 bytes"));
-    }
-    Ok(())
+    check_len("public_key", key, PUBLIC_KEY_LEN)
 }
 
 fn check_meta(meta: &[u8]) -> ApiResult<()> {
@@ -76,9 +72,7 @@ pub async fn offer(
     Json(req): Json<PairingOffer>,
 ) -> ApiResult<(StatusCode, Json<PairingOffered>)> {
     check_meta(&req.meta)?;
-    if req.join_hash.len() != HASH_LEN {
-        return Err(ApiError::bad_request("join_hash must be 32 bytes"));
-    }
+    check_len("join_hash", &req.join_hash, HASH_LEN)?;
     let id = new_channel_id(&state.settings.cell);
     let expires = state
         .store
@@ -117,12 +111,8 @@ pub async fn join(
 ) -> ApiResult<Json<PairingJoined>> {
     let join_hash = header_hash(&headers, JOIN_HEADER)?;
     check_meta(&req.meta)?;
-    if req.public_key_hash.len() != HASH_LEN {
-        return Err(ApiError::bad_request("public_key_hash must be 32 bytes"));
-    }
-    if req.token_hash.len() != HASH_LEN {
-        return Err(ApiError::bad_request("token_hash must be 32 bytes"));
-    }
+    check_len("public_key_hash", &req.public_key_hash, HASH_LEN)?;
+    check_len("token_hash", &req.token_hash, HASH_LEN)?;
     if state.store.token_in_use(&req.token_hash).await? {
         return Err(ApiError::Conflict(
             "token_in_use",

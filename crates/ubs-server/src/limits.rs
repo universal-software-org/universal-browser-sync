@@ -45,24 +45,18 @@ pub struct RateLimits {
 }
 
 impl RateLimits {
-    pub fn new(
-        auth_per_minute: u32,
-        general_per_minute: u32,
-        chunks_per_minute: u32,
-        file_mib_per_sec: u32,
-        max_unauthenticated_push_per_address: usize,
-    ) -> Arc<Self> {
+    pub fn new(limits: &Limits) -> Arc<Self> {
         let nonzero = |n: u32| NonZeroU32::new(n.max(1)).expect("nonzero");
         let quota = |n: u32| Quota::per_minute(nonzero(n));
-        let file_chunks = NonZeroU32::new(file_mib_per_sec).map(|rate| {
+        let file_chunks = NonZeroU32::new(limits.file_mib_per_sec).map(|rate| {
             RateLimiter::keyed(Quota::per_second(rate).allow_burst(nonzero(FILE_CHUNK_BURST)))
         });
         Arc::new(RateLimits {
-            auth: RateLimiter::keyed(quota(auth_per_minute)),
-            general: RateLimiter::keyed(quota(general_per_minute)),
-            chunks: RateLimiter::keyed(quota(chunks_per_minute)),
+            auth: RateLimiter::keyed(quota(limits.auth_requests_per_minute)),
+            general: RateLimiter::keyed(quota(limits.requests_per_minute)),
+            chunks: RateLimiter::keyed(quota(limits.file_chunk_requests_per_minute)),
             file_chunks,
-            max_pending_push: max_unauthenticated_push_per_address.max(1),
+            max_pending_push: limits.max_unauthenticated_push_per_address.max(1),
             pending_push: Mutex::default(),
         })
     }
@@ -342,7 +336,10 @@ mod tests {
 
     #[tokio::test]
     async fn file_chunks_wait_their_turn_per_account() {
-        let limits = RateLimits::new(1, 1, 1, 50, 1);
+        let limits = RateLimits::new(&Limits {
+            file_mib_per_sec: 50,
+            ..Limits::default()
+        });
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
         let start = std::time::Instant::now();
         for _ in 0..FILE_CHUNK_BURST {
@@ -385,7 +382,10 @@ mod tests {
 
     #[tokio::test]
     async fn file_chunks_go_at_once_without_a_rate() {
-        let limits = RateLimits::new(1, 1, 1, 0, 1);
+        let limits = RateLimits::new(&Limits {
+            file_mib_per_sec: 0,
+            ..Limits::default()
+        });
         let a = Uuid::new_v4();
         let start = std::time::Instant::now();
         for _ in 0..FILE_CHUNK_BURST * 4 {

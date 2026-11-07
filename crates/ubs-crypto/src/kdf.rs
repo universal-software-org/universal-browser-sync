@@ -119,9 +119,7 @@ pub struct LoginKeys {
 }
 
 pub fn generate_salt() -> [u8; SALT_LEN] {
-    let mut salt = [0u8; SALT_LEN];
-    getrandom::fill(&mut salt).expect("system random number generator");
-    salt
+    crate::random_bytes()
 }
 
 /// Normalizes a passphrase to NFKC, so the same characters typed on another

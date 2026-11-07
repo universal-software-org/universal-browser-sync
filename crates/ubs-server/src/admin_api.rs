@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -28,12 +28,10 @@ use sha2::{Digest, Sha256};
 use ubs_store_proto::AccountExport;
 
 use crate::AppState;
+use crate::auth;
 use crate::cbor::Cbor;
 use crate::error::{ApiError, ApiResult};
 use crate::store::{LimitChange, LimitsChange, MoveStore, OpsStore};
-
-/// The fewest characters accepted in `UBS_ADMIN_TOKEN`.
-pub const MIN_TOKEN_LEN: usize = 32;
 
 /// An export holds an account's whole quota, and then some.
 const MAX_IMPORT_BYTES: usize = 1 << 30;
@@ -109,13 +107,7 @@ pub fn admin_app(state: AppState, token: &str) -> Router {
 }
 
 async fn require_token(State(admin): State<Admin>, req: Request, next: Next) -> Response {
-    let given = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(|t| <[u8; 32]>::from(Sha256::digest(t.as_bytes())));
-    if given.as_ref() != Some(&*admin.token_hash) {
+    if !auth::bearer_matches(req.headers(), &admin.token_hash) {
         return ApiError::Unauthorized.into_response();
     }
     next.run(req).await

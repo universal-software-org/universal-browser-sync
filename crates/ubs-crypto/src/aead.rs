@@ -22,11 +22,11 @@ const COARSE_STEP: usize = 1024;
 const LEN_PREFIX: usize = 4;
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
+/// Bytes an envelope adds to its plaintext (version byte, nonce, tag); padded envelopes add their padding on top.
+pub const ENVELOPE_OVERHEAD: usize = 1 + NONCE_LEN + TAG_LEN;
 
 pub(crate) fn seal(key: &[u8; KEY_LEN], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
-    let mut nonce = [0u8; NONCE_LEN];
-    getrandom::fill(&mut nonce).expect("system random number generator");
-    seal_with_nonce(key, &nonce, aad, plaintext)
+    seal_with_nonce(key, &crate::random_bytes(), aad, plaintext)
 }
 
 pub(crate) fn seal_with_nonce(
@@ -35,17 +35,22 @@ pub(crate) fn seal_with_nonce(
     aad: &[u8],
     plaintext: &[u8],
 ) -> Vec<u8> {
+    envelope(ENVELOPE_V1, key, nonce, aad, plaintext)
+}
+
+/// `[version][nonce][ciphertext + tag]`: the one place an envelope is assembled.
+fn envelope(
+    version: u8,
+    key: &[u8; KEY_LEN],
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    msg: &[u8],
+) -> Vec<u8> {
     let ct = XChaCha20Poly1305::new(key.into())
-        .encrypt(
-            &XNonce::from(*nonce),
-            Payload {
-                msg: plaintext,
-                aad,
-            },
-        )
+        .encrypt(&XNonce::from(*nonce), Payload { msg, aad })
         .expect("XChaCha20-Poly1305 encryption cannot fail for in-memory buffers");
     let mut out = Vec::with_capacity(1 + NONCE_LEN + ct.len());
-    out.push(ENVELOPE_V1);
+    out.push(version);
     out.extend_from_slice(nonce);
     out.extend_from_slice(&ct);
     out
@@ -72,22 +77,14 @@ pub(crate) fn seal_padded(key: &[u8; KEY_LEN], aad: &[u8], plaintext: &[u8]) -> 
     );
     framed[LEN_PREFIX..LEN_PREFIX + plaintext.len()].copy_from_slice(plaintext);
 
-    let mut nonce = [0u8; NONCE_LEN];
-    getrandom::fill(&mut nonce).expect("system random number generator");
-    let ct = XChaCha20Poly1305::new(key.into())
-        .encrypt(
-            &XNonce::from(nonce),
-            Payload {
-                msg: &framed,
-                aad: &v2_aad(aad),
-            },
-        )
-        .expect("XChaCha20-Poly1305 encryption cannot fail for in-memory buffers");
+    let out = envelope(
+        ENVELOPE_V2,
+        key,
+        &crate::random_bytes(),
+        &v2_aad(aad),
+        &framed,
+    );
     framed.fill(0);
-    let mut out = Vec::with_capacity(1 + NONCE_LEN + ct.len());
-    out.push(ENVELOPE_V2);
-    out.extend_from_slice(&nonce);
-    out.extend_from_slice(&ct);
     out
 }
 

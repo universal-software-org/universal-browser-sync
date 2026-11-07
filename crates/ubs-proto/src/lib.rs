@@ -533,21 +533,26 @@ pub struct CommandCreated {
     pub id: String,
 }
 
+/// WebSocket close codes the push endpoint ends a connection with (the private range, 4000-4999). The extension mirrors the ones it acts
+/// on (`extension/src/background/push.ts`); `docs/protocol.md` lists them all.
+pub mod close_code {
+    pub const UNAUTHORIZED: u16 = 4401;
+    pub const REVOKED: u16 = 4403;
+    /// The account moved to another cell; the close reason is the cell.
+    pub const MOVED: u16 = 4421;
+    pub const TOO_MANY: u16 = 4429;
+}
+
 // ---- files ----
 //
 // A file goes up in chunks of `FILE_CHUNK_LEN` plaintext bytes, each sealed on its own
 // (`ubs_crypto::FileKey`), as `application/octet-stream`. The server knows each chunk's sealed
 // length from the file's size, and refuses any other.
 
-/// Plaintext bytes per chunk; every chunk but the last is exactly this long.
-pub const FILE_CHUNK_LEN: u64 = 1024 * 1024;
+/// Plaintext bytes per chunk and how many chunks a file takes: owned by `ubs-crypto`, which does the sealing.
+pub use ubs_crypto::{FILE_CHUNK_LEN, file_chunk_count};
 /// What sealing adds to a chunk: version byte, 24-byte nonce, 16-byte tag.
-pub const FILE_CHUNK_OVERHEAD: u64 = 1 + 24 + 16;
-
-/// How many chunks a file of `size` bytes is sealed in. An empty file is one empty chunk.
-pub fn file_chunk_count(size: u64) -> u64 {
-    size.div_ceil(FILE_CHUNK_LEN).max(1)
-}
+pub const FILE_CHUNK_OVERHEAD: u64 = ubs_crypto::ENVELOPE_OVERHEAD as u64;
 
 /// The sealed length of chunk `index` of a file of `size` bytes, or `None` past the end.
 pub fn sealed_chunk_len(size: u64, index: u64) -> Option<u64> {

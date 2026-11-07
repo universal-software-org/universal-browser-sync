@@ -14,11 +14,11 @@ use crate::{Error, KEY_LEN, Result, aead};
 
 const CHUNK_AAD_LABEL: &str = "ubs/v1/file";
 /// Plaintext bytes per chunk; every chunk but the last is exactly this long.
-pub const FILE_CHUNK_LEN: usize = 1024 * 1024;
+pub const FILE_CHUNK_LEN: u64 = 1024 * 1024;
 
 /// How many chunks a file of `size` bytes is sealed in. An empty file is one empty chunk.
 pub fn file_chunk_count(size: u64) -> u64 {
-    size.div_ceil(FILE_CHUNK_LEN as u64).max(1)
+    size.div_ceil(FILE_CHUNK_LEN).max(1)
 }
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
@@ -26,9 +26,7 @@ pub struct FileKey([u8; KEY_LEN]);
 
 impl FileKey {
     pub fn generate() -> Self {
-        let mut key = [0u8; KEY_LEN];
-        getrandom::fill(&mut key).expect("system random number generator");
-        FileKey(key)
+        FileKey(crate::random_bytes())
     }
 
     pub fn from_slice(bytes: &[u8]) -> Result<Self> {
@@ -73,7 +71,7 @@ mod tests {
 
     #[test]
     fn chunk_counts() {
-        let n = FILE_CHUNK_LEN as u64;
+        let n = FILE_CHUNK_LEN;
         assert_eq!(file_chunk_count(0), 1);
         assert_eq!(file_chunk_count(1), 1);
         assert_eq!(file_chunk_count(n), 1);

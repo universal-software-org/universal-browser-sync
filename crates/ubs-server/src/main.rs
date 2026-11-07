@@ -8,7 +8,7 @@ use tracing_subscriber::EnvFilter;
 use ubs_server::config::{Limits, Registration};
 use ubs_server::store::{DefaultLimits, LimitChange, LimitsChange, RemoteStore, backup};
 use ubs_server::{
-    AppState, Settings, Store, admin, admin_api, maintenance, metrics_view, store_serve,
+    AppState, Settings, Store, admin, admin_api, auth, maintenance, metrics_view, store_serve,
 };
 
 #[derive(Parser)]
@@ -567,9 +567,9 @@ fn warn_about_disk(store: &Store, quota_bytes: Option<u64>) {
 async fn serve_store(args: StoreServeArgs) -> anyhow::Result<()> {
     init_logging(args.log_json);
     anyhow::ensure!(
-        args.store_token.len() >= store_serve::MIN_TOKEN_LEN,
+        args.store_token.len() >= auth::MIN_TOKEN_LEN,
         "UBS_STORE_TOKEN must be at least {} characters",
-        store_serve::MIN_TOKEN_LEN
+        auth::MIN_TOKEN_LEN
     );
     let store = Store::open_to_serve(
         &args.database,
@@ -725,9 +725,9 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             .as_deref()
             .context("UBS_ADMIN_BIND needs UBS_ADMIN_TOKEN")?;
         anyhow::ensure!(
-            token.len() >= admin_api::MIN_TOKEN_LEN,
+            token.len() >= auth::MIN_TOKEN_LEN,
             "UBS_ADMIN_TOKEN must be at least {} characters",
-            admin_api::MIN_TOKEN_LEN
+            auth::MIN_TOKEN_LEN
         );
         let listener = tokio::net::TcpListener::bind(addr).await?;
         tracing::info!(%addr, "admin API listening");

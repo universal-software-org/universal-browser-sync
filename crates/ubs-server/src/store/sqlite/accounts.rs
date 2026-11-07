@@ -7,6 +7,10 @@ use crate::push::Event;
 use crate::routes::now_ms;
 use crate::store::{AccountLimits, AccountStore, Committed, LoginRow, NewAccount, RecoveryRow};
 
+/// Whether an invite code is unused and unexpired. `signup` runs the same statement inside its write transaction, so a concurrent signup
+/// with the same code finds it used.
+const INVITE_IS_OPEN: &str = "SELECT EXISTS (SELECT 1 FROM invites WHERE code_hash = $1 AND used_at IS NULL AND expires_at > $2)";
+
 impl AccountStore for SqliteStore {
     async fn prelogin(&self, login: &str) -> ApiResult<Option<(Vec<u8>, KdfParams)>> {
         let row: Option<(Vec<u8>, String, i32, i32, i32)> = sqlx::query_as(
@@ -29,13 +33,11 @@ impl AccountStore for SqliteStore {
     }
 
     async fn invite_is_open(&self, code_hash: &[u8]) -> ApiResult<bool> {
-        Ok(sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM invites WHERE code_hash = $1 AND used_at IS NULL AND expires_at > $2)",
-        )
-        .bind(code_hash)
-        .bind(now_ms())
-        .fetch_one(&self.reader)
-        .await?)
+        Ok(sqlx::query_scalar(INVITE_IS_OPEN)
+            .bind(code_hash)
+            .bind(now_ms())
+            .fetch_one(&self.reader)
+            .await?)
     }
 
     async fn signup(
@@ -50,13 +52,11 @@ impl AccountStore for SqliteStore {
         if let Some(hash) = invite {
             // Checked inside the write: a concurrent signup with the same code
             // runs after this one commits, and finds it used.
-            let open: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM invites WHERE code_hash = $1 AND used_at IS NULL AND expires_at > $2)",
-            )
-            .bind(hash)
-            .bind(now)
-            .fetch_one(&mut *tx)
-            .await?;
+            let open: bool = sqlx::query_scalar(INVITE_IS_OPEN)
+                .bind(hash)
+                .bind(now)
+                .fetch_one(&mut *tx)
+                .await?;
             if !open {
                 return Err(ApiError::InvalidInvite);
             }
