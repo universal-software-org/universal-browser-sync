@@ -6,7 +6,8 @@
 // exception: their entries are also kept in `waiting`, on disk like the files, and `restore` puts
 // them back after a restart.
 import { Serial } from '@/lib/serial';
-import type { ShareEntry, ShareStatus } from '@/lib/page-state';
+import type { ShareEntry } from '@/lib/page-state';
+import { FROM_RECEIPT, interruptedSend, isActive, isAtLeast } from '@/lib/share-status';
 
 import type { ReceiptStatus } from './commands';
 
@@ -18,40 +19,6 @@ interface Item<T> {
   getValue(): Promise<T>;
   setValue(value: T): Promise<void>;
 }
-
-/** Still moving, or a file still waiting in the inbox to be saved: never forgotten. */
-export function isActive(e: ShareEntry): boolean {
-  return e.status === 'waiting' || e.status === 'sending' || e.status === 'queued' || e.chunks !== undefined;
-}
-
-/** How far along a status is, so a late or repeated receipt never moves an entry back. */
-const RANK: Record<ShareStatus, number> = {
-  queued: 0,
-  waiting: 0,
-  sending: 1,
-  failed: 1,
-  // A receipt still moves it on: the other device got it first.
-  cancelled: 1,
-  sent: 2,
-  received: 3,
-  opened: 4,
-  saved: 4,
-  refused: 4,
-  unsaved: 4,
-};
-
-/** Whether `status` is no earlier than `than` in an entry's progress; a late or repeated receipt never moves an entry back. */
-function isAtLeast(status: ShareStatus, than: ShareStatus): boolean {
-  return RANK[status] >= RANK[than];
-}
-
-const FROM_RECEIPT: Record<ReceiptStatus, ShareStatus> = {
-  opened: 'opened',
-  received: 'received',
-  saved: 'saved',
-  refused: 'refused',
-  failed: 'unsaved',
-};
 
 export class ShareHistory {
   private readonly edits = new Serial();
@@ -73,7 +40,7 @@ export class ShareHistory {
       const waiting = (await this.waiting.getValue()).filter((w) => !list.some((e) => e.id === w.id));
       return [...list, ...waiting]
         .map((e) =>
-          e.direction === 'sent' && e.kind === 'file' && (e.status === 'waiting' || e.status === 'sending')
+          interruptedSend(e)
             ? { ...e, status: 'queued' as const, error: 'Stopped before it finished', changed: this.now() }
             : e,
         )

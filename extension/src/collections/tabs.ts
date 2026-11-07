@@ -3,6 +3,7 @@
 // Open tabs view fetches the others' when it opens (see background/browse.ts),
 // so it works even where tabs sync is off. Turning tabs sync off deletes this
 // device's snapshot from the server. Tabs are never mirrored into local windows.
+import { TAB_FAVICON_URL_MAX, TAB_TITLE_MAX, TAB_URL_MAX } from '@/lib/limits';
 import { sha256, toBase64 } from '@/lib/bytes';
 import type { Collection, Outgoing } from '@/sync/engine';
 
@@ -55,13 +56,10 @@ export const TABS_SCHEMA = 1;
 const TTL_SECS = 21 * 24 * 3600;
 /** Stays well under the server's 256 KiB record limit after encryption. */
 const MAX_SNAPSHOT_BYTES = 200 * 1024;
-const MAX_TITLE = 300;
-const MAX_URL = 4096;
-const MAX_FAVICON_URL = 512;
 
 /** Only these can be reopened from another browser. */
 export function isSyncableUrl(url: string): boolean {
-  return /^https?:\/\//i.test(url) && url.length <= MAX_URL;
+  return /^https?:\/\//i.test(url) && url.length <= TAB_URL_MAX;
 }
 
 export class TabsCollection implements Collection {
@@ -129,9 +127,9 @@ export function snapshotWindows(tabs: RawTab[]): TabEntry[][] {
 }
 
 function toEntry(t: RawTab): TabEntry {
-  const entry: TabEntry = { url: t.url!, title: (t.title || t.url!).slice(0, MAX_TITLE), pinned: t.pinned };
+  const entry: TabEntry = { url: t.url!, title: (t.title || t.url!).slice(0, TAB_TITLE_MAX), pinned: t.pinned };
   // data: favicons can be huge; other devices can refetch normal URLs.
-  if (t.favIconUrl && /^https?:\/\//i.test(t.favIconUrl) && t.favIconUrl.length <= MAX_FAVICON_URL) {
+  if (t.favIconUrl && /^https?:\/\//i.test(t.favIconUrl) && t.favIconUrl.length <= TAB_FAVICON_URL_MAX) {
     entry.favIconUrl = t.favIconUrl;
   }
   return entry;
@@ -152,7 +150,7 @@ export function parseTabsRecord(data: unknown, id: string): TabsRecord | null {
         if (typeof tab.url !== 'string' || !isSyncableUrl(tab.url)) return [];
         const entry: TabEntry = {
           url: tab.url,
-          title: typeof tab.title === 'string' ? tab.title.slice(0, MAX_TITLE) : tab.url,
+          title: typeof tab.title === 'string' ? tab.title.slice(0, TAB_TITLE_MAX) : tab.url,
           pinned: tab.pinned === true,
         };
         if (typeof tab.favIconUrl === 'string' && /^https?:\/\//i.test(tab.favIconUrl))

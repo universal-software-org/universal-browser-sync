@@ -2,7 +2,7 @@
 // which owns all keys and network access.
 import { browser } from 'wxt/browser';
 
-import type { DeviceInfo } from '@/lib/device-meta';
+import type { DeviceInfo } from '@/lib/page-state';
 import type { BookmarksView, HistoryView, TabsView } from '@/background/browse';
 import type { ServerCheck } from '@/background/server';
 import type { CollectionSettings } from '@/lib/storage';
@@ -41,69 +41,72 @@ export interface Credentials {
   replaceLocal?: boolean;
 }
 
+/** A request or reply with nothing in it. */
+type Empty = object;
+
 interface Protocol {
-  getStatus: { req: object; res: Status };
+  getStatus: { req: Empty; res: Status };
   signup: { req: Credentials; res: { recoveryKey: string } };
-  login: { req: Credentials; res: object };
-  unlock: { req: { passphrase: string }; res: object };
-  lock: { req: object; res: object };
-  setStaySignedIn: { req: { enabled: boolean }; res: object };
-  logout: { req: object; res: object };
-  syncNow: { req: object; res: LastSync };
+  login: { req: Credentials; res: Empty };
+  unlock: { req: { passphrase: string }; res: Empty };
+  lock: { req: Empty; res: Empty };
+  setStaySignedIn: { req: { enabled: boolean }; res: Empty };
+  logout: { req: Empty; res: Empty };
+  syncNow: { req: Empty; res: LastSync };
   /** Every device on the account, this one included (refreshed from the server). */
-  listDevices: { req: object; res: DeviceInfo[] };
+  listDevices: { req: Empty; res: DeviceInfo[] };
   /** Is the server reachable? */
   checkServer: { req: { serverUrl: string }; res: ServerCheck };
   /** Renames any device on the account (this one included). */
-  renameDevice: { req: { deviceId: string; name: string }; res: object };
+  renameDevice: { req: { deviceId: string; name: string }; res: Empty };
   /** Signs another device out of the account. */
-  removeDevice: { req: { deviceId: string }; res: object };
+  removeDevice: { req: { deviceId: string }; res: Empty };
   /** `queued`: the server could not be reached; the tab goes out when it can. `shareHistoryItem` follows it. */
   sendTab: { req: { deviceId: string; url: string; title: string }; res: { queued?: true } };
-  getSettings: { req: object; res: CollectionSettings };
-  recover: { req: Credentials & { recoveryKey: string }; res: object };
-  getUsage: { req: object; res: { usedBytes: number; quotaBytes: number } };
+  getSettings: { req: Empty; res: CollectionSettings };
+  recover: { req: Credentials & { recoveryKey: string }; res: Empty };
+  getUsage: { req: Empty; res: { usedBytes: number; quotaBytes: number } };
   /** Permanently deletes the account and all its data from the server. */
-  deleteAccount: { req: { confirmLogin: string; passphrase: string }; res: object };
-  changePassphrase: { req: { current: string; next: string; signOutOthers: boolean }; res: object };
+  deleteAccount: { req: { confirmLogin: string; passphrase: string }; res: Empty };
+  changePassphrase: { req: { current: string; next: string; signOutOthers: boolean }; res: Empty };
   /** Signed-in device: offer the account to a new device; show `code` and a QR of `link`. */
-  offerStart: { req: object; res: { code: string; link: string; expires: number } };
+  offerStart: { req: Empty; res: { code: string; link: string; expires: number } };
   /** `gone`: the offer expired or was withdrawn. */
-  offerPoll: { req: object; res: { state: 'waiting' | 'gone' | 'none' } | { state: 'joined'; deviceName: string } };
+  offerPoll: { req: Empty; res: { state: 'waiting' | 'gone' | 'none' } | { state: 'joined'; deviceName: string } };
   /** Checks the number the new device shows and, if right, adds it. */
   offerConfirm: {
     req: { sas: string };
     res: { state: 'added'; deviceName: string } | { state: 'wrong'; left: number } | { state: 'cancelled' };
   };
-  offerCancel: { req: object; res: object };
+  offerCancel: { req: Empty; res: Empty };
   /** New device: join the offer behind a code. Returns who is offering. */
   joinStart: {
     req: { serverUrl: string; code: string; deviceName: string; replaceLocal?: boolean };
     res: { login: string; deviceName: string };
   };
   /** New device: the user confirmed the account. The number to type on the other device comes with `joinPoll`. */
-  joinAccept: { req: object; res: object };
+  joinAccept: { req: Empty; res: Empty };
   /** `gone`: the other device withdrew the offer, or it expired. */
-  joinPoll: { req: object; res: { state: 'waiting' | 'done' | 'gone' | 'none'; sas?: string } };
-  joinCancel: { req: object; res: object };
+  joinPoll: { req: Empty; res: { state: 'waiting' | 'done' | 'gone' | 'none'; sas?: string } };
+  joinCancel: { req: Empty; res: Empty };
   setSettings: { req: { settings: CollectionSettings }; res: CollectionSettings };
   /** Lets the account's other devices send files here, or stops them. Ask for `downloads` first. */
-  setReceiveFiles: { req: { enabled: boolean }; res: object };
+  setReceiveFiles: { req: { enabled: boolean }; res: Empty };
   /**
    * Sends files a page put in the outbox (`lib/file-store.ts`) to a device that accepts them.
    * Answers at once; `shareHistoryItem` follows the uploads. Sending an ID again retries it.
    */
-  sendFiles: { req: { deviceId: string; fileIds: string[] }; res: object };
+  sendFiles: { req: { deviceId: string; fileIds: string[] }; res: Empty };
   /** Forgets what was sent and received, except what is still moving or waiting to be saved. */
-  clearShareHistory: { req: object; res: object };
+  clearShareHistory: { req: Empty; res: Empty };
   /** The user saved a received file from the page (Android): tells its sender. */
-  fileSaved: { req: { id: string }; res: object };
+  fileSaved: { req: { id: string }; res: Empty };
   /** Forgets a received file waiting to be saved, unsaved. */
-  discardReceivedFile: { req: { id: string }; res: object };
+  discardReceivedFile: { req: { id: string }; res: Empty };
   /** Stops sending a file, or deletes one sent but not yet received from the server. */
-  cancelFileSend: { req: { id: string }; res: object };
+  cancelFileSend: { req: { id: string }; res: Empty };
   /** Other devices' open tabs, fetched fresh each time. Any of these views may come back stale, with `error`. */
-  browseTabs: { req: object; res: TabsView };
+  browseTabs: { req: Empty; res: TabsView };
   /** The account's bookmarks, kept in the background's memory; each call fetches only what changed. */
   browseBookmarks: { req: { refresh?: boolean }; res: BookmarksView };
   /** History loaded so far, newest first; `more` fetches the next page, any other call what changed. */

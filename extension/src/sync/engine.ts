@@ -187,9 +187,7 @@ export class SyncEngine {
   private async pull(collection: Collection, keys: CollectionKeys, result: SyncResult): Promise<Cursor> {
     let cursor = (await this.cursors.get(collection.name)) ?? FROM_START;
     // The IDs seen so far live only in memory, so an interrupted full pull restarts.
-    if (cursor.full || (cursor.since === 0 && cursor.afterId === undefined)) {
-      cursor = { ...FROM_START, epoch: cursor.epoch };
-    }
+    if (cursorPhase(cursor) === 'fresh') cursor = { ...FROM_START, epoch: cursor.epoch };
     const live = new Set<string>();
     const deleted = new Set<string>();
     let pages = 0;
@@ -253,6 +251,19 @@ export class SyncEngine {
       result.uploaded += batch.length;
     }
   }
+}
+
+/**
+ * Where a collection's pull stands, which the cursor's optional fields encode:
+ * - `fresh`: a pull from the start is under way (`full`) or nothing was read yet. Its IDs live only in memory, so it starts over.
+ * - `resuming`: an incremental pull was interrupted part-way through the feed; it carries on from `since`/`afterId`.
+ * - `complete`: the last pull reached the end, or we uploaded since; only changes after `since` are unread.
+ */
+export type CursorPhase = 'fresh' | 'resuming' | 'complete';
+
+export function cursorPhase(cursor: Cursor): CursorPhase {
+  if (cursor.full || (cursor.since === 0 && cursor.afterId === undefined)) return 'fresh';
+  return cursor.complete ? 'complete' : 'resuming';
 }
 
 const FROM_START: Cursor = { since: 0, lastModified: 0, complete: false, full: true };

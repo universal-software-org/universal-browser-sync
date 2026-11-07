@@ -10,6 +10,7 @@
 //
 // Deletions travel as encrypted records with `deleted: true` (not server
 // tombstones), so receivers learn which URL to delete.
+import { HISTORY_TITLE_MAX } from '@/lib/limits';
 import type { DirtyHistoryEntry, HistoryStore } from '@/lib/history-store';
 import type { QueueOpener } from '@/lib/history-queue-key';
 import type { Collection, Incoming, Outgoing } from '@/sync/engine';
@@ -32,7 +33,6 @@ const MAX_VISITS = 20;
 const DELETION_SKEW_MS = 5 * 60 * 1000;
 /** Bounds one sync's work; the rest goes in the next sync. */
 const MAX_OUTGOING = 2000;
-const MAX_TITLE = 300;
 
 export interface HistoryRecord {
   url: string;
@@ -204,7 +204,11 @@ export class HistoryCollection implements Collection {
         nothingToSend.push(entry);
         continue;
       }
-      const record: HistoryRecord = { url: entry.url, title: (entry.title || entry.url).slice(0, MAX_TITLE), visits };
+      const record: HistoryRecord = {
+        url: entry.url,
+        title: (entry.title || entry.url).slice(0, HISTORY_TITLE_MAX),
+        visits,
+      };
       this.pending.set(id, { entry, visits });
       // A flat window from upload time. Tying it to the newest visit would let the server
       // read each page's last-visit time off the (plaintext) expiry.
@@ -260,7 +264,7 @@ export function parseHistoryRecord(data: unknown): HistoryRecord | null {
     [],
   );
   if (visits.length === 0) return null;
-  return { url: d.url, title: typeof d.title === 'string' ? d.title.slice(0, MAX_TITLE) : d.url, visits };
+  return { url: d.url, title: typeof d.title === 'string' ? d.title.slice(0, HISTORY_TITLE_MAX) : d.url, visits };
 }
 
 /** Records local history changes for the next sync. */

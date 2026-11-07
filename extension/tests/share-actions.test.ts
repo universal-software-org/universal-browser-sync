@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { type ShareEntry, canCancel, canDiscard, canRetry } from '../src/lib/page-state';
+import type { ShareEntry } from '../src/lib/page-state';
+import { canCancel, canDiscard, canRetry } from '../src/lib/share-status';
 
 const entry = (over: Partial<ShareEntry>): ShareEntry => ({
   id: 'f1',

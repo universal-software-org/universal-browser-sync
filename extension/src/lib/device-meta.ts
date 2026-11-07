@@ -3,6 +3,7 @@
 // device is being added.
 import type { Device } from '@/api/client';
 import type { AccountKey } from '@/crypto';
+import type { DeviceInfo } from '@/lib/page-state';
 
 import { decodeJson, encodeJson, fromBase64, toBase64 } from './bytes';
 
@@ -13,18 +14,6 @@ export interface DeviceMetaData {
   browser: BrowserKind;
   /** The device accepts files from the account's other devices. Absent means no. */
   files?: boolean;
-}
-
-/** A device as its own account sees it. */
-export interface DeviceInfo {
-  id: string;
-  name: string;
-  /** null while the device has not set its details yet. */
-  browser: BrowserKind | null;
-  /** Whether the device said it accepts files. */
-  receivesFiles: boolean;
-  last_seen: number;
-  current: boolean;
 }
 
 export const UNNAMED_DEVICE = 'Unnamed device';

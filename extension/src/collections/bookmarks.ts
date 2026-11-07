@@ -26,6 +26,7 @@
 // matches local items to the account's instead of copying them: identical items
 // in the same folder first, then bookmarks with the same URL anywhere, which take
 // the account's title and folder.
+import { BOOKMARK_TITLE_MAX, BOOKMARK_URL_MAX } from '@/lib/limits';
 import type { BookmarkMirrorEntry, BookmarkStore } from '@/lib/bookmark-store';
 import type { Collection, Incoming, Outgoing } from '@/sync/engine';
 
@@ -34,8 +35,6 @@ export const ROOT_GUIDS = ['toolbar', 'other', 'mobile', 'menu'] as const;
 export type RootGuid = (typeof ROOT_GUIDS)[number];
 /** Parent of the roots in records. */
 export const PLACES = 'places';
-const MAX_TITLE = 1024;
-const MAX_URL = 8192;
 /** Title of the folder that holds Firefox's Bookmarks Menu in Chrome. */
 export const CHROME_MENU_FOLDER_TITLE = 'Bookmarks Menu';
 
@@ -94,7 +93,7 @@ export interface BookmarksDeps {
  *  Bookmarklets (`javascript:`) never sync: one planted on a compromised
  *  device would otherwise run in the pages of every other device. */
 export function isSyncableBookmarkUrl(url: string): boolean {
-  return /^(https?|ftp):/i.test(url) && url.length <= MAX_URL;
+  return /^(https?|ftp):/i.test(url) && url.length <= BOOKMARK_URL_MAX;
 }
 
 export function randomGuid(): string {
@@ -111,7 +110,7 @@ export function parseBookmarkRecord(data: unknown): BookmarkRecord | null {
   if (typeof data !== 'object' || data === null) return null;
   const d = data as Record<string, unknown>;
   if (typeof d.parentId !== 'string' || d.parentId.length === 0 || d.parentId.length > 64) return null;
-  const title = typeof d.title === 'string' ? d.title.slice(0, MAX_TITLE) : '';
+  const title = typeof d.title === 'string' ? d.title.slice(0, BOOKMARK_TITLE_MAX) : '';
   switch (d.type) {
     case 'folder': {
       if (!Array.isArray(d.children)) return null;
@@ -307,7 +306,7 @@ export class BookmarksCollection implements Collection {
     const parentId = tree.guidOf.get(node.parentId ?? '') ?? 'other';
     const kind = kindOf(node);
     if (kind === 'separator') return { type: 'separator', parentId };
-    const title = (node.title ?? '').slice(0, MAX_TITLE);
+    const title = (node.title ?? '').slice(0, BOOKMARK_TITLE_MAX);
     if (kind === 'bookmark') return { type: 'bookmark', parentId, title, url: node.url! };
     return { type: 'folder', parentId, title, children: this.childGuids(tree, node, mirror) };
   }

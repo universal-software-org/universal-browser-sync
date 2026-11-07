@@ -3,7 +3,7 @@ import { render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { browser, type Browser } from 'wxt/browser';
 
-import type { DeviceInfo } from '@/lib/device-meta';
+import type { DeviceInfo } from '@/lib/page-state';
 import { type SignedInStatus, type Status, send } from '@/lib/messages';
 import { isAndroid } from '@/lib/platform';
 import { accountItem, devicesItem } from '@/lib/page-state';

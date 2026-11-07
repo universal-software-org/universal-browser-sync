@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 
-import type { DeviceInfo } from '@/lib/device-meta';
+import type { DeviceInfo } from '@/lib/page-state';
 import { type SignedInStatus, send } from '@/lib/messages';
 import { devicesItem } from '@/lib/page-state';
 import { errorMessage, useStorageItem } from '@/ui/hooks';

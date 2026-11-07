@@ -10,15 +10,8 @@ import { browser } from 'wxt/browser';
 import { addToOutbox, inboxFile } from '@/lib/file-store';
 import { handOverFiles } from '@/lib/file-handover';
 import { send } from '@/lib/messages';
-import {
-  type ShareEntry,
-  accountLimitsItem,
-  canCancel,
-  canDiscard,
-  canRetry,
-  devicesItem,
-  shareHistoryItem,
-} from '@/lib/page-state';
+import { type ShareEntry, accountLimitsItem, devicesItem, shareHistoryItem } from '@/lib/page-state';
+import { canCancel, canDiscard, canRetry } from '@/lib/share-status';
 import { useAsync, useBusy, useStorageItem } from '@/ui/hooks';
 import { PageLink } from '@/ui/page-link';
 import { fileLimit, formatSize } from '@/ui/size';

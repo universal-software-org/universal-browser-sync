@@ -145,17 +145,19 @@ export class PushChannel {
         this.handlers.onCommand();
         break;
       case 'device_revoked':
-        this.stop();
-        this.handlers.onRevoked();
+        this.stopThen(() => this.handlers.onRevoked());
         break;
       case 'account_moved':
         // The close (4421) that follows says the same; act once.
-        if (typeof msg.cell === 'string') {
-          this.stop();
-          this.handlers.onMoved(msg.cell);
-        }
+        if (typeof msg.cell === 'string') this.stopThen(() => this.handlers.onMoved(msg.cell as string));
         break;
     }
+  }
+
+  /** The channel is finished for good (the device was revoked, or the account moved): stop it, then tell the handler. */
+  private stopThen(notify: () => void): void {
+    this.stop();
+    notify();
   }
 
   private startPings(ws: WebSocket): void {
@@ -172,16 +174,8 @@ export class PushChannel {
     clearInterval(this.pingTimer);
     this.ws = undefined;
     if (this.stopped) return;
-    if (event.code === CLOSE_REVOKED) {
-      this.stop();
-      this.handlers.onRevoked();
-      return;
-    }
-    if (event.code === CLOSE_MOVED && event.reason) {
-      this.stop();
-      this.handlers.onMoved(event.reason);
-      return;
-    }
+    if (event.code === CLOSE_REVOKED) return this.stopThen(() => this.handlers.onRevoked());
+    if (event.code === CLOSE_MOVED && event.reason) return this.stopThen(() => this.handlers.onMoved(event.reason));
     this.scheduleReconnect();
   }
 

@@ -6,7 +6,7 @@ import { browser } from 'wxt/browser';
 
 import { ApiError, isNetworkError, pushUrl } from '@/api/client';
 import { isSyncableUrl } from '@/collections/tabs';
-import { type DeviceInfo, UNNAMED_DEVICE, openDevices } from '@/lib/device-meta';
+import { UNNAMED_DEVICE, openDevices } from '@/lib/device-meta';
 import { coalesce } from '@/lib/coalesce';
 import {
   outboxEntry,
@@ -19,8 +19,8 @@ import {
 import type { AnnouncedFiles } from '@/lib/file-handover';
 import type { Handlers } from '@/lib/messages';
 import {
+  type DeviceInfo,
   type ShareEntry,
-  CANCELLABLE_STATUSES,
   receiveFilesItem,
   shareHistoryItem,
   waitingFilesItem,
@@ -45,7 +45,8 @@ import {
 import { dropBlob, isPassing } from '@/sync/chunk-transfer';
 import { FileReceiver, sendFile } from '@/sync/files';
 import { SendQueue, sendOrQueue } from '@/sync/send-queue';
-import { ShareHistory, isActive } from '@/sync/share-history';
+import { CANCELLABLE_STATUSES, isActive } from '@/lib/share-status';
+import { ShareHistory } from '@/sync/share-history';
 
 import { AccountManager, type BrowserName, NotUnlockedError } from './account';
 import { BrowseCache } from './browse';

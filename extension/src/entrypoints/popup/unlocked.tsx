@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks';
 import type { Browser } from 'wxt/browser';
 
 import { isSyncableUrl } from '@/collections/tabs';
-import type { DeviceInfo } from '@/lib/device-meta';
+import type { DeviceInfo } from '@/lib/page-state';
 import { type SignedInStatus, send } from '@/lib/messages';
 import { type LastSync, type ShareEntry, devicesItem, lastSyncItem, shareHistoryItem } from '@/lib/page-state';
 import { isInsecureServer } from '@/lib/server-url';

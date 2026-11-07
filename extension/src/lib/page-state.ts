@@ -2,7 +2,8 @@
 // `storage.ts`, which re-exports it, so the pages don't bundle the background's IndexedDB code.
 import { storage } from 'wxt/utils/storage';
 
-import type { DeviceInfo } from './device-meta';
+import type { BrowserKind } from './device-meta';
+import type { ShareStatus } from './share-status';
 
 export interface KdfParams {
   /** Which KDF, such as `argon2id`. */
@@ -67,31 +68,22 @@ export interface LastSync {
 export const lastSyncItem = storage.defineItem<LastSync | null>('local:lastSync', { fallback: null });
 
 /** The account's devices as last fetched from the server. */
+/** A device as its own account sees it. */
+export interface DeviceInfo {
+  id: string;
+  name: string;
+  /** null while the device has not set its details yet. */
+  browser: BrowserKind | null;
+  /** Whether the device said it accepts files. */
+  receivesFiles: boolean;
+  last_seen: number;
+  current: boolean;
+}
+
 export const devicesItem = storage.defineItem<DeviceInfo[]>('local:devices', { fallback: [] });
 
 /** This device lets the account's other devices send it files, saved straight to Downloads. */
 export const receiveFilesItem = storage.defineItem<boolean>('local:receiveFiles', { fallback: false });
-
-/**
- * Where a tab or file sent from or to this device has got to. Sent: `queued` (offline) or
- * `waiting`, `sending`, then `sent` or `failed`; a receipt from the other device moves it on to
- * `opened`, `received`, `saved`, `refused` or `unsaved` (it couldn't save it). A file can be
- * `cancelled` until then, which deletes it from the server. Received: tabs are
- * `opened`; files `saved`, `received` (waiting in the inbox for the user to save, on Android),
- * `refused` (receiving was off) or `unsaved`.
- */
-export type ShareStatus =
-  | 'queued'
-  | 'waiting'
-  | 'sending'
-  | 'sent'
-  | 'failed'
-  | 'cancelled'
-  | 'opened'
-  | 'received'
-  | 'saved'
-  | 'refused'
-  | 'unsaved';
 
 /** A tab or file sent from or to this device. */
 export interface ShareEntry {
@@ -128,17 +120,6 @@ export interface ShareEntry {
   tries?: number;
   error?: string;
 }
-
-/** Sent files the other device hasn't got yet: cancelling deletes them from the server. */
-export const CANCELLABLE_STATUSES: readonly ShareStatus[] = ['queued', 'waiting', 'sending', 'failed', 'sent'];
-
-/** Which actions a row of the share history offers (the UI shows the buttons, the background checks the same). */
-export const canRetry = (e: ShareEntry): boolean =>
-  e.direction === 'sent' && e.kind === 'file' && e.status === 'failed' && !e.noFile;
-export const canCancel = (e: ShareEntry): boolean =>
-  e.direction === 'sent' && e.kind === 'file' && CANCELLABLE_STATUSES.includes(e.status) && !e.noFile;
-export const canDiscard = (e: ShareEntry): boolean =>
-  e.direction === 'received' && e.chunks !== undefined && e.status === 'received';
 
 /**
  * Newest first. In session storage, so the list lasts until the browser closes and never reaches

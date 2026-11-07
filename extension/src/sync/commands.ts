@@ -6,6 +6,7 @@
 // another device. Each carries a random ID; receivers remember the IDs they
 // have handled so a replayed command does nothing. The Rust client
 // (`ubs_client::DeviceCommand`) produces the same format.
+import { TAB_TITLE_MAX } from '@/lib/limits';
 import type { Command } from '@/api/client';
 import type { AccountKey } from '@/crypto';
 import { decodeJson, encodeJson } from '@/lib/bytes';
@@ -99,7 +100,7 @@ export function buildTabCommand(
     kind: 'openTab',
     id: crypto.randomUUID(),
     url: tab.url,
-    title: (tab.title || tab.url).slice(0, 300),
+    title: (tab.title || tab.url).slice(0, TAB_TITLE_MAX),
     senderDeviceId: sender.deviceId,
     senderName: sender.deviceName,
     sent: now,
@@ -176,7 +177,7 @@ export function parseOpenTab(data: unknown, now: number): OpenTabCommand | null 
     kind: 'openTab',
     id: d.id,
     url: d.url,
-    title: typeof d.title === 'string' ? d.title.slice(0, 300) : d.url,
+    title: typeof d.title === 'string' ? d.title.slice(0, TAB_TITLE_MAX) : d.url,
     ...sender,
   };
 }
