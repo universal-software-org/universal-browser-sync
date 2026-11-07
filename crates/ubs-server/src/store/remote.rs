@@ -6,6 +6,7 @@
 
 use serde_bytes::ByteBuf;
 use ubs_proto::{NewPassphrase, RecordOrder, RecordUpload};
+use ubs_store_proto::StoreError;
 use ubs_store_proto::client::{CallError, StoreClient};
 use ubs_store_proto::wire::{self, Method};
 use ubs_store_proto::{AccountExport, Committed, LimitsChange, NewBlob};
@@ -39,7 +40,7 @@ impl RemoteStore {
             // Clients retry a busy server; the service may be restarting.
             Err(CallError::Unreachable(e)) => {
                 tracing::warn!(method = M::NAME, error = %e, "storage service unreachable");
-                Err(ApiError::Busy)
+                Err(ApiError::Store(StoreError::Busy))
             }
             Err(e) => Err(ApiError::Internal(anyhow::anyhow!("{}: {e}", M::NAME))),
         }

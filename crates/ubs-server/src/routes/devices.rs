@@ -2,6 +2,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use ubs_proto::{Device, SetDeviceMeta};
+use ubs_store_proto::StoreError;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -42,7 +43,7 @@ pub async fn set_meta(
         .set_device_meta(auth.account_id, id, &req.meta)
         .await?;
     if !updated {
-        Err(ApiError::NotFound)
+        Err(ApiError::Store(StoreError::NotFound))
     } else {
         Ok(StatusCode::NO_CONTENT)
     }

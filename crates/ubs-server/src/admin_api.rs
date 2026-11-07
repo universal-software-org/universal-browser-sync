@@ -16,6 +16,7 @@
 //! left out is kept; `null` resets it to the server's default.
 
 use std::sync::Arc;
+use ubs_store_proto::StoreError;
 
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::StatusCode;
@@ -108,7 +109,7 @@ pub fn admin_app(state: AppState, token: &str) -> Router {
 
 async fn require_token(State(admin): State<Admin>, req: Request, next: Next) -> Response {
     if !auth::bearer_matches(req.headers(), &admin.token_hash) {
-        return ApiError::Unauthorized.into_response();
+        return ApiError::Store(StoreError::Unauthorized).into_response();
     }
     next.run(req).await
 }
@@ -136,7 +137,7 @@ async fn export(
         .export_account(&ubs_proto::normalize_login(&login))
         .await?
         .map(Cbor)
-        .ok_or(ApiError::NotFound)
+        .ok_or(ApiError::Store(StoreError::NotFound))
 }
 
 async fn import(
@@ -157,7 +158,7 @@ async fn delete(State(admin): State<Admin>, Path(login): Path<String>) -> ApiRes
     {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err(ApiError::NotFound)
+        Err(ApiError::Store(StoreError::NotFound))
     }
 }
 
@@ -174,7 +175,7 @@ async fn freeze(
     {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err(ApiError::NotFound)
+        Err(ApiError::Store(StoreError::NotFound))
     }
 }
 
@@ -197,7 +198,7 @@ async fn moved(
     if admin.state.publish(committed).await {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err(ApiError::NotFound)
+        Err(ApiError::Store(StoreError::NotFound))
     }
 }
 
@@ -237,6 +238,6 @@ async fn set_limits(
     {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err(ApiError::NotFound)
+        Err(ApiError::Store(StoreError::NotFound))
     }
 }

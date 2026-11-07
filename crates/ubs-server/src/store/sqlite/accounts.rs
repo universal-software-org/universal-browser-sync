@@ -1,4 +1,5 @@
 use ubs_proto::{AccountKeys, KdfParams, NewPassphrase, PushMessage};
+use ubs_store_proto::StoreError;
 use uuid::Uuid;
 
 use super::devices::{forget_device, insert_device};
@@ -58,7 +59,7 @@ impl AccountStore for SqliteStore {
                 .fetch_one(&mut *tx)
                 .await?;
             if !open {
-                return Err(ApiError::InvalidInvite);
+                return Err(ApiError::Store(StoreError::InvalidInvite));
             }
         }
         let inserted = sqlx::query(
@@ -130,7 +131,7 @@ impl AccountStore for SqliteStore {
                 .fetch_optional(&mut *tx)
                 .await?;
         if current.as_deref() != Some(verified_hash) {
-            return Err(ApiError::InvalidCredentials);
+            return Err(ApiError::Store(StoreError::InvalidCredentials));
         }
         let device_id =
             insert_device(&mut tx, self.max_devices, account_id, token_hash, now_ms()).await?;

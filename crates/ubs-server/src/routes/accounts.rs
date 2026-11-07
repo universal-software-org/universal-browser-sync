@@ -6,6 +6,7 @@ use ubs_proto::{
     NewPassphrase, PreloginRequest, PreloginResponse, RecoverFinishRequest, RecoverStartRequest,
     RecoverStartResponse, SessionResponse, SignupRequest,
 };
+use ubs_store_proto::StoreError;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -105,7 +106,7 @@ pub async fn signup(
         // Verified against the invites table below, before the account is touched,
         // so a bad invite can't be used to probe which logins exist.
         Registration::Invite if req.invite.as_deref().is_none_or(str::is_empty) => {
-            return Err(ApiError::InvalidInvite);
+            return Err(ApiError::Store(StoreError::InvalidInvite));
         }
         _ => {}
     }
@@ -125,7 +126,7 @@ pub async fn signup(
     let account_id = Uuid::new_v4();
     let invite_hash = match (&state.settings.registration, req.invite.as_deref()) {
         (Registration::Invite, code) => {
-            let code = code.ok_or(ApiError::InvalidInvite)?;
+            let code = code.ok_or(ApiError::Store(StoreError::InvalidInvite))?;
             // Every attempt counts against the cap shared by every server until
             // the code proves valid, so short codes can't be guessed from many addresses.
             limits::take_attempt(&state, Guess::Invite, INVITE_THROTTLE_KEY).await?;
@@ -152,7 +153,7 @@ pub async fn signup(
         limits::settle_attempt(&state.store, INVITE_THROTTLE_KEY, matches!(open, Ok(false))).await;
     }
     if !open? {
-        return Err(ApiError::InvalidInvite);
+        return Err(ApiError::Store(StoreError::InvalidInvite));
     }
     // Hash before taking a connection, so neither the pool slot nor the invite
     // row lock is held while argon2 runs.
@@ -218,13 +219,13 @@ pub async fn login(
     )
     .await?;
     if !verified {
-        return Err(ApiError::InvalidCredentials);
+        return Err(ApiError::Store(StoreError::InvalidCredentials));
     }
     let LoginRow {
         account_id,
         auth_hash,
         wrapped_ak,
-    } = row.ok_or(ApiError::InvalidCredentials)?;
+    } = row.ok_or(ApiError::Store(StoreError::InvalidCredentials))?;
     let (token, token_hash) = auth::new_device_token(&state.settings.cell);
     let device_id = state
         .store
@@ -293,7 +294,7 @@ async fn verify_current(state: &AppState, account_id: Uuid, auth_key: Vec<u8>) -
     )
     .await?;
     if !verified {
-        return Err(ApiError::InvalidCredentials);
+        return Err(ApiError::Store(StoreError::InvalidCredentials));
     }
     Ok(())
 }
@@ -351,13 +352,13 @@ async fn verify_recovery(
     )
     .await?;
     if !verified {
-        return Err(ApiError::InvalidCredentials);
+        return Err(ApiError::Store(StoreError::InvalidCredentials));
     }
     let RecoveryRow {
         account_id,
         wrapped_ak_recovery,
         ..
-    } = row.ok_or(ApiError::InvalidCredentials)?;
+    } = row.ok_or(ApiError::Store(StoreError::InvalidCredentials))?;
     Ok((account_id, wrapped_ak_recovery))
 }
 

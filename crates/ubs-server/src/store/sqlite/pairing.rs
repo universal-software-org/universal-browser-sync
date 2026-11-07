@@ -1,5 +1,6 @@
 use sha2::{Digest, Sha256};
 use ubs_proto::{PairedSession, PairingJoined, PairingResult, PairingStatus};
+use ubs_store_proto::StoreError;
 use uuid::Uuid;
 
 use super::SqliteStore;
@@ -83,7 +84,7 @@ impl PairingStore for SqliteStore {
                 "another device already joined this pairing".into(),
             )
         } else {
-            ApiError::NotFound
+            ApiError::Store(StoreError::NotFound)
         })
     }
 
@@ -179,7 +180,7 @@ impl PairingStore for SqliteStore {
         .fetch_one(&mut *tx)
         .await?;
         if !found {
-            return Err(ApiError::Unauthorized);
+            return Err(ApiError::Store(StoreError::Unauthorized));
         }
         let row: Option<(Vec<u8>,)> = sqlx::query_as(
             "SELECT token_hash FROM pairing_channels
@@ -192,7 +193,7 @@ impl PairingStore for SqliteStore {
         .bind(now)
         .fetch_optional(&mut *tx)
         .await?;
-        let (token_hash,) = row.ok_or(ApiError::NotFound)?;
+        let (token_hash,) = row.ok_or(ApiError::Store(StoreError::NotFound))?;
         // The device is registered under the hash the new device sent; the server never holds its token.
         let device_id =
             insert_device(&mut tx, self.max_devices, account_id, &token_hash, now).await?;

@@ -16,53 +16,26 @@ pub struct ErrorBody {
     pub cell: Option<String>,
 }
 
+/// What a request can fail with. The errors a storage operation can also fail with are [`StoreError`]s in `Store` (never its
+/// `BadRequest`, `Conflict`, `Unsupported` or `Internal`, which have API forms of their own below), so the two do not keep parallel lists.
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
+    #[error(transparent)]
+    Store(StoreError),
     #[error("{1}")]
     BadRequest(&'static str, String),
-    #[error("missing or invalid device token")]
-    Unauthorized,
-    #[error("invalid login or passphrase")]
-    InvalidCredentials,
     #[error("registration is closed on this server")]
     RegistrationClosed,
-    #[error("a valid invite code is required to sign up on this server")]
-    InvalidInvite,
-    #[error("storage quota exceeded")]
-    QuotaExceeded,
-    /// The account's limits don't let this collection grow.
-    #[error("this account can't store more in this collection")]
-    CollectionDenied,
-    /// Over the account's `max_file_bytes`, which may be 0.
-    #[error("this file is larger than the account allows")]
-    FileTooLarge,
     #[error("too many requests; slow down")]
     RateLimited,
     /// A guessing cap (per login, per account, or on invite codes) is used up
     /// for this minute, whatever address the attempts came from.
     #[error("too many attempts; try again in a minute")]
     TooManyAttempts,
-    #[error("server is busy; retry shortly")]
-    Busy,
-    /// The server's disk is too full to take more data (see [`crate::disk`]).
-    /// Reads, deletes and everything else still work.
-    #[error("the server is out of storage space; try again later")]
-    ServerFull,
-    /// The account is being moved to another cell; writes resume once it has.
-    #[error("this account is moving to another server; retry shortly")]
-    AccountMoving,
-    /// The account moved to this cell. Devices put it in front of their
-    /// token's secret and carry on.
-    #[error("this account has moved to cell {0}")]
-    AccountMoved(String),
     #[error("{0}")]
     ClientTooOld(String),
-    #[error("not found")]
-    NotFound,
     #[error("{1}")]
     Conflict(&'static str, String),
-    #[error("collection was modified since the given timestamp")]
-    PreconditionFailed,
     #[error("{0}")]
     PayloadTooLarge(String),
     #[error("expected Content-Type: application/cbor")]
@@ -80,24 +53,13 @@ impl ApiError {
 
     fn status_and_code(&self) -> (StatusCode, &'static str) {
         match self {
+            ApiError::Store(e) => store_status_and_code(e),
             ApiError::BadRequest(code, _) => (StatusCode::BAD_REQUEST, code),
-            ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
-            ApiError::InvalidCredentials => (StatusCode::UNAUTHORIZED, "invalid_credentials"),
             ApiError::RegistrationClosed => (StatusCode::FORBIDDEN, "registration_closed"),
-            ApiError::InvalidInvite => (StatusCode::FORBIDDEN, "invalid_invite"),
-            ApiError::QuotaExceeded => (StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"),
-            ApiError::CollectionDenied => (StatusCode::FORBIDDEN, "collection_denied"),
-            ApiError::FileTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "file_too_large"),
             ApiError::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             ApiError::TooManyAttempts => (StatusCode::TOO_MANY_REQUESTS, "too_many_attempts"),
-            ApiError::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
-            ApiError::ServerFull => (StatusCode::INSUFFICIENT_STORAGE, "server_full"),
-            ApiError::AccountMoving => (StatusCode::SERVICE_UNAVAILABLE, "account_moving"),
-            ApiError::AccountMoved(_) => (StatusCode::MISDIRECTED_REQUEST, "account_moved"),
             ApiError::ClientTooOld(_) => (StatusCode::UPGRADE_REQUIRED, "client_too_old"),
-            ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             ApiError::Conflict(code, _) => (StatusCode::CONFLICT, code),
-            ApiError::PreconditionFailed => (StatusCode::PRECONDITION_FAILED, "modified_since"),
             ApiError::PayloadTooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
             ApiError::UnsupportedMediaType | ApiError::ExpectedOctetStream => {
                 (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type")
@@ -107,22 +69,34 @@ impl ApiError {
     }
 }
 
+/// The status and code of the storage errors that `ApiError::Store` holds.
+fn store_status_and_code(e: &StoreError) -> (StatusCode, &'static str) {
+    match e {
+        StoreError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
+        StoreError::InvalidCredentials => (StatusCode::UNAUTHORIZED, "invalid_credentials"),
+        StoreError::InvalidInvite => (StatusCode::FORBIDDEN, "invalid_invite"),
+        StoreError::QuotaExceeded => (StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"),
+        StoreError::CollectionDenied => (StatusCode::FORBIDDEN, "collection_denied"),
+        StoreError::FileTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "file_too_large"),
+        StoreError::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
+        StoreError::Full => (StatusCode::INSUFFICIENT_STORAGE, "server_full"),
+        StoreError::AccountMoving => (StatusCode::SERVICE_UNAVAILABLE, "account_moving"),
+        StoreError::AccountMoved(_) => (StatusCode::MISDIRECTED_REQUEST, "account_moved"),
+        StoreError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
+        StoreError::PreconditionFailed => (StatusCode::PRECONDITION_FAILED, "modified_since"),
+        // Never held: converted to the API's own forms by `From<StoreError>`.
+        StoreError::BadRequest { .. }
+        | StoreError::Conflict { .. }
+        | StoreError::Unsupported(_)
+        | StoreError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+    }
+}
+
 /// A backend's error, as clients see it.
 impl From<StoreError> for ApiError {
     fn from(e: StoreError) -> Self {
         match e {
             StoreError::BadRequest { message, .. } => ApiError::bad_request(message),
-            StoreError::Unauthorized => ApiError::Unauthorized,
-            StoreError::InvalidCredentials => ApiError::InvalidCredentials,
-            StoreError::InvalidInvite => ApiError::InvalidInvite,
-            StoreError::QuotaExceeded => ApiError::QuotaExceeded,
-            StoreError::CollectionDenied => ApiError::CollectionDenied,
-            StoreError::FileTooLarge => ApiError::FileTooLarge,
-            StoreError::Busy => ApiError::Busy,
-            StoreError::Full => ApiError::ServerFull,
-            StoreError::AccountMoving => ApiError::AccountMoving,
-            StoreError::AccountMoved(cell) => ApiError::AccountMoved(cell),
-            StoreError::NotFound => ApiError::NotFound,
             StoreError::Conflict { code, message } => {
                 let code = CONFLICT_CODES
                     .iter()
@@ -131,11 +105,11 @@ impl From<StoreError> for ApiError {
                     .unwrap_or("conflict");
                 ApiError::Conflict(code, message)
             }
-            StoreError::PreconditionFailed => ApiError::PreconditionFailed,
             StoreError::Unsupported(message) => ApiError::BadRequest("unsupported", message),
             StoreError::Internal(message) => {
                 ApiError::Internal(anyhow::anyhow!("storage: {message}"))
             }
+            shared => ApiError::Store(shared),
         }
     }
 }
@@ -144,23 +118,12 @@ impl From<StoreError> for ApiError {
 impl From<ApiError> for StoreError {
     fn from(e: ApiError) -> Self {
         match e {
+            ApiError::Store(e) => e,
             ApiError::BadRequest(code, message) => StoreError::BadRequest {
                 code: code.into(),
                 message,
             },
-            ApiError::Unauthorized => StoreError::Unauthorized,
-            ApiError::InvalidCredentials => StoreError::InvalidCredentials,
-            ApiError::InvalidInvite => StoreError::InvalidInvite,
-            ApiError::QuotaExceeded => StoreError::QuotaExceeded,
-            ApiError::CollectionDenied => StoreError::CollectionDenied,
-            ApiError::FileTooLarge => StoreError::FileTooLarge,
-            ApiError::Busy => StoreError::Busy,
-            ApiError::ServerFull => StoreError::Full,
-            ApiError::AccountMoving => StoreError::AccountMoving,
-            ApiError::AccountMoved(cell) => StoreError::AccountMoved(cell),
-            ApiError::NotFound => StoreError::NotFound,
             ApiError::Conflict(code, message) => StoreError::conflict(code, message),
-            ApiError::PreconditionFailed => StoreError::PreconditionFailed,
             ApiError::Internal(e) => {
                 tracing::error!(error = %e, "storage operation failed");
                 StoreError::Internal(e.to_string())
@@ -177,7 +140,7 @@ impl From<sqlx::Error> for ApiError {
         let full = matches!(&e, sqlx::Error::Database(db)
             if db.code().and_then(|c| c.parse::<i32>().ok()).is_some_and(|c| c & 0xff == 13));
         if full {
-            return ApiError::ServerFull;
+            return ApiError::Store(StoreError::Full);
         }
         // Contention, not a fault: the client should retry.
         let retryable = match &e {
@@ -191,7 +154,7 @@ impl From<sqlx::Error> for ApiError {
             _ => false,
         };
         if retryable {
-            ApiError::Busy
+            ApiError::Store(StoreError::Busy)
         } else {
             ApiError::Internal(e.into())
         }
@@ -210,16 +173,16 @@ impl IntoResponse for ApiError {
                 error,
                 message: self.to_string(),
                 cell: match &self {
-                    ApiError::AccountMoved(cell) => Some(cell.clone()),
+                    ApiError::Store(StoreError::AccountMoved(cell)) => Some(cell.clone()),
                     _ => None,
                 },
             }),
         )
             .into_response();
         let retry_after = match self {
-            ApiError::Busy => Some("2"),
+            ApiError::Store(StoreError::Busy) => Some("2"),
             // A move takes seconds.
-            ApiError::AccountMoving => Some("5"),
+            ApiError::Store(StoreError::AccountMoving) => Some("5"),
             // Windows last a minute.
             ApiError::TooManyAttempts => Some("60"),
             // The rate limiter sets its own; this is for paced file uploads.
@@ -279,7 +242,7 @@ mod tests {
     #[test]
     fn pool_exhaustion_asks_clients_to_retry() {
         let err = ApiError::from(sqlx::Error::PoolTimedOut);
-        assert!(matches!(err, ApiError::Busy));
+        assert!(matches!(err, ApiError::Store(StoreError::Busy)));
         let resp = err.into_response();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(resp.headers()[axum::http::header::RETRY_AFTER], "2");

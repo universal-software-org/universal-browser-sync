@@ -1,4 +1,5 @@
 use ubs_proto::{Device, PushMessage};
+use ubs_store_proto::StoreError;
 use uuid::Uuid;
 
 use super::SqliteStore;
@@ -99,8 +100,8 @@ impl DeviceStore for SqliteStore {
                 .await?;
         let Some((device_id, account_id, last_seen)) = found else {
             return Err(match self.moved_to(token_hash).await? {
-                Some(cell) => ApiError::AccountMoved(cell),
-                None => ApiError::Unauthorized,
+                Some(cell) => ApiError::Store(StoreError::AccountMoved(cell)),
+                None => ApiError::Store(StoreError::Unauthorized),
             });
         };
         // Only write last_seen occasionally so reads stay read-only.
@@ -160,7 +161,7 @@ impl DeviceStore for SqliteStore {
             .execute(&mut *tx)
             .await?;
         if result.rows_affected() == 0 {
-            return Err(ApiError::NotFound);
+            return Err(ApiError::Store(StoreError::NotFound));
         }
         forget_device(&mut tx, account_id, device_id).await?;
         tx.commit().await?;

@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 
 use ubs_proto::{CollectionInfo, PushMessage, Record, RecordOrder, RecordUpload};
+use ubs_store_proto::StoreError;
 use uuid::Uuid;
 
 use super::{SqliteStore, limits_from_columns};
@@ -155,7 +156,7 @@ impl RecordStore for SqliteStore {
         .fetch_one(&mut *tx)
         .await?;
         if frozen {
-            return Err(ApiError::AccountMoving);
+            return Err(ApiError::Store(StoreError::AccountMoving));
         }
         let limits = limits_from_columns((quota, denied, retention, max_file))?;
         let added = rules::batch_cost(&batch);
@@ -169,7 +170,7 @@ impl RecordStore for SqliteStore {
         // collection means the server lost writes (restored from a backup), and
         // the 412 sends the device to pull, notice and upload them again.
         if if_unmodified_since.is_some_and(|since| since != collection_last.unwrap_or(0)) {
-            return Err(ApiError::PreconditionFailed);
+            return Err(ApiError::Store(StoreError::PreconditionFailed));
         }
         let used_after =
             rules::usage_after(used, replaced, added, limits.quota_bytes(&self.defaults))?;

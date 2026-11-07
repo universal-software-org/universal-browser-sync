@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
+use ubs_store_proto::StoreError;
 
 use crate::error::{ApiError, ApiResult};
 
@@ -84,7 +85,9 @@ impl Disk {
     /// (never read, or unreadable): refusing every write on a disk we can't measure would be worse than the risk it guards.
     pub fn check(&self, bytes: u64) -> ApiResult<()> {
         match self.free() {
-            Some(free) if free < self.reserve().saturating_add(bytes) => Err(ApiError::ServerFull),
+            Some(free) if free < self.reserve().saturating_add(bytes) => {
+                Err(ApiError::Store(StoreError::Full))
+            }
             _ => Ok(()),
         }
     }
@@ -112,8 +115,14 @@ mod tests {
         let free = disk.free().unwrap();
         disk.set_reserve(free - 100);
         assert!(disk.check(100).is_ok());
-        assert!(matches!(disk.check(101), Err(ApiError::ServerFull)));
+        assert!(matches!(
+            disk.check(101),
+            Err(ApiError::Store(StoreError::Full))
+        ));
         disk.set_reserve(free + 1);
-        assert!(matches!(disk.check(0), Err(ApiError::ServerFull)));
+        assert!(matches!(
+            disk.check(0),
+            Err(ApiError::Store(StoreError::Full))
+        ));
     }
 }

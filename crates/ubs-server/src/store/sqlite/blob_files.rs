@@ -5,6 +5,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+use ubs_store_proto::StoreError;
 
 use uuid::Uuid;
 
@@ -41,9 +42,9 @@ impl BlobFiles {
             // What a failed write left would only take more of the disk.
             let _ = std::fs::remove_file(&part);
             match e.kind() {
-                ErrorKind::StorageFull => return ApiError::ServerFull,
+                ErrorKind::StorageFull => return ApiError::Store(StoreError::Full),
                 // The blob was deleted meanwhile, its directory with it: not worth trying again.
-                ErrorKind::NotFound => return ApiError::NotFound,
+                ErrorKind::NotFound => return ApiError::Store(StoreError::NotFound),
                 _ => {}
             }
             anyhow::Error::from(e)

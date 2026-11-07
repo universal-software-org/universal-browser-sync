@@ -2,6 +2,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use ubs_proto::{Command, CommandCreated, CommandUpload};
+use ubs_store_proto::StoreError;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -72,7 +73,7 @@ pub async fn ack(
         .ack_command(auth.account_id, auth.device_id, id)
         .await?;
     if !acked {
-        Err(ApiError::NotFound)
+        Err(ApiError::Store(StoreError::NotFound))
     } else {
         Ok(StatusCode::NO_CONTENT)
     }

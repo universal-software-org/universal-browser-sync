@@ -3,10 +3,10 @@
 // starts with the cell's number in two base32 characters, so the router needs no lookup. Only the
 // secret is hashed, so an account that moves keeps its tokens with a new cell in front.
 //
-// This mirrors `crates/ubs-proto/src/cell.rs`; both run the cases in `docs/cell-vectors.json`.
+// This mirrors `crates/ubs-proto/src/cell.rs`: the constants are generated from it (cell.generated.ts) and both run the cases in
+// `docs/cell-vectors.json`.
 
-const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-const MAX = 1023;
+import { CELL_BASE32 as BASE32, CELL_MAX as MAX } from './cell.generated';
 
 /** `c1` to `c1023`, with no leading zeros. */
 export function isCell(cell: string): boolean {

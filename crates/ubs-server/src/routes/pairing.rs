@@ -14,6 +14,7 @@ use ubs_proto::{
     PairingComplete, PairingJoin, PairingJoined, PairingOffer, PairingOffered, PairingRespond,
     PairingResult, PairingReveal, PairingStatus,
 };
+use ubs_store_proto::StoreError;
 
 use crate::AppState;
 use crate::auth::DeviceAuth;
@@ -46,7 +47,7 @@ fn header_hash(headers: &HeaderMap, name: &str) -> ApiResult<Vec<u8>> {
     let value = headers
         .get(name)
         .and_then(|v| v.to_str().ok())
-        .ok_or(ApiError::NotFound)?;
+        .ok_or(ApiError::Store(StoreError::NotFound))?;
     Ok(Sha256::digest(value.as_bytes()).to_vec())
 }
 
@@ -150,7 +151,7 @@ pub async fn respond(
     {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err(ApiError::NotFound)
+        Err(ApiError::Store(StoreError::NotFound))
     }
 }
 
@@ -169,7 +170,7 @@ pub async fn reveal(
         .get(TOKEN_HEADER)
         .and_then(|v| v.to_str().ok())
         .and_then(crate::auth::token_hash)
-        .ok_or(ApiError::NotFound)?;
+        .ok_or(ApiError::Store(StoreError::NotFound))?;
     if state
         .store
         .reveal_pairing(&id, &token_hash, &req.public_key)
@@ -177,7 +178,7 @@ pub async fn reveal(
     {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err(ApiError::NotFound)
+        Err(ApiError::Store(StoreError::NotFound))
     }
 }
 
@@ -195,7 +196,7 @@ pub async fn status(
         .pairing_status(&id, auth.device_id)
         .await?
         .map(Json)
-        .ok_or(ApiError::NotFound)
+        .ok_or(ApiError::Store(StoreError::NotFound))
 }
 
 /// Signed-in device: delivers the sealed account key; the server registers the new device.
@@ -232,7 +233,7 @@ pub async fn cancel(
     if state.store.cancel_pairing(&id, auth.device_id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err(ApiError::NotFound)
+        Err(ApiError::Store(StoreError::NotFound))
     }
 }
 
@@ -250,11 +251,11 @@ pub async fn result(
         .get(TOKEN_HEADER)
         .and_then(|v| v.to_str().ok())
         .and_then(crate::auth::token_hash)
-        .ok_or(ApiError::NotFound)?;
+        .ok_or(ApiError::Store(StoreError::NotFound))?;
     state
         .store
         .pairing_result(&id, &token_hash)
         .await?
         .map(Json)
-        .ok_or(ApiError::NotFound)
+        .ok_or(ApiError::Store(StoreError::NotFound))
 }

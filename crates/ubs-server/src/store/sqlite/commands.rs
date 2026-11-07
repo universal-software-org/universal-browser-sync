@@ -1,4 +1,5 @@
 use ubs_proto::{Command, PushMessage};
+use ubs_store_proto::StoreError;
 use uuid::Uuid;
 
 use super::SqliteStore;
@@ -26,7 +27,7 @@ impl CommandStore for SqliteStore {
         .fetch_one(&mut *tx)
         .await?;
         if !found {
-            return Err(ApiError::NotFound);
+            return Err(ApiError::Store(StoreError::NotFound));
         }
         let (pending, pending_bytes): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT count(*) FROM commands WHERE target_device = $1 AND expires_at > $3),

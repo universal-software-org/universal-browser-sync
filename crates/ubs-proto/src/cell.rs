@@ -118,4 +118,29 @@ mod tests {
             assert_eq!(channel_cell(c["id"].as_str().unwrap()), want, "{c}");
         }
     }
+
+    /// `extension/src/lib/cell.generated.ts` is these constants. `UBS_UPDATE_GENERATED=1` rewrites it.
+    #[test]
+    fn the_extensions_constants_are_generated_from_these() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../extension/src/lib/cell.generated.ts"
+        );
+        let alphabet = std::str::from_utf8(BASE32).unwrap();
+        let want = format!(
+            "// Generated from crates/ubs-proto/src/cell.rs by `cargo test -p ubs-proto` (UBS_UPDATE_GENERATED=1 rewrites it). Do not edit.\n\n\
+             /** The highest cell number: two base32 characters. */\n\
+             export const CELL_MAX = {MAX};\n\n\
+             /** The base32 alphabet of a pairing channel's cell prefix. */\n\
+             export const CELL_BASE32 = '{alphabet}';\n"
+        );
+        if std::env::var_os("UBS_UPDATE_GENERATED").is_some() {
+            std::fs::write(path, &want).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            want,
+            "run with UBS_UPDATE_GENERATED=1"
+        );
+    }
 }

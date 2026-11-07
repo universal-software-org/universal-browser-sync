@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use ubs_store_proto::StoreError;
 
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -37,7 +38,7 @@ async fn hash_permit() -> Result<OwnedSemaphorePermit, ApiError> {
     });
     match tokio::time::timeout(HASH_WAIT, Arc::clone(slots).acquire_owned()).await {
         Ok(Ok(permit)) => Ok(permit),
-        _ => Err(ApiError::Busy),
+        _ => Err(ApiError::Store(StoreError::Busy)),
     }
 }
 

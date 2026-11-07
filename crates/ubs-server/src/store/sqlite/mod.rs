@@ -50,6 +50,7 @@ pub const DEFAULT_BLOB_LIMITS: crate::store::BlobLimits = crate::store::BlobLimi
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
+use ubs_store_proto::StoreError;
 
 use sqlx::sqlite::SqlitePool;
 use sqlx::{Sqlite, Transaction};
@@ -170,7 +171,7 @@ impl SqliteStore {
             .fetch_optional(&mut *tx)
             .await?;
         if frozen == Some(true) {
-            return Err(ApiError::AccountMoving);
+            return Err(ApiError::Store(StoreError::AccountMoving));
         }
         Ok(tx)
     }

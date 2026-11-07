@@ -9,6 +9,7 @@
 //! [`SqliteStore::empty_blob_trash`] removes the files.
 
 use std::time::Duration;
+use ubs_store_proto::StoreError;
 
 use serde_bytes::ByteBuf;
 use uuid::Uuid;
@@ -33,7 +34,7 @@ impl BlobStore for SqliteStore {
         .fetch_one(&mut *tx)
         .await?;
         if !found {
-            return Err(ApiError::NotFound);
+            return Err(ApiError::Store(StoreError::NotFound));
         }
         let used: i64 = sqlx::query_scalar("SELECT used_bytes FROM accounts WHERE id = $1")
             .bind(blob.account_id)
@@ -106,7 +107,7 @@ impl BlobStore for SqliteStore {
         .fetch_optional(&self.reader)
         .await?;
         let Some((size, complete)) = blob else {
-            return Err(ApiError::NotFound);
+            return Err(ApiError::Store(StoreError::NotFound));
         };
         if complete {
             return Err(blob_complete());
@@ -159,7 +160,7 @@ impl BlobStore for SqliteStore {
         let Some((chunks, complete, stored)) = state else {
             drop(tx);
             self.files.remove(blob_id).await?;
-            return Err(ApiError::NotFound);
+            return Err(ApiError::Store(StoreError::NotFound));
         };
         if complete {
             return Err(blob_complete());

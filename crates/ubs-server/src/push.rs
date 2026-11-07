@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use ubs_store_proto::StoreError;
 
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -137,12 +138,12 @@ async fn authenticate(
 ) -> Result<(DeviceAuth, [u8; 32]), ApiError> {
     let Ok(Some(Ok(Message::Text(text)))) = tokio::time::timeout(AUTH_TIMEOUT, socket.recv()).await
     else {
-        return Err(ApiError::Unauthorized);
+        return Err(ApiError::Store(StoreError::Unauthorized));
     };
     let Ok(ClientMessage::Auth { token }) = serde_json::from_str(&text) else {
-        return Err(ApiError::Unauthorized);
+        return Err(ApiError::Store(StoreError::Unauthorized));
     };
-    let hash = auth::token_hash(&token).ok_or(ApiError::Unauthorized)?;
+    let hash = auth::token_hash(&token).ok_or(ApiError::Store(StoreError::Unauthorized))?;
     Ok((state.store.authenticate(&hash).await?, hash))
 }
 
@@ -200,7 +201,7 @@ async fn session(
     drop(slot);
     let (auth, token_hash) = match auth {
         Ok(found) => found,
-        Err(ApiError::AccountMoved(cell)) => return moved(socket, cell).await,
+        Err(ApiError::Store(StoreError::AccountMoved(cell))) => return moved(socket, cell).await,
         Err(_) => return close(socket, close_code::UNAUTHORIZED, "unauthorized").await,
     };
     // Subscribe before acknowledging, so no event between "ready" and now is lost.

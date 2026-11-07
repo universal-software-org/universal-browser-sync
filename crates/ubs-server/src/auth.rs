@@ -6,6 +6,7 @@ use axum::http::{HeaderMap, header};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
+use ubs_store_proto::StoreError;
 
 use crate::AppState;
 use crate::error::ApiError;
@@ -23,14 +24,14 @@ impl FromRequestParts<AppState> for DeviceAuth {
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or(ApiError::Unauthorized)?;
+            .ok_or(ApiError::Store(StoreError::Unauthorized))?;
         authenticate(&state.store, token).await
     }
 }
 
 /// Resolves a bearer token to its device.
 pub async fn authenticate(store: &Store, token: &str) -> Result<DeviceAuth, ApiError> {
-    let hash = token_hash(token).ok_or(ApiError::Unauthorized)?;
+    let hash = token_hash(token).ok_or(ApiError::Store(StoreError::Unauthorized))?;
     store.authenticate(&hash).await
 }
 

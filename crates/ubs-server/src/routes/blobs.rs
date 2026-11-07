@@ -8,6 +8,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use ubs_proto::{BlobCreate, BlobCreated};
+use ubs_store_proto::StoreError;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -110,7 +111,7 @@ pub async fn get_chunk(
         .store
         .get_blob_chunk(auth.device_id, id, n)
         .await?
-        .ok_or(ApiError::NotFound)?;
+        .ok_or(ApiError::Store(StoreError::NotFound))?;
     let data = data.into_vec();
     Metrics::inc(&state.metrics.file_bytes_downloaded, data.len() as u64);
     Ok(([(header::CONTENT_TYPE, OCTET_STREAM)], data))
@@ -132,6 +133,6 @@ pub async fn delete(
     {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err(ApiError::NotFound)
+        Err(ApiError::Store(StoreError::NotFound))
     }
 }
