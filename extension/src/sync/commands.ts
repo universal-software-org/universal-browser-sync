@@ -257,6 +257,32 @@ export class CommandProcessor {
     return this.running;
   }
 
+  /** What each kind of command does, and which count it adds to. A command is remembered as seen before its handler runs (at most once). */
+  private handlers(payload: Uint8Array): {
+    [K in DeviceCommand['kind']]: (
+      command: Extract<DeviceCommand, { kind: K }>,
+      result: ProcessResult,
+    ) => Promise<void>;
+  } {
+    return {
+      openTab: async (command, result) => {
+        await this.deps.openTab(command);
+        result.opened += 1;
+        await this.deps
+          .sendReceipt(command, 'opened')
+          .catch((err: unknown) => console.warn('[ubs] could not send a receipt', err));
+      },
+      receipt: async (command, result) => {
+        await this.deps.onReceipt(command);
+        result.receipts += 1;
+      },
+      file: async (command, result) => {
+        await this.deps.receiveFile(command, payload);
+        result.files += 1;
+      },
+    };
+  }
+
   private async run(): Promise<ProcessResult> {
     const result: ProcessResult = { opened: 0, files: 0, receipts: 0, rejected: 0 };
     const pending = await this.deps.api.commands();
@@ -277,19 +303,12 @@ export class CommandProcessor {
           seen.add(command.id);
           // Remember before acting, so a crash mid-way can't open a tab twice.
           await this.deps.seen.setValue([...seen].slice(-SEEN_LIMIT));
-          if (command.kind === 'openTab') {
-            await this.deps.openTab(command);
-            result.opened += 1;
-            await this.deps
-              .sendReceipt(command, 'opened')
-              .catch((err: unknown) => console.warn('[ubs] could not send a receipt', err));
-          } else if (command.kind === 'receipt') {
-            await this.deps.onReceipt(command);
-            result.receipts += 1;
-          } else {
-            await this.deps.receiveFile(command, c.payload);
-            result.files += 1;
-          }
+          // The table is keyed by kind, so each handler gets its own kind of command.
+          const handle = this.handlers(c.payload)[command.kind] as (
+            command: DeviceCommand,
+            result: ProcessResult,
+          ) => Promise<void>;
+          await handle(command, result);
         } else {
           result.rejected += 1;
         }

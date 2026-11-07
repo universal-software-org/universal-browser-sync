@@ -8,7 +8,7 @@ import { errorMessage } from '@/ui/hooks';
 
 import { useApp } from './context';
 import { defaultDeviceName, deviceNameFor, hasPlatformHint, isBrave, platformName } from './device-name';
-import { DEFAULT_SERVER, requestServerAccess } from './helpers';
+import { DEFAULT_SERVER, requestServerAccess } from './server-access';
 
 /** The server address, filled with the most recent known server while it is empty. */
 export function useServerUrl() {

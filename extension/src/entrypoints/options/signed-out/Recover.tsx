@@ -4,7 +4,7 @@ import { useBusy, useFields } from '@/ui/hooks';
 
 import { useApp } from '../context';
 import { DeviceNameField, OtherWays, useConnectionForm } from '../fields';
-import { startServerAccess } from '../helpers';
+import { startServerAccess } from '../server-access';
 import { PassphraseStrength, checkNewPassphrase } from '../passphrase';
 
 export function Recover() {

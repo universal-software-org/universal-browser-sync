@@ -14,7 +14,7 @@ import {
   confirmReplace,
   useConnectionForm,
 } from '../fields';
-import { startServerAccess } from '../helpers';
+import { startServerAccess } from '../server-access';
 import { PassphraseStrength, checkNewPassphrase } from '../passphrase';
 
 type Mode = 'login' | 'signup';

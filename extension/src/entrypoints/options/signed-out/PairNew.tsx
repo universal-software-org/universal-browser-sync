@@ -15,7 +15,8 @@ import {
   confirmReplace,
   useConnectionForm,
 } from '../fields';
-import { POLL_MS, cameraMessage, formatSas, hostOf, startServerAccess } from '../helpers';
+import { POLL_MS, cameraMessage, formatSas } from '../helpers';
+import { hostOf, startServerAccess } from '../server-access';
 
 type Step = { step: 'form' } | { step: 'account'; login: string; from: string } | { step: 'sas'; from: string };
 
