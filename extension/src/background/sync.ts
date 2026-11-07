@@ -19,16 +19,26 @@ import {
 import { type BookmarkNode, BookmarksCollection, type BookmarksApi } from '@/collections/bookmarks';
 import { EchoGuard, HistoryCollection, type HistoryApi, HistoryTracker, historyWindowMs } from '@/collections/history';
 import { TabsCollection, type RawTab } from '@/collections/tabs';
-import { type HistoryStore, LOCAL_BOOKMARKS, clearBookmarkState, createBookmarkStore, idbHistoryStore } from '@/lib/db';
+import type { AccountKey } from '@/crypto';
+import { LOCAL_BOOKMARKS, clearBookmarkState, createBookmarkStore } from '@/lib/bookmark-store';
+import { type HistoryStore, idbHistoryStore } from '@/lib/history-store';
 import { type HistoryQueueKey, historyQueueKey } from '@/lib/history-queue-key';
 import {
+  type CollectionSettings,
   collectionSettingsItem,
   cursorsItem,
   historyImportedItem,
   lastTabsUploadItem,
   saveAccountLimits,
 } from '@/lib/storage';
-import { type AccountLimits, type LastSync, accountItem, accountLimitsItem, lastSyncItem } from '@/lib/page-state';
+import {
+  type AccountLimits,
+  type AccountState,
+  type LastSync,
+  accountItem,
+  accountLimitsItem,
+  lastSyncItem,
+} from '@/lib/page-state';
 import { type Collection, SyncEngine, type SyncOptions, storageCursorStore } from '@/sync/engine';
 
 import { type AccountManager, type BrowserName, NotUnlockedError } from './account';
@@ -270,117 +280,156 @@ export class Syncer {
       const settings = await collectionSettingsItem.getValue();
       const limits = await this.limits(client);
       const engine = new SyncEngine(client, key, storageCursorStore(cursorsItem));
-      const collections: Collection[] = [];
       // Collections the account's limits deny are left alone; what they hold stays on the server.
       const wanted = (name: string) => (!only || only.has(name)) && !limits.deniedCollections.includes(name);
-      // With tabs off, the collection still syncs until this device's snapshot is deleted.
-      if ((settings.tabs || (await lastTabsUploadItem.getValue()) !== null) && wanted('tabs')) {
-        collections.push(
-          new TabsCollection({
-            deviceId: account.deviceId,
-            deviceName: account.deviceName,
-            browser: this.browserName,
-            readTabs: () => browser.tabs.query({}) as Promise<RawTab[]>,
-            shared: settings.tabs,
-            lastUpload: lastTabsUploadItem,
-          }),
-        );
-      }
-      if (settings.history && wanted('history') && (await hasPermission('history'))) {
-        await this.queueKey.ensure(key);
-        const canSetVisitTime = this.browserName === 'firefox';
-        const windowMs = historyWindowMs(limits.retentionDays, canSetVisitTime);
-        const queueAll = () => this.historyTracker.importExisting((q) => browser.history.search(q), windowMs);
-        if ((await historyImportedItem.getValue()) < windowMs) {
-          await queueAll();
-          await historyImportedItem.setValue(windowMs);
-        }
-        const historyKeys = key.collection('history');
-        freeLater.push(historyKeys);
-        collections.push(
-          new HistoryCollection({
-            history: this.historyApi(),
-            store: this.historyStore,
-            opener: await this.queueKey.opener(key),
-            recordId: (url) => historyKeys.recordId(url),
-            guard: this.historyGuard,
-            canSetVisitTime,
-            windowMs,
-            queueAll,
-          }),
-        );
-      }
-      if (settings.bookmarks && wanted('bookmarks') && (await hasPermission('bookmarks'))) {
-        const localKeys = key.collection(LOCAL_BOOKMARKS);
-        freeLater.push(localKeys);
-        collections.push(
-          new BookmarksCollection({
-            api: this.bookmarksApi(),
-            store: createBookmarkStore(localKeys),
-            flavor: this.browserName === 'firefox' ? 'firefox' : 'chrome',
-          }),
-        );
-      }
-      // A collection is unchanged if the server's last-modified time is the one
-      // our cursor already has; the engine then uploads first, and pulls only on
-      // a conflict or if its last pull didn't finish.
-      let unchanged = (_name: string) => false;
-      if (options.checkFirst && collections.length > 0) {
-        const server = new Map((await client.collections()).map((c) => [c.name, c.last_modified]));
-        const cursors = await cursorsItem.getValue();
-        unchanged = (name) => (server.get(name) ?? 0) === (cursors[name]?.lastModified ?? -1);
-      }
-      // One failing collection must not stop the others (e.g. history blocking bookmarks).
-      let failure: unknown;
-      for (const c of collections) {
-        try {
-          await engine.sync(c, { uploadFirst: options.uploadFirst || unchanged(c.name) });
-        } catch (err) {
-          if (isRevoked(err) || isMoved(err) || isMoving(err)) throw err;
-          if (isCollectionDenied(err)) {
-            // The limits changed since they were fetched: fetch them again next sync, which
-            // then leaves this collection alone. Not a failure of the sync.
-            await accountLimitsItem.setValue({ ...limits, fetchedAt: 0 });
-            continue;
-          }
-          if (err instanceof Error && !(err instanceof ApiError)) err.message = `${c.name}: ${err.message}`;
-          console.error('[ubs] collection sync failed', c.name, err);
-          failure ??= err;
-        }
-      }
-      if (failure) throw failure;
+      const collections = await this.buildCollections({ account, key, settings, limits, wanted, freeLater });
+      await this.runCollections(engine, client, collections, limits, options);
       outcome = { at: Date.now() };
       // Large first uploads are split across syncs.
       if (settings.history && wanted('history') && (await this.historyStore.countDirty()) > 0) {
         this.schedule(2_000, 'history');
       }
     } catch (err) {
-      if (err instanceof NotUnlockedError) return (await lastSyncItem.getValue()) ?? { at: 0 };
-      if (isRevoked(err)) {
-        // This device was revoked from another device (or the account deleted).
-        if (token) await this.account.revoked(token);
-        return { at: Date.now(), error: 'This device was signed out' };
-      }
-      if (isMoved(err)) {
-        // The account moved to another cell; once the token says so, everything syncs again.
-        if (token) await this.account.moved(token, err.cell);
-        return (await lastSyncItem.getValue()) ?? { at: 0 };
-      }
-      if (isMoving(err)) {
-        // Writes are refused while the account is copied to another cell, which takes seconds.
-        outcome = await this.unreachable();
-        for (const name of only ?? ['tabs', 'history', 'bookmarks']) this.schedule(MOVING_RETRY_MS, name);
-      } else if (isNetworkError(err)) {
-        outcome = await this.unreachable();
-      } else {
-        console.error('[ubs] sync failed', err);
-        outcome = { at: Date.now(), error: err instanceof Error ? err.message : String(err) };
-      }
+      const handled = await this.outcomeOfError(err, token, only);
+      if (handled.done) return handled.outcome;
+      outcome = handled.outcome;
     } finally {
       freeLater.forEach((k) => k.free());
     }
     await lastSyncItem.setValue(outcome);
     return outcome;
+  }
+
+  /** The collections this sync covers: enabled in the settings, allowed by the limits and the browser's permissions. */
+  private async buildCollections(ctx: {
+    account: AccountState;
+    key: AccountKey;
+    settings: CollectionSettings;
+    limits: AccountLimits;
+    wanted(name: string): boolean;
+    /** Keys the collections hold, freed once the sync ends. */
+    freeLater: Array<{ free(): void }>;
+  }): Promise<Collection[]> {
+    const { account, key, settings, limits, wanted, freeLater } = ctx;
+    const collections: Collection[] = [];
+    // With tabs off, the collection still syncs until this device's snapshot is deleted.
+    if ((settings.tabs || (await lastTabsUploadItem.getValue()) !== null) && wanted('tabs')) {
+      collections.push(
+        new TabsCollection({
+          deviceId: account.deviceId,
+          deviceName: account.deviceName,
+          browser: this.browserName,
+          readTabs: () => browser.tabs.query({}) as Promise<RawTab[]>,
+          shared: settings.tabs,
+          lastUpload: lastTabsUploadItem,
+        }),
+      );
+    }
+    if (settings.history && wanted('history') && (await hasPermission('history'))) {
+      await this.queueKey.ensure(key);
+      const canSetVisitTime = this.browserName === 'firefox';
+      const windowMs = historyWindowMs(limits.retentionDays, canSetVisitTime);
+      const queueAll = () => this.historyTracker.importExisting((q) => browser.history.search(q), windowMs);
+      if ((await historyImportedItem.getValue()) < windowMs) {
+        await queueAll();
+        await historyImportedItem.setValue(windowMs);
+      }
+      const historyKeys = key.collection('history');
+      freeLater.push(historyKeys);
+      collections.push(
+        new HistoryCollection({
+          history: this.historyApi(),
+          store: this.historyStore,
+          opener: await this.queueKey.opener(key),
+          recordId: (url) => historyKeys.recordId(url),
+          guard: this.historyGuard,
+          canSetVisitTime,
+          windowMs,
+          queueAll,
+        }),
+      );
+    }
+    if (settings.bookmarks && wanted('bookmarks') && (await hasPermission('bookmarks'))) {
+      const localKeys = key.collection(LOCAL_BOOKMARKS);
+      freeLater.push(localKeys);
+      collections.push(
+        new BookmarksCollection({
+          api: this.bookmarksApi(),
+          store: createBookmarkStore(localKeys),
+          flavor: this.browserName === 'firefox' ? 'firefox' : 'chrome',
+        }),
+      );
+    }
+    return collections;
+  }
+
+  /** Syncs each collection in turn; one failing must not stop the others. Throws the first failure that ends the sync or is left over. */
+  private async runCollections(
+    engine: SyncEngine,
+    client: SyncClient,
+    collections: Collection[],
+    limits: AccountLimits,
+    options: SyncOptions & { checkFirst?: boolean },
+  ): Promise<void> {
+    // A collection is unchanged if the server's last-modified time is the one
+    // our cursor already has; the engine then uploads first, and pulls only on
+    // a conflict or if its last pull didn't finish.
+    let unchanged = (_name: string) => false;
+    if (options.checkFirst && collections.length > 0) {
+      const server = new Map((await client.collections()).map((c) => [c.name, c.last_modified]));
+      const cursors = await cursorsItem.getValue();
+      unchanged = (name) => (server.get(name) ?? 0) === (cursors[name]?.lastModified ?? -1);
+    }
+    // One failing collection must not stop the others (e.g. history blocking bookmarks).
+    let failure: unknown;
+    for (const c of collections) {
+      try {
+        await engine.sync(c, { uploadFirst: options.uploadFirst || unchanged(c.name) });
+      } catch (err) {
+        if (isRevoked(err) || isMoved(err) || isMoving(err)) throw err;
+        if (isCollectionDenied(err)) {
+          // The limits changed since they were fetched: fetch them again next sync, which
+          // then leaves this collection alone. Not a failure of the sync.
+          await accountLimitsItem.setValue({ ...limits, fetchedAt: 0 });
+          continue;
+        }
+        if (err instanceof Error && !(err instanceof ApiError)) err.message = `${c.name}: ${err.message}`;
+        console.error('[ubs] collection sync failed', c.name, err);
+        failure ??= err;
+      }
+    }
+    if (failure) throw failure;
+  }
+
+  /**
+   * What a failed sync means: this device signed out, the account moved, or an outcome to record.
+   * `done` means the outcome is final and nothing more is recorded.
+   */
+  private async outcomeOfError(
+    err: unknown,
+    token: string | undefined,
+    only: Set<string> | undefined,
+  ): Promise<{ done: boolean; outcome: LastSync }> {
+    if (err instanceof NotUnlockedError) return { done: true, outcome: (await lastSyncItem.getValue()) ?? { at: 0 } };
+    if (isRevoked(err)) {
+      // This device was revoked from another device (or the account deleted).
+      if (token) await this.account.revoked(token);
+      return { done: true, outcome: { at: Date.now(), error: 'This device was signed out' } };
+    }
+    if (isMoved(err)) {
+      // The account moved to another cell; once the token says so, everything syncs again.
+      if (token) await this.account.moved(token, err.cell);
+      return { done: true, outcome: (await lastSyncItem.getValue()) ?? { at: 0 } };
+    }
+    if (isMoving(err)) {
+      // Writes are refused while the account is copied to another cell, which takes seconds.
+      const outcome = await this.unreachable();
+      for (const name of only ?? ['tabs', 'history', 'bookmarks']) this.schedule(MOVING_RETRY_MS, name);
+      return { done: false, outcome };
+    }
+    if (isNetworkError(err)) return { done: false, outcome: await this.unreachable() };
+    console.error('[ubs] sync failed', err);
+    return { done: false, outcome: { at: Date.now(), error: err instanceof Error ? err.message : String(err) } };
   }
 }
 

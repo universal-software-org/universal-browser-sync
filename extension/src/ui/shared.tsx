@@ -8,7 +8,8 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { browser } from 'wxt/browser';
 
 import { addToOutbox, inboxFile } from '@/lib/file-store';
-import { handOverFiles, send } from '@/lib/messages';
+import { handOverFiles } from '@/lib/file-handover';
+import { send } from '@/lib/messages';
 import { type ShareEntry, type ShareStatus, accountLimitsItem, devicesItem, shareHistoryItem } from '@/lib/page-state';
 import { useAsync, useBusy, useStorageItem } from '@/ui/hooks';
 import { PageLink } from '@/ui/page-link';

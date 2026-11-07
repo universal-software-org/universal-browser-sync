@@ -2,6 +2,8 @@
 // the right one (see `ubs_proto::cell`). A device token is `<cell>.<secret>` and a pairing channel ID
 // starts with the cell's number in two base32 characters, so the router needs no lookup. Only the
 // secret is hashed, so an account that moves keeps its tokens with a new cell in front.
+//
+// This mirrors `crates/ubs-proto/src/cell.rs`; both run the cases in `docs/cell-vectors.json`.
 
 const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const MAX = 1023;

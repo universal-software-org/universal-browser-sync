@@ -185,11 +185,10 @@ export class SyncEngine {
   }
 
   private async pull(collection: Collection, keys: CollectionKeys, result: SyncResult): Promise<Cursor> {
-    const fromStart: Cursor = { since: 0, lastModified: 0, complete: false, full: true };
-    let cursor = (await this.cursors.get(collection.name)) ?? fromStart;
+    let cursor = (await this.cursors.get(collection.name)) ?? FROM_START;
     // The IDs seen so far live only in memory, so an interrupted full pull restarts.
     if (cursor.full || (cursor.since === 0 && cursor.afterId === undefined)) {
-      cursor = { ...fromStart, epoch: cursor.epoch };
+      cursor = { ...FROM_START, epoch: cursor.epoch };
     }
     const live = new Set<string>();
     const deleted = new Set<string>();
@@ -205,29 +204,11 @@ export class SyncEngine {
       if (page.records.length > this.pageSize) {
         throw new Error(`${collection.name}: server sent more records than asked for`);
       }
-      const restart = () => {
+      const restart = restartFor(cursor, page);
+      if (restart) {
         if (++restarts > MAX_RESTARTS) throw new Error(`${collection.name}: server restarted the pull too often`);
-      };
-      if (cursor.epoch !== undefined && cursor.epoch !== page.epoch) {
-        restart();
-        const lostWrites = readUpTo(cursor) > page.restored_until;
-        if (lostWrites) await collection.forgetRemote?.();
-        cursor = lostWrites ? { ...fromStart, epoch: page.epoch } : { ...cursor, epoch: page.epoch };
-        await this.cursors.set(collection.name, cursor);
-        continue;
-      }
-      if (!cursor.full && cursor.epoch !== undefined && page.last_modified < readUpTo(cursor)) {
-        // The collection is older than what was already read: it was emptied or restored
-        // without a new epoch. Records this device has already seen are no longer there.
-        restart();
-        await collection.forgetRemote?.();
-        cursor = { ...fromStart, epoch: page.epoch };
-        await this.cursors.set(collection.name, cursor);
-        continue;
-      }
-      if (!cursor.full && page.tombstones_purged_until > readUpTo(cursor)) {
-        restart();
-        cursor = { ...fromStart, epoch: page.epoch };
+        if (restart.forgetRemote) await collection.forgetRemote?.();
+        cursor = restart.cursor;
         await this.cursors.set(collection.name, cursor);
         continue;
       }
@@ -241,31 +222,7 @@ export class SyncEngine {
 
       if (!page.next && cursor.full) await collection.reconcile?.(live, deleted);
 
-      const last = page.records.at(-1);
-      const next: Cursor = page.next
-        ? {
-            since: page.next.since,
-            afterId: page.next.after_id,
-            lastModified: page.last_modified,
-            complete: false,
-            ...(cursor.full && { full: true }),
-            epoch: page.epoch,
-          }
-        : last
-          ? {
-              since: last.modified,
-              afterId: last.id,
-              lastModified: page.last_modified,
-              complete: true,
-              epoch: page.epoch,
-            }
-          : {
-              since: cursor.since,
-              afterId: cursor.afterId,
-              lastModified: page.last_modified,
-              complete: true,
-              epoch: page.epoch,
-            };
+      const next = nextCursor(cursor, page);
       if (page.next && !cursorAdvanced(cursor, next)) {
         throw new Error(`${collection.name}: server page cursor did not advance`);
       }
@@ -296,6 +253,51 @@ export class SyncEngine {
       result.uploaded += batch.length;
     }
   }
+}
+
+const FROM_START: Cursor = { since: 0, lastModified: 0, complete: false, full: true };
+
+/**
+ * Whether a page shows the pull must start over, and from which cursor: the server's epoch
+ * changed (restored from a backup), the collection is older than what was already read (emptied or
+ * restored without a new epoch), or tombstones were purged past the cursor. `forgetRemote` says this
+ * device's copy of what the server had is no longer valid.
+ */
+function restartFor(cursor: Cursor, page: RecordPage): { cursor: Cursor; forgetRemote: boolean } | null {
+  const fromStart = { ...FROM_START, epoch: page.epoch };
+  if (cursor.epoch !== undefined && cursor.epoch !== page.epoch) {
+    const lostWrites = readUpTo(cursor) > page.restored_until;
+    return { cursor: lostWrites ? fromStart : { ...cursor, epoch: page.epoch }, forgetRemote: lostWrites };
+  }
+  if (!cursor.full && cursor.epoch !== undefined && page.last_modified < readUpTo(cursor)) {
+    // Records this device has already seen are no longer there.
+    return { cursor: fromStart, forgetRemote: true };
+  }
+  if (!cursor.full && page.tombstones_purged_until > readUpTo(cursor))
+    return { cursor: fromStart, forgetRemote: false };
+  return null;
+}
+
+/** Where the pull stands after applying `page`. */
+function nextCursor(cursor: Cursor, page: RecordPage): Cursor {
+  if (page.next) {
+    return {
+      since: page.next.since,
+      afterId: page.next.after_id,
+      lastModified: page.last_modified,
+      complete: false,
+      ...(cursor.full && { full: true }),
+      epoch: page.epoch,
+    };
+  }
+  const last = page.records.at(-1);
+  return {
+    since: last ? last.modified : cursor.since,
+    afterId: last ? last.id : cursor.afterId,
+    lastModified: page.last_modified,
+    complete: true,
+    epoch: page.epoch,
+  };
 }
 
 /** Everything up to this time has been read. */

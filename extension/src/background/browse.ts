@@ -101,12 +101,32 @@ interface HistoryState {
 
 type Api = Pick<RecordApi, 'getRecords'>;
 
+/** Shares one load among callers: a call while one is running gets that load's result instead of starting another. */
+class SingleFlight<V> {
+  private current: Promise<V> | undefined;
+
+  run(start: () => Promise<V>): Promise<V> {
+    if (this.current) return this.current;
+    const loading = start();
+    this.current = loading;
+    const done = () => {
+      if (this.current === loading) this.current = undefined;
+    };
+    loading.then(done, done);
+    return loading;
+  }
+
+  reset(): void {
+    this.current = undefined;
+  }
+}
+
 export class BrowseCache {
   private tabsView: TabsView | undefined;
   private bookmarksState: BookmarksState | undefined;
   private historyState: HistoryState | undefined;
-  private bookmarksLoading: Promise<BookmarksView> | undefined;
-  private historyLoading: Promise<HistoryView> | undefined;
+  private readonly bookmarksFlight = new SingleFlight<BookmarksView>();
+  private readonly historyFlight = new SingleFlight<HistoryView>();
   /** Bumped by clear(), so a load that was running then doesn't refill the cache. */
   private generation = 0;
 
@@ -115,8 +135,8 @@ export class BrowseCache {
     this.tabsView = undefined;
     this.bookmarksState = undefined;
     this.historyState = undefined;
-    this.bookmarksLoading = undefined;
-    this.historyLoading = undefined;
+    this.bookmarksFlight.reset();
+    this.historyFlight.reset();
   }
 
   /** Every device's open tabs, fetched in full each time. */
@@ -131,20 +151,15 @@ export class BrowseCache {
 
   /** Every bookmark, as a tree; fetched in full once, then brought up to date on each call until `refresh`. */
   bookmarks(api: Api, key: AccountKey, options: { refresh?: boolean } = {}): Promise<BookmarksView> {
-    if (this.bookmarksLoading) return this.bookmarksLoading;
-    const generation = this.generation;
-    const previous = options.refresh ? undefined : this.bookmarksState;
-    const loaded = loadBookmarks(api, key, previous).then((state) => {
-      if (this.generation === generation) this.bookmarksState = state;
-      return state.view;
+    return this.bookmarksFlight.run(() => {
+      const generation = this.generation;
+      const previous = options.refresh ? undefined : this.bookmarksState;
+      const loaded = loadBookmarks(api, key, previous).then((state) => {
+        if (this.generation === generation) this.bookmarksState = state;
+        return state.view;
+      });
+      return this.orLastCopy(loaded, generation, () => this.bookmarksState?.view);
     });
-    const loading = this.orLastCopy(loaded, generation, () => this.bookmarksState?.view);
-    this.bookmarksLoading = loading;
-    const done = () => {
-      if (this.bookmarksLoading === loading) this.bookmarksLoading = undefined;
-    };
-    loading.then(done, done);
-    return loading;
   }
 
   /**
@@ -152,26 +167,21 @@ export class BrowseCache {
    * `more` fetches the next one; any other call adds what changed since.
    */
   history(api: Api, key: AccountKey, options: { more?: boolean; refresh?: boolean } = {}): Promise<HistoryView> {
-    if (this.historyLoading) return this.historyLoading;
-    const state = options.refresh ? undefined : this.historyState;
-    if (state && options.more && !state.next) return Promise.resolve(viewOf(state));
-    const generation = this.generation;
-    const load = !state
-      ? loadHistoryPage(api, key, undefined)
-      : options.more
-        ? loadHistoryPage(api, key, state)
-        : updateHistory(api, key, state);
-    const loaded = load.then((next) => {
-      if (this.generation === generation) this.historyState = next;
-      return viewOf(next);
+    return this.historyFlight.run(() => {
+      const state = options.refresh ? undefined : this.historyState;
+      if (state && options.more && !state.next) return Promise.resolve(viewOf(state));
+      const generation = this.generation;
+      const load = !state
+        ? loadHistoryPage(api, key, undefined)
+        : options.more
+          ? loadHistoryPage(api, key, state)
+          : updateHistory(api, key, state);
+      const loaded = load.then((next) => {
+        if (this.generation === generation) this.historyState = next;
+        return viewOf(next);
+      });
+      return this.orLastCopy(loaded, generation, () => this.historyState && viewOf(this.historyState));
     });
-    const loading = this.orLastCopy(loaded, generation, () => this.historyState && viewOf(this.historyState));
-    this.historyLoading = loading;
-    const done = () => {
-      if (this.historyLoading === loading) this.historyLoading = undefined;
-    };
-    loading.then(done, done);
-    return loading;
   }
 
   /** `loading`, or if it fails, the last copy with the error; throws only if there is none. */

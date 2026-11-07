@@ -7,7 +7,8 @@ import {
   applyOrder,
   parseBookmarkRecord,
 } from '@/collections/bookmarks';
-import { LOCAL_BOOKMARKS, clearBookmarkState, createBookmarkStore, openUbsDb } from '@/lib/db';
+import { LOCAL_BOOKMARKS, clearBookmarkState, createBookmarkStore } from '@/lib/bookmark-store';
+import { openUbsDb } from '@/lib/db';
 import { type RecordApi, SyncEngine } from '@/sync/engine';
 
 import { FakeBookmarks } from './fake-bookmarks';

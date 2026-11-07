@@ -1,0 +1,21 @@
+{
+  "_": "Cases for cells, tokens and channel IDs. Both implementations run them: crates/ubs-proto/src/cell.rs and extension/src/lib/cell.ts.",
+  "valid_cells": ["c1", "c2", "c31", "c32", "c500", "c1023"],
+  "invalid_cells": ["", "c", "c0", "c01", "c1024", "C1", "d1", "c1a", "c-1", "c+1", "c 1", "c1.", "c10000"],
+  "tokens": [
+    { "token": "c7.abc", "cell": "c7", "secret": "abc" },
+    { "token": "c12.x.y", "cell": "c12", "secret": "x.y" },
+    { "token": "abc", "cell": null, "secret": null },
+    { "token": "c7.", "cell": null, "secret": null },
+    { "token": "c0.abc", "cell": null, "secret": null },
+    { "token": ".abc", "cell": null, "secret": null }
+  ],
+  "channels": [
+    { "id": "ABK7Q2MXF4PZ9RTB3D", "cell": "c1" },
+    { "id": "BAK7Q2MXF4PZ9RTB3D", "cell": "c32" },
+    { "id": "7787Q2MXF4PZ9RTB3D", "cell": "c1023" },
+    { "id": "AAK7Q2", "cell": null },
+    { "id": "ab", "cell": null },
+    { "id": "a!K7Q2", "cell": null }
+  ]
+}

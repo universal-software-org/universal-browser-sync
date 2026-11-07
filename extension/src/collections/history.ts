@@ -10,7 +10,7 @@
 //
 // Deletions travel as encrypted records with `deleted: true` (not server
 // tombstones), so receivers learn which URL to delete.
-import type { DirtyHistoryEntry, HistoryStore } from '@/lib/db';
+import type { DirtyHistoryEntry, HistoryStore } from '@/lib/history-store';
 import type { QueueOpener } from '@/lib/history-queue-key';
 import type { Collection, Incoming, Outgoing } from '@/sync/engine';
 
@@ -121,51 +121,59 @@ export class HistoryCollection implements Collection {
       if (!rec || this.deps.recordId(rec.url) !== r.id) continue;
 
       try {
-        if (rec.deleted) {
-          await this.deps.store.deleteMirror(r.id);
-          // The browser can only delete a URL's whole history, so visits made since the deletion
-          // (here, or on a device that hadn't heard of it) are put back afterwards. The old ones
-          // must not come back with them. Visits just after the deletion count as part of it,
-          // since the two devices' clocks may differ. Chrome's stand-in visits are not real ones.
-          const synthetic = new Set(await this.deps.store.getSynthetic(r.id));
-          const newer = (await localVisits(this.deps.history, rec.url)).filter(
-            (t) => !synthetic.has(t) && t > (rec.deletedAt ?? 0) + DELETION_SKEW_MS,
-          );
-          this.deps.guard.expect(rec.url);
-          await this.deps.history.deleteUrl({ url: rec.url });
-          if (newer.length > 0 && this.deps.canSetVisitTime) {
-            for (const visitTime of newer) {
-              this.deps.guard.expect(rec.url);
-              await this.deps.history.addUrl({ url: rec.url, visitTime });
-            }
-          } else if (newer.length > 0) {
-            // Chrome can't backdate: keep the page known with one visit stamped now, never uploaded.
-            this.deps.guard.expect(rec.url);
-            await this.deps.history.addUrl({ url: rec.url });
-            await this.deps.store.addSynthetic(r.id, await localVisits(this.deps.history, rec.url));
-          }
-          continue;
-        }
-        await this.deps.store.putMirror(r.id, rec.visits);
-        const local = await localVisits(this.deps.history, rec.url);
-        if (this.deps.canSetVisitTime) {
-          const missing = rec.visits.filter((t) => t >= cutoff && !local.includes(t));
-          for (const visitTime of missing) {
-            this.deps.guard.expect(rec.url);
-            await this.deps.history.addUrl({ url: rec.url, title: rec.title, visitTime });
-          }
-        } else if (local.length === 0) {
-          this.deps.guard.expect(rec.url);
-          await this.deps.history.addUrl({ url: rec.url, title: rec.title });
-          // That visit is stamped "now"; remember it so it is never uploaded as real.
-          await this.deps.store.addSynthetic(r.id, await localVisits(this.deps.history, rec.url));
-        }
+        if (rec.deleted) await this.applyDeletion(r.id, rec);
+        else await this.applyVisits(r.id, rec, cutoff);
       } catch (err) {
         // The browser refuses some URLs (internal schemes, odd times). One page
         // it won't record must not stop the rest of the history, or bookmarks.
         // The record ID, not the URL, so browsing history stays out of logs.
         console.warn('[ubs] could not apply history record', r.id, err);
       }
+    }
+  }
+
+  /**
+   * The browser can only delete a URL's whole history, so visits made since the deletion
+   * (here, or on a device that hadn't heard of it) are put back afterwards. The old ones
+   * must not come back with them. Visits just after the deletion count as part of it,
+   * since the two devices' clocks may differ. Chrome's stand-in visits are not real ones.
+   */
+  private async applyDeletion(id: string, rec: HistoryRecord): Promise<void> {
+    await this.deps.store.deleteMirror(id);
+    const synthetic = new Set(await this.deps.store.getSynthetic(id));
+    const newer = (await localVisits(this.deps.history, rec.url)).filter(
+      (t) => !synthetic.has(t) && t > (rec.deletedAt ?? 0) + DELETION_SKEW_MS,
+    );
+    this.deps.guard.expect(rec.url);
+    await this.deps.history.deleteUrl({ url: rec.url });
+    if (newer.length > 0 && this.deps.canSetVisitTime) {
+      for (const visitTime of newer) {
+        this.deps.guard.expect(rec.url);
+        await this.deps.history.addUrl({ url: rec.url, visitTime });
+      }
+    } else if (newer.length > 0) {
+      // Chrome can't backdate: keep the page known with one visit stamped now, never uploaded.
+      this.deps.guard.expect(rec.url);
+      await this.deps.history.addUrl({ url: rec.url });
+      await this.deps.store.addSynthetic(id, await localVisits(this.deps.history, rec.url));
+    }
+  }
+
+  /** Records the remote visit times and adds the ones the browser lacks (within the window). */
+  private async applyVisits(id: string, rec: HistoryRecord, cutoff: number): Promise<void> {
+    await this.deps.store.putMirror(id, rec.visits);
+    const local = await localVisits(this.deps.history, rec.url);
+    if (this.deps.canSetVisitTime) {
+      const missing = rec.visits.filter((t) => t >= cutoff && !local.includes(t));
+      for (const visitTime of missing) {
+        this.deps.guard.expect(rec.url);
+        await this.deps.history.addUrl({ url: rec.url, title: rec.title, visitTime });
+      }
+    } else if (local.length === 0) {
+      this.deps.guard.expect(rec.url);
+      await this.deps.history.addUrl({ url: rec.url, title: rec.title });
+      // That visit is stamped "now"; remember it so it is never uploaded as real.
+      await this.deps.store.addSynthetic(id, await localVisits(this.deps.history, rec.url));
     }
   }
 

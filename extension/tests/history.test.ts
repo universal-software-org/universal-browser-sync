@@ -14,7 +14,8 @@ import {
 } from '@/collections/history';
 import { encodeJson } from '@/lib/bytes';
 import { cursorsItem } from '@/lib/storage';
-import { createHistoryStore, openUbsDb } from '@/lib/db';
+import { openUbsDb } from '@/lib/db';
+import { createHistoryStore } from '@/lib/history-store';
 import { HistoryQueueKey, type QueueKeyPair, type QueueOpener } from '@/lib/history-queue-key';
 import { type RecordApi, SyncEngine } from '@/sync/engine';
 

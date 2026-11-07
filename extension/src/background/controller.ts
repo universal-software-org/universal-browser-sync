@@ -15,7 +15,8 @@ import {
   saveUploadState,
   uploadState,
 } from '@/lib/file-store';
-import type { AnnouncedFiles, Handlers } from '@/lib/messages';
+import type { AnnouncedFiles } from '@/lib/file-handover';
+import type { Handlers } from '@/lib/messages';
 import {
   type ShareEntry,
   type ShareStatus,
@@ -40,7 +41,8 @@ import {
   buildReceipt,
   buildTabCommand,
 } from '@/sync/commands';
-import { dropBlob, FileReceiver, isPassing, sendFile } from '@/sync/files';
+import { dropBlob, isPassing } from '@/sync/chunk-transfer';
+import { FileReceiver, sendFile } from '@/sync/files';
 import { SendQueue, sendOrQueue } from '@/sync/send-queue';
 import { ShareHistory, isActive } from '@/sync/share-history';
 
@@ -48,7 +50,8 @@ import { AccountManager, type BrowserName, NotUnlockedError } from './account';
 import { BrowseCache } from './browse';
 import { JoinFlow, OfferFlow } from './pairing';
 import { PushChannel } from './push';
-import { canDownload, saveReceivedFile, showSharedPage } from './downloads';
+import { canDownload, saveReceivedFile } from './downloads';
+import { showSharedPage } from './pages';
 import { checkServer } from './server';
 import { Syncer } from './sync';
 import { wipeLocalData } from './wipe';

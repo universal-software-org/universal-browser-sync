@@ -40,6 +40,11 @@ const RANK: Record<ShareStatus, number> = {
   unsaved: 4,
 };
 
+/** Whether `status` is no earlier than `than` in an entry's progress; a late or repeated receipt never moves an entry back. */
+function isAtLeast(status: ShareStatus, than: ShareStatus): boolean {
+  return RANK[status] >= RANK[than];
+}
+
 const FROM_RECEIPT: Record<ReceiptStatus, ShareStatus> = {
   opened: 'opened',
   received: 'received',
@@ -102,7 +107,7 @@ export class ShareHistory {
     const next = FROM_RECEIPT[status];
     return this.edit((list) =>
       list.map((e) =>
-        e.direction === 'sent' && e.commandId === ref && e.deviceId === from && RANK[next] >= RANK[e.status]
+        e.direction === 'sent' && e.commandId === ref && e.deviceId === from && isAtLeast(next, e.status)
           ? { ...e, status: next, changed: this.now(), error: undefined }
           : e,
       ),

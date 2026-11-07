@@ -26,7 +26,7 @@
 // matches local items to the account's instead of copying them: identical items
 // in the same folder first, then bookmarks with the same URL anywhere, which take
 // the account's title and folder.
-import type { BookmarkMirrorEntry, BookmarkStore } from '@/lib/db';
+import type { BookmarkMirrorEntry, BookmarkStore } from '@/lib/bookmark-store';
 import type { Collection, Incoming, Outgoing } from '@/sync/engine';
 
 export const BOOKMARKS_SCHEMA = 1;

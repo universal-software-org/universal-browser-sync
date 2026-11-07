@@ -12,6 +12,16 @@ import { putInboxChunk, removeInboxFile } from '@/lib/file-store';
 import type { PendingFile } from '@/lib/storage';
 
 import {
+  CHUNKS_IN_FLIGHT,
+  FILE_CHUNK_LEN,
+  type FileApi,
+  chunkCount,
+  dropBlob,
+  inFlight,
+  isPassing,
+  retryChunk,
+} from './chunk-transfer';
+import {
   COMMANDS_COLLECTION,
   COMMAND_SCHEMA,
   type FileCommand,
@@ -19,85 +29,8 @@ import {
   encryptCommand,
   parseFile,
 } from './commands';
-
-/** Plaintext bytes per chunk (`ubs_proto::FILE_CHUNK_LEN`). */
-export const FILE_CHUNK_LEN = 1024 * 1024;
 /** A file that fails this often to save, for reasons other than the network, is dropped. */
 export const MAX_SAVE_ATTEMPTS = 5;
-
-/**
- * Waits before each further try of a chunk that failed on the way: the network, a server error or
- * the server asking it to slow down. With these, a chunk gets 15 s to get through before its file
- * fails. Tests shorten them.
- */
-export const chunkRetry = { delaysMs: [1000, 2000, 4000, 8000] };
-
-/**
- * Chunks uploaded or downloaded at once. One at a time, each costs a round trip, which over a
- * distant server leaves much of the link idle.
- */
-export const CHUNKS_IN_FLIGHT = 4;
-
-/**
- * Runs `task` for each index from `from` up to `to`, `limit` at a time, in order of starting. The
- * first failure stops further starts, and is thrown once those under way have settled.
- */
-async function inFlight(from: number, to: number, limit: number, task: (i: number) => Promise<void>): Promise<void> {
-  let next = from;
-  let failure: { err: unknown } | undefined;
-  const worker = async () => {
-    while (!failure && next < to) {
-      const i = next++;
-      try {
-        await task(i);
-      } catch (err) {
-        failure ??= { err };
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, to - from) }, worker));
-  if (failure) throw failure.err;
-}
-
-/**
- * Worth trying again: the network, the server or something in front of it failing for now. A server
- * whose disk is full (`server_full`) isn't: that lasts until someone frees space.
- */
-export function isPassing(err: unknown): boolean {
-  if (err instanceof ApiError) return err.code !== 'server_full' && (err.status === 429 || err.status >= 500);
-  return isNetworkError(err);
-}
-
-/** Runs `attempt` (one chunk's request), trying again while it fails for passing reasons. */
-async function retryChunk<T>(attempt: (again: boolean) => Promise<T>): Promise<T> {
-  for (let i = 0; ; i++) {
-    try {
-      return await attempt(i > 0);
-    } catch (err) {
-      const delay = chunkRetry.delaysMs[i];
-      if (delay === undefined || !isPassing(err)) throw err;
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    }
-  }
-}
-
-/** How many chunks a file of `size` bytes is sealed in. An empty file is one empty chunk. */
-export function chunkCount(size: number): number {
-  return Math.max(1, Math.ceil(size / FILE_CHUNK_LEN));
-}
-
-export interface FileApi {
-  createBlob(targetDevice: string, size: number): Promise<{ id: string; chunks: number }>;
-  putBlobChunk(id: string, index: number, sealed: Uint8Array): Promise<boolean>;
-  getBlobChunk(id: string, index: number): Promise<Uint8Array>;
-  deleteBlob(id: string): Promise<void>;
-  sendCommand(targetDevice: string, payload: Uint8Array): Promise<string>;
-}
-
-/** Best effort: a blob that could not be deleted expires on the server anyway. */
-export function dropBlob(api: Pick<FileApi, 'deleteBlob'>, id: string): Promise<void> {
-  return api.deleteBlob(id).catch(() => {});
-}
 
 export interface OutgoingFile {
   blob: Blob;
@@ -227,31 +160,6 @@ export async function sendFile(
   }
 }
 
-/** Characters Windows, macOS or the browsers' download APIs refuse in a file name. */
-const UNSAFE_CHARS = /[\u0000-\u001f\u007f<>:"/\\|?*~]/g;
-const RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
-const MAX_NAME = 120;
-
-/**
- * A name another device chose, made safe to save under: no directories, no characters a file system or
- * the downloads API refuses, no leading dots (hidden files) or trailing dots and spaces (which
- * Windows drops), no reserved device names, and not too long, keeping the extension.
- */
-export function sanitizeFilename(name: string): string {
-  // A name with a path keeps its last part.
-  let clean = (name.split(/[/\\]/).pop() ?? '')
-    .replace(UNSAFE_CHARS, '_')
-    .replace(/^[.\s]+/, '')
-    .replace(/[.\s]+$/, '');
-  if (RESERVED.test(clean)) clean = `_${clean}`;
-  if (clean.length > MAX_NAME) {
-    const dot = clean.lastIndexOf('.');
-    const ext = dot > 0 && clean.length - dot <= 16 ? clean.slice(dot) : '';
-    clean = clean.slice(0, MAX_NAME - ext.length) + ext;
-  }
-  return clean || 'file';
-}
-
 interface Item<T> {
   getValue(): Promise<T>;
   setValue(value: T): Promise<void>;
@@ -333,21 +241,7 @@ export class FileReceiver {
         await this.report(command, 'refused');
         return this.drop(entry);
       }
-      const chunks = chunkCount(command.size);
-      const fileKey = FileKey.fromBytes(fromBase64(command.key));
-      try {
-        let received = 0;
-        // A few at once; each lands in the inbox under its index, so the order doesn't matter.
-        await inFlight(0, chunks, CHUNKS_IN_FLIGHT, async (i) => {
-          const sealed = await retryChunk(() => this.deps.api.getBlobChunk(command.blobId, i));
-          const plain = fileKey.openChunk(command.blobId, i, i === chunks - 1, sealed);
-          received += plain.length;
-          await putInboxChunk(command.id, i, plain);
-        });
-        if (received !== command.size) throw new Error('The file is not the size it was sent as');
-      } finally {
-        fileKey.free();
-      }
+      const chunks = await this.download(command);
       const kept = (await this.deps.save(command, chunks)) === 'kept';
       await dropBlob(this.deps.api, command.blobId);
       if (!kept) await removeInboxFile(command.id);
@@ -355,19 +249,44 @@ export class FileReceiver {
       await this.report(command, kept ? 'received' : 'saved');
       return 'saved';
     } catch (err) {
-      if (isNetworkError(err)) return 'offline';
-      await removeInboxFile(command.id);
-      // Gone from the server (expired, or the sender was removed): nothing to retry.
-      if (err instanceof ApiError && err.status === 404) return this.drop(entry);
-      console.warn('[ubs] saving a received file failed', err);
-      if (entry.attempts + 1 >= MAX_SAVE_ATTEMPTS) {
-        await dropBlob(this.deps.api, command.blobId);
-        await this.report(command, 'failed');
-        return this.drop(entry);
-      }
-      await this.update(entry, { ...entry, attempts: entry.attempts + 1 });
-      return 'retry';
+      return this.failed(entry, command, err);
     }
+  }
+
+  /** Downloads and opens every chunk into the inbox, checking the file is the size it was sent as; answers the chunk count. */
+  private async download(command: FileCommand): Promise<number> {
+    const chunks = chunkCount(command.size);
+    const fileKey = FileKey.fromBytes(fromBase64(command.key));
+    try {
+      let received = 0;
+      // A few at once; each lands in the inbox under its index, so the order doesn't matter.
+      await inFlight(0, chunks, CHUNKS_IN_FLIGHT, async (i) => {
+        const sealed = await retryChunk(() => this.deps.api.getBlobChunk(command.blobId, i));
+        const plain = fileKey.openChunk(command.blobId, i, i === chunks - 1, sealed);
+        received += plain.length;
+        await putInboxChunk(command.id, i, plain);
+      });
+      if (received !== command.size) throw new Error('The file is not the size it was sent as');
+    } finally {
+      fileKey.free();
+    }
+    return chunks;
+  }
+
+  /** What to do with a file that failed to save: wait for the network, give up on one that is gone or keeps failing, else try again later. */
+  private async failed(entry: PendingFile, command: FileCommand, err: unknown): Promise<Outcome> {
+    if (isNetworkError(err)) return 'offline';
+    await removeInboxFile(command.id);
+    // Gone from the server (expired, or the sender was removed): nothing to retry.
+    if (err instanceof ApiError && err.status === 404) return this.drop(entry);
+    console.warn('[ubs] saving a received file failed', err);
+    if (entry.attempts + 1 >= MAX_SAVE_ATTEMPTS) {
+      await dropBlob(this.deps.api, command.blobId);
+      await this.report(command, 'failed');
+      return this.drop(entry);
+    }
+    await this.update(entry, { ...entry, attempts: entry.attempts + 1 });
+    return 'retry';
   }
 
   private async report(command: FileCommand, status: Exclude<ReceiptStatus, 'opened'>): Promise<void> {

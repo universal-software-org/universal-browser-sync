@@ -4,16 +4,9 @@ import { ApiError } from '@/api/client';
 import { addToOutbox, inboxFile, outboxEntry, pruneOutbox } from '@/lib/file-store';
 import type { PendingFile } from '@/lib/storage';
 import { CommandProcessor, type FileCommand } from '@/sync/commands';
-import {
-  FILE_CHUNK_LEN,
-  FileReceiver,
-  type FileApi,
-  MAX_SAVE_ATTEMPTS,
-  chunkRetry,
-  sanitizeFilename,
-  type UploadState,
-  sendFile,
-} from '@/sync/files';
+import { FILE_CHUNK_LEN, type FileApi, chunkRetry } from '@/sync/chunk-transfer';
+import { sanitizeFilename } from '@/sync/filename';
+import { FileReceiver, MAX_SAVE_ATTEMPTS, type UploadState, sendFile } from '@/sync/files';
 
 import { type TestDevice, addDevice, memoryItem, setLimits, signupDevice } from './helpers';
 

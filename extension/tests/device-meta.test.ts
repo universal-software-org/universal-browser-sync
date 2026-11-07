@@ -3,14 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { AccountManager } from '@/background/account';
 import { Controller } from '@/background/controller';
 import { AccountKey, PairingCode } from '@/crypto';
-import {
-  UNNAMED_DEVICE,
-  openDevices,
-  openOfferMeta,
-  openPairingMeta,
-  sealDeviceMeta,
-  sealPairingMeta,
-} from '@/lib/device-meta';
+import { UNNAMED_DEVICE, openDevices, sealDeviceMeta } from '@/lib/device-meta';
+import { openOfferMeta, openPairingMeta, sealPairingMeta } from '@/lib/pairing-meta';
 import { accountItem, devicesItem, receiveFilesItem } from '@/lib/page-state';
 
 import { PASSPHRASE, addDevice, serverUrl, signupDevice, uniqueLogin } from './helpers';

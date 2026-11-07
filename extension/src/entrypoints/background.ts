@@ -2,7 +2,8 @@ import { browser } from 'wxt/browser';
 
 import { type BrowserName } from '@/background/account';
 import { Controller } from '@/background/controller';
-import { listen, listenForHandovers } from '@/lib/messages';
+import { listenForHandovers } from '@/lib/file-handover';
+import { listen } from '@/lib/messages';
 
 export default defineBackground(() => {
   const browserName: BrowserName =

@@ -31,6 +31,13 @@ const CLOSE_REVOKED = 4403;
 /** The account moved to another cell, named in the close reason. */
 const CLOSE_MOVED = 4421;
 
+/** A message from the server (`PushMessage` in Rust); fields are read defensively. */
+interface ServerMessage {
+  type?: string;
+  collections?: unknown;
+  cell?: unknown;
+}
+
 export class PushChannel {
   private ws: WebSocket | undefined;
   private pingTimer: ReturnType<typeof setInterval> | undefined;
@@ -105,65 +112,77 @@ export class PushChannel {
     ws.onmessage = (event) => {
       if (this.ws !== ws) return;
       this.lastHeard = Date.now();
-      let msg: { type?: string; collections?: unknown; cell?: unknown };
+      let msg: ServerMessage;
       try {
-        msg = JSON.parse(String(event.data)) as typeof msg;
+        msg = JSON.parse(String(event.data)) as ServerMessage;
       } catch {
         return;
       }
-      switch (msg.type) {
-        case 'ready': {
-          this.failures = 0;
-          clearInterval(this.pingTimer);
-          this.pingTimer = setInterval(() => {
-            // A socket can look open long after its network path is gone (until
-            // TCP gives up); the server answers every ping, so silence means dead.
-            if (Date.now() - this.lastHeard > this.silenceMs) this.reconnectNow(true);
-            else ws.send(JSON.stringify({ type: 'ping' }));
-          }, this.pingMs);
-          const afterDrop = this.dropped;
-          this.dropped = false;
-          this.handlers.onReady({ afterDrop });
-          break;
-        }
-        case 'changed':
-          this.handlers.onChanged(Array.isArray(msg.collections) ? msg.collections.map(String) : []);
-          break;
-        case 'command':
-          this.handlers.onCommand();
-          break;
-        case 'device_revoked':
-          this.stop();
-          this.handlers.onRevoked();
-          break;
-        case 'account_moved':
-          // The close (4421) that follows says the same; act once.
-          if (typeof msg.cell === 'string') {
-            this.stop();
-            this.handlers.onMoved(msg.cell);
-          }
-          break;
-      }
+      this.onMessage(ws, msg);
     };
     ws.onclose = (event) => {
       if (this.ws !== ws) return; // superseded or stopped
-      clearInterval(this.pingTimer);
-      this.ws = undefined;
-      if (this.stopped) return;
-      if (event.code === CLOSE_REVOKED) {
-        this.stop();
-        this.handlers.onRevoked();
-        return;
-      }
-      if (event.code === CLOSE_MOVED && event.reason) {
-        this.stop();
-        this.handlers.onMoved(event.reason);
-        return;
-      }
-      this.scheduleReconnect();
+      this.onClose(event);
     };
     // Errors are followed by close, which handles reconnecting.
     ws.onerror = () => undefined;
+  }
+
+  private onMessage(ws: WebSocket, msg: ServerMessage): void {
+    switch (msg.type) {
+      case 'ready': {
+        this.failures = 0;
+        this.startPings(ws);
+        const afterDrop = this.dropped;
+        this.dropped = false;
+        this.handlers.onReady({ afterDrop });
+        break;
+      }
+      case 'changed':
+        this.handlers.onChanged(Array.isArray(msg.collections) ? msg.collections.map(String) : []);
+        break;
+      case 'command':
+        this.handlers.onCommand();
+        break;
+      case 'device_revoked':
+        this.stop();
+        this.handlers.onRevoked();
+        break;
+      case 'account_moved':
+        // The close (4421) that follows says the same; act once.
+        if (typeof msg.cell === 'string') {
+          this.stop();
+          this.handlers.onMoved(msg.cell);
+        }
+        break;
+    }
+  }
+
+  private startPings(ws: WebSocket): void {
+    clearInterval(this.pingTimer);
+    this.pingTimer = setInterval(() => {
+      // A socket can look open long after its network path is gone (until
+      // TCP gives up); the server answers every ping, so silence means dead.
+      if (Date.now() - this.lastHeard > this.silenceMs) this.reconnectNow(true);
+      else ws.send(JSON.stringify({ type: 'ping' }));
+    }, this.pingMs);
+  }
+
+  private onClose(event: CloseEvent): void {
+    clearInterval(this.pingTimer);
+    this.ws = undefined;
+    if (this.stopped) return;
+    if (event.code === CLOSE_REVOKED) {
+      this.stop();
+      this.handlers.onRevoked();
+      return;
+    }
+    if (event.code === CLOSE_MOVED && event.reason) {
+      this.stop();
+      this.handlers.onMoved(event.reason);
+      return;
+    }
+    this.scheduleReconnect();
   }
 
   private scheduleReconnect(): void {

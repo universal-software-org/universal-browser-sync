@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { BookmarksCollection } from '@/collections/bookmarks';
-import { LOCAL_BOOKMARKS, createBookmarkStore } from '@/lib/db';
+import { LOCAL_BOOKMARKS, createBookmarkStore } from '@/lib/bookmark-store';
 import { type RecordApi, SyncEngine } from '@/sync/engine';
 
 import { FakeBookmarks } from './fake-bookmarks';

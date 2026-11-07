@@ -8,14 +8,9 @@ import { ApiError, type AccountKeys, type SessionResponse, SyncClient } from '@/
 import { AccountKey, PairingChannel, PairingCode, PairingKeypair, initCrypto } from '@/crypto';
 import { fromBase64, sha256, toBase64, toBase64Url } from '@/lib/bytes';
 import { channelCell, joinToken } from '@/lib/cell';
-import {
-  type DeviceMetaData,
-  type OfferMetaData,
-  openOfferMeta,
-  openPairingMeta,
-  sealPairingMeta,
-} from '@/lib/device-meta';
+import type { DeviceMetaData } from '@/lib/device-meta';
 import { pairingLink } from '@/lib/pairing-link';
+import { type OfferMetaData, openOfferMeta, openPairingMeta, sealPairingMeta } from '@/lib/pairing-meta';
 
 /** Wrong numbers allowed before the offer is withdrawn. */
 export const SAS_TRIES = 3;

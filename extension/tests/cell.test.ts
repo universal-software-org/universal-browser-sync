@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import vectors from '../../docs/cell-vectors.json';
+
 import { channelCell, isCell, joinToken, splitToken } from '@/lib/cell';
 
 describe('cells', () => {
@@ -25,5 +27,15 @@ describe('cells', () => {
     expect(channelCell('AAK7Q2')).toBeNull();
     expect(channelCell('ab')).toBeNull();
     expect(channelCell('a!K7Q2')).toBeNull();
+  });
+
+  // `docs/cell-vectors.json` is run by ubs_proto::cell too, so the two copies of these rules can't drift.
+  it('agree with the shared vectors', () => {
+    for (const cell of vectors.valid_cells) expect(isCell(cell), cell).toBe(true);
+    for (const cell of vectors.invalid_cells) expect(isCell(cell), cell).toBe(false);
+    for (const t of vectors.tokens) {
+      expect(splitToken(t.token), t.token).toEqual(t.cell === null ? null : { cell: t.cell, secret: t.secret });
+    }
+    for (const c of vectors.channels) expect(channelCell(c.id), c.id).toBe(c.cell);
   });
 });

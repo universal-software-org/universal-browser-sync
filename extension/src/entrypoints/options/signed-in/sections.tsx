@@ -12,6 +12,7 @@ import { errorMessage, useAsync, useBusy, useStorageItem } from '@/ui/hooks';
 import { fileLimit, formatSize } from '@/ui/size';
 
 import { useApp } from '../context';
+import { releasePermission, requestPermission } from '../helpers';
 import { PassphraseStrength, checkNewPassphrase } from '../passphrase';
 
 export function StaySignedIn(props: {
@@ -90,17 +91,15 @@ export function CollectionToggles() {
     setSaved({ ...before, [name]: on });
     try {
       // permissions.request must be the first await, inside the click's user gesture.
-      if (optional && on && !(await browser.permissions.request({ permissions: [name] }))) {
-        throw new Error(`Permission to read and change your ${name} was denied`);
-      }
+      if (optional && on) await requestPermission(name, `Permission to read and change your ${name} was denied`);
       // A mobile browser can grant a permission whose API it doesn't have.
       if (optional && on && browser[name] === undefined) {
-        await browser.permissions.remove({ permissions: [name] }).catch(() => false);
+        await releasePermission(name);
         throw new Error(`This browser can't sync ${name}`);
       }
       setSaved(await send('setSettings', { settings: { ...before, [name]: on } }));
       // Give the permission back when the collection is turned off.
-      if (optional && !on) await browser.permissions.remove({ permissions: [name] }).catch(() => false);
+      if (optional && !on) await releasePermission(name);
     } catch (err) {
       setSaved(before);
       box.checked = !on;
@@ -173,12 +172,10 @@ export function ReceiveFiles() {
     try {
       // permissions.request must be the first await, inside the click's user gesture.
       const ask = PERMISSIONS_OPTIONAL && !fromPage;
-      if (on && ask && !(await browser.permissions.request({ permissions: ['downloads'] }))) {
-        throw new Error('Permission to save downloads was denied');
-      }
+      if (on && ask) await requestPermission('downloads', 'Permission to save downloads was denied');
       await send('setReceiveFiles', { enabled: on });
       // Given back when turned off.
-      if (!on && ask) await browser.permissions.remove({ permissions: ['downloads'] }).catch(() => false);
+      if (!on && ask) await releasePermission('downloads');
     } catch (err) {
       box.checked = !on;
       setError(errorMessage(err));

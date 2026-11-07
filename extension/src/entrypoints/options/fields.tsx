@@ -7,15 +7,8 @@ import { INSECURE_WARNING, isInsecureServer } from '@/lib/server-url';
 import { errorMessage } from '@/ui/hooks';
 
 import { useApp } from './context';
-import {
-  DEFAULT_SERVER,
-  defaultDeviceName,
-  deviceNameFor,
-  hasPlatformHint,
-  isBrave,
-  platformName,
-  requestServerAccess,
-} from './helpers';
+import { defaultDeviceName, deviceNameFor, hasPlatformHint, isBrave, platformName } from './device-name';
+import { DEFAULT_SERVER, requestServerAccess } from './helpers';
 
 /** The server address, filled with the most recent known server while it is empty. */
 export function useServerUrl() {

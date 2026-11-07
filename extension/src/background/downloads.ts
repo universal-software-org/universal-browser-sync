@@ -14,7 +14,7 @@ import { browser } from 'wxt/browser';
 import { inboxFile } from '@/lib/file-store';
 import { type OffscreenRequest, OFFSCREEN_PATH } from '@/lib/offscreen';
 import type { FileCommand } from '@/sync/commands';
-import { sanitizeFilename } from '@/sync/files';
+import { sanitizeFilename } from '@/sync/filename';
 
 /**
  * Whether the extension can save files now: the downloads API (an optional permission) and a way to
@@ -24,16 +24,6 @@ export function canDownload(): boolean {
   return (
     browser.downloads !== undefined && (typeof URL.createObjectURL === 'function' || browser.offscreen !== undefined)
   );
-}
-
-/** Shows the settings page's Shared tab, where received files are saved when the extension can't save them. */
-export async function showSharedPage(): Promise<void> {
-  const page = browser.runtime.getURL('/options.html');
-  const url = `${page}#shared`;
-  // Compared by hand: not every browser takes its own extension's URLs as query patterns.
-  const open = (await browser.tabs.query({})).find((t) => t.url?.startsWith(page));
-  if (open?.id !== undefined) await browser.tabs.update(open.id, { url, active: true });
-  else await browser.tabs.create({ url, active: true });
 }
 
 /** Saves the file whose chunks are in the inbox under `command.id`; resolves with the download's ID once it is on disk. */

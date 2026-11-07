@@ -97,4 +97,25 @@ mod tests {
         assert_eq!(channel_cell("ab"), None);
         assert_eq!(channel_cell("a!K7Q2"), None);
     }
+
+    /// The cases `extension/src/lib/cell.ts` runs too (`docs/cell-vectors.json`).
+    #[test]
+    fn shared_vectors() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../../../docs/cell-vectors.json")).unwrap();
+        for cell in v["valid_cells"].as_array().unwrap() {
+            assert!(is_valid(cell.as_str().unwrap()), "{cell}");
+        }
+        for cell in v["invalid_cells"].as_array().unwrap() {
+            assert!(!is_valid(cell.as_str().unwrap()), "{cell}");
+        }
+        for t in v["tokens"].as_array().unwrap() {
+            let want = t["cell"].as_str().zip(t["secret"].as_str());
+            assert_eq!(split_token(t["token"].as_str().unwrap()), want, "{t}");
+        }
+        for c in v["channels"].as_array().unwrap() {
+            let want = c["cell"].as_str().map(str::to_owned);
+            assert_eq!(channel_cell(c["id"].as_str().unwrap()), want, "{c}");
+        }
+    }
 }

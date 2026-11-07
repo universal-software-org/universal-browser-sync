@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Controller } from '@/background/controller';
 import { addToOutbox, uploadState } from '@/lib/file-store';
 import { devicesItem, shareHistoryItem } from '@/lib/page-state';
-import { FILE_CHUNK_LEN, chunkRetry } from '@/sync/files';
+import { FILE_CHUNK_LEN, chunkRetry } from '@/sync/chunk-transfer';
 
 import { ApiError } from '@/api/client';
 
