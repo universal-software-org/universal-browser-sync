@@ -25,6 +25,16 @@ export async function requestServerAccess(
   return true;
 }
 
+/**
+ * [`requestServerAccess`] started from a click handler, for a form that awaits other things first (its checks) and only then the
+ * result: the rejection is marked handled so it is not reported as unhandled while those run, and still throws where it is awaited.
+ */
+export function startServerAccess(serverUrl: string, permissions: readonly OptionalPermission[] = []): Promise<true> {
+  const access = requestServerAccess(serverUrl, permissions);
+  access.catch(() => undefined);
+  return access;
+}
+
 export function formatSas(sas: string): string {
   return `${sas.slice(0, 3)} ${sas.slice(3)}`;
 }

@@ -4,7 +4,7 @@ import { useBusy, useFields } from '@/ui/hooks';
 
 import { useApp } from '../context';
 import { OtherWays, useDeviceName, useServerUrl } from '../fields';
-import { requestServerAccess } from '../helpers';
+import { startServerAccess } from '../helpers';
 import { PassphraseStrength, checkNewPassphrase } from '../passphrase';
 
 export function Recover() {
@@ -17,8 +17,7 @@ export function Recover() {
 
   const submit = () => {
     // permissions.request must run synchronously inside the click's user gesture.
-    const access = requestServerAccess(serverUrl);
-    access.catch(() => undefined); // reported by the await below
+    const access = startServerAccess(serverUrl);
     void run(async () => {
       checkNewPassphrase(passphrase, confirmation, [login, serverUrl]);
       await access;

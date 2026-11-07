@@ -8,7 +8,7 @@ import { errorMessage, useBusy, usePoll } from '@/ui/hooks';
 
 import { useApp } from '../context';
 import { OtherWays, ReplaceLocalField, ServerField, confirmReplace, useDeviceName, useServerUrl } from '../fields';
-import { POLL_MS, cameraMessage, formatSas, hostOf, requestServerAccess } from '../helpers';
+import { POLL_MS, cameraMessage, formatSas, hostOf, startServerAccess } from '../helpers';
 
 type Step = { step: 'form' } | { step: 'account'; login: string; from: string } | { step: 'sas'; from: string };
 
@@ -116,8 +116,7 @@ function PairForm({ onOffer }: { onOffer: (login: string, from: string) => void 
     // The link's server, if it carried one; the state above only has it on the next draw.
     const url = parsePairingLink(code).serverUrl ?? serverUrl;
     // permissions.request must run synchronously inside the click's user gesture.
-    const access = requestServerAccess(url, replace ? [...optionalCollections] : []);
-    access.catch(() => undefined); // reported by the await below
+    const access = startServerAccess(url, replace ? [...optionalCollections] : []);
     void run(async () => {
       await access;
       const offer = await send('joinStart', {

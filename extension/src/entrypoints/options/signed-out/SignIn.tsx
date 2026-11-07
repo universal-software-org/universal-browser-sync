@@ -7,7 +7,7 @@ import { useBusy, useFields } from '@/ui/hooks';
 
 import { useApp } from '../context';
 import { OtherWays, ReplaceLocalField, ServerField, confirmReplace, useDeviceName, useServerUrl } from '../fields';
-import { requestServerAccess } from '../helpers';
+import { startServerAccess } from '../helpers';
 import { PassphraseStrength, checkNewPassphrase } from '../passphrase';
 
 type Mode = 'login' | 'signup';
@@ -43,8 +43,7 @@ export function SignIn() {
     // permissions.request must run synchronously inside the click's user gesture.
     // Replacing local data clears bookmarks and history, which needs those permissions too.
     const wipes = !signup && replace;
-    const access = requestServerAccess(serverUrl, wipes ? [...optionalCollections] : []);
-    access.catch(() => undefined); // reported by the await below
+    const access = startServerAccess(serverUrl, wipes ? [...optionalCollections] : []);
     void run(async () => {
       if (signup) checkNewPassphrase(passphrase, confirmation, [login, serverUrl]);
       await access;
