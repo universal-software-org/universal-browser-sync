@@ -8,6 +8,7 @@
 import { type DBSchema, openDB } from 'idb';
 
 import { fromBase64, toBase64 } from './bytes';
+import { openLocal, sealLocal } from './local-crypto';
 import { storage } from 'wxt/utils/storage';
 
 interface KeystoreDb extends DBSchema {
@@ -20,7 +21,7 @@ const KEY_ID = 'device';
 /** Whether the user chose to stay unlocked on this device. */
 export const staySignedInItem = storage.defineItem<boolean>('local:staySignedIn', { fallback: false });
 
-/** JSON `{iv, ct}` (base64): the account key sealed under the device's CryptoKey. */
+/** Base64 of the account key sealed under the device's CryptoKey (`lib/local-crypto.ts`). */
 export const persistedKeyItem = storage.defineItem<string | null>('local:persistedKey', { fallback: null });
 
 function openKeystore() {
@@ -44,12 +45,12 @@ async function deviceKey(create: boolean): Promise<CryptoKey | undefined> {
   }
 }
 
+const LABEL = 'ubs/v1/local/keystore';
+
 /** Seals `accountKey` for storage across restarts. */
 export async function persistKey(accountKey: Uint8Array): Promise<void> {
   const key = (await deviceKey(true))!;
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, accountKey as BufferSource));
-  await persistedKeyItem.setValue(JSON.stringify({ iv: toBase64(iv), ct: toBase64(ct) }));
+  await persistedKeyItem.setValue(toBase64(await sealLocal(key, LABEL, accountKey)));
 }
 
 /** The persisted account key, or undefined if none (or it cannot be opened). */
@@ -59,13 +60,7 @@ export async function loadPersistedKey(): Promise<Uint8Array | undefined> {
   try {
     const key = await deviceKey(false);
     if (!key) return undefined;
-    const { iv, ct } = JSON.parse(stored) as { iv: string; ct: string };
-    const plain = await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: fromBase64(iv) as BufferSource },
-      key,
-      fromBase64(ct) as BufferSource,
-    );
-    return new Uint8Array(plain);
+    return await openLocal(key, LABEL, fromBase64(stored));
   } catch (err) {
     console.warn('[ubs] could not open the stored key', err);
     return undefined;

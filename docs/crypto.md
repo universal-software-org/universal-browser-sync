@@ -166,11 +166,11 @@ the only crypto not in `ubs-crypto`, so they are listed here and not covered by 
 
 | Where | What | Protects against |
 | --- | --- | --- |
-| `lib/keystore.ts` | AES-GCM under a non-extractable key in IndexedDB, wrapping the account key in `storage.local` (JSON `{iv, ct}`, base64, no AAD) | Other extension or page code reading `storage.local`. **Not** a copied profile folder (see above). |
+| `lib/keystore.ts` | AES-GCM under a non-extractable key in IndexedDB, wrapping the account key in `storage.local` through `lib/local-crypto.ts` (`[version, iv, ciphertext]`, base64, label `ubs/v1/local/keystore` as AAD) | Other extension or page code reading `storage.local`. **Not** a copied profile folder (see above). |
 | `lib/history-queue-key.ts` | ECDH P-256 + HKDF + AES-GCM: each queued history visit is sealed to a public key whose private half is sealed under the account key; label `ubs/v1/local/history-queue` is both HKDF info and AAD | Visit URLs being readable on disk while the account key is locked, since history is queued on every visit, locked or not. |
 
 Neither is sent to a server. Their labels are separate from the `ubs/v1/...` labels in `crates/ubs-crypto/src/labels.rs` (which lists the
-Rust ones and tests that they are distinct), and neither framing carries a version byte: the extension is pre-release, so a change to one
+Rust ones and tests that they are distinct), and the keystore's framing carries a version byte (the history queue's does not yet). The extension is pre-release, so a change to either
 discards what it stored and starts again.
 
 ## What stays on the device
