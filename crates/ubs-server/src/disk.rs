@@ -15,7 +15,8 @@ use crate::error::{ApiError, ApiResult};
 /// How often a serving process reads the free space.
 pub const REFRESH: Duration = Duration::from_secs(2);
 
-/// `free` before it has been read, or when it can't be.
+/// `free` before it has been read, or when it can't be: an `Option` stored in an atomic. [`Disk::free`] turns it back into `None`, and
+/// [`Disk::check`] treats `None` as "allow the write".
 const UNKNOWN: u64 = u64::MAX;
 
 pub struct Disk {
@@ -76,7 +77,8 @@ impl Disk {
         self.reserve.load(Ordering::Relaxed)
     }
 
-    /// Refuses a write adding about `bytes` that would leave less than the reserve free.
+    /// Refuses a write adding about `bytes` that would leave less than the reserve free. Allows it when the free space is unknown
+    /// (never read, or unreadable): refusing every write on a disk we can't measure would be worse than the risk it guards.
     pub fn check(&self, bytes: u64) -> ApiResult<()> {
         match self.free() {
             Some(free) if free < self.reserve().saturating_add(bytes) => Err(ApiError::ServerFull),
