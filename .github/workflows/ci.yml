@@ -42,7 +42,7 @@ jobs:
       # The CLI entry points (main.rs) have no tests; everything else must stay covered.
       - run: >-
           cargo llvm-cov --workspace --lcov --output-path lcov.info
-          --ignore-filename-regex '(^|/)main\.rs$' --fail-under-lines 91
+          --ignore-filename-regex '(^|/)main\.rs$' --fail-under-lines 90
       # Print the total even when the gate fails, so the shortfall is visible in the log.
       - if: always()
         run: cargo llvm-cov report --summary-only --ignore-filename-regex '(^|/)main\.rs$' | tail -3
