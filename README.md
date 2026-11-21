@@ -158,7 +158,7 @@ end-to-end tests; it is handy for poking at a server too.
 Coverage and performance:
 
 ```sh
-# Line coverage (CI requires 91% outside the CLI entry points)
+# Line coverage (CI requires 90% outside the CLI entry points)
 cargo llvm-cov --workspace --html --ignore-filename-regex '(^|/)main\.rs$'
 
 # Quick throughput benchmark: start `cargo run --release -p ubs-server --example dev_server`, then
