@@ -1,7 +1,6 @@
 import { browser } from 'wxt/browser';
 
-const WEBSITE = 'https://universalsoftware.org';
-const SOURCE = 'https://github.com/universal-software-org/universal-browser-sync';
+import { SOURCE } from '../links';
 
 /** What this is, which version, and where to find the source and licences. */
 export function About() {
@@ -14,7 +13,7 @@ export function About() {
         </p>
         <p>
           A{' '}
-          <a href={WEBSITE} target="_blank" rel="noopener noreferrer">
+          <a href={SOURCE} target="_blank" rel="noopener noreferrer">
             Universal Software
           </a>{' '}
           project by Kenny Do
@@ -33,10 +32,6 @@ export function About() {
           {' · '}
           <a href={`${SOURCE}/blob/master/docs/crypto.md`} target="_blank" rel="noopener noreferrer">
             How it is encrypted
-          </a>
-          {' · '}
-          <a href={WEBSITE} target="_blank" rel="noopener noreferrer">
-            Website
           </a>
         </p>
         <p class="muted">

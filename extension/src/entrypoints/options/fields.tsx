@@ -8,6 +8,7 @@ import { errorMessage } from '@/ui/hooks';
 
 import { useApp } from './context';
 import { defaultDeviceName, deviceNameFor, hasPlatformHint, isBrave, platformName } from './device-name';
+import { SELF_HOSTING } from './links';
 import { DEFAULT_SERVER, requestServerAccess } from './server-access';
 
 /** The server address, filled with the most recent known server while it is empty. */
@@ -146,6 +147,14 @@ export function ServerField(props: {
         </div>
       </label>
       <div class="muted">{mark.detail}</div>
+      {!props.readOnly && (
+        <div class="muted">
+          No server yet?{' '}
+          <a href={SELF_HOSTING} target="_blank" rel="noopener noreferrer">
+            Set up your own
+          </a>
+        </div>
+      )}
       <div class="error" hidden={!isInsecureServer(props.value)}>
         {INSECURE_WARNING}
       </div>
