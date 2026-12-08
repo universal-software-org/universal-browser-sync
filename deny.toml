@@ -5,7 +5,13 @@ all-features = true
 
 [advisories]
 # Unmaintained crates are reported too; ignore one only with a reason.
-ignore = []
+ignore = [
+  # SQLite CVE-2026-119375 in the SQLite that libsqlite3-sys bundles. The fix is in
+  # libsqlite3-sys 0.39, which sqlx 0.9 does not allow yet (it wants < 0.38). It is only
+  # reachable through a database file (and its -wal) written by a less trusted party;
+  # the server only opens its own database. Remove this once sqlx takes 0.39.
+  { id = "RUSTSEC-2026-0459", reason = "fix needs libsqlite3-sys 0.39, which sqlx 0.9 does not allow yet; the server only opens its own database" },
+]
 
 [licenses]
 # Permissive licenses only, so the Apache-2.0 crates stay Apache-2.0.
