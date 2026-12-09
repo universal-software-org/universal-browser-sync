@@ -47,6 +47,24 @@ token and login are visible to the network and replies can be altered, so the
 extension shows a warning whenever the server is not `localhost` or https. Use
 http only on a network you trust, and a tunnel or TLS proxy everywhere else.
 
+### Post-quantum TLS
+
+What the server stores is sealed with 256-bit symmetric keys, which quantum
+computers don't break. What crosses the network inside TLS is another matter:
+device tokens, and at sign-in the auth key. Someone who records that traffic
+today could read it once quantum computers can break the key exchange, so the
+TLS in front of the server should use the hybrid post-quantum key exchange
+`X25519MLKEM768`. Current Chrome and Firefox offer it, and so does the `ubs`
+CLI (first, by preference); the proxy decides whether it is used:
+
+- **Cloudflare Tunnel**: on already.
+- **Caddy**: on by default from 2.10.
+- **nginx, HAProxy and others on OpenSSL**: on by default with OpenSSL 3.5 or
+  later; older OpenSSL can't offer it.
+
+Check it with OpenSSL 3.5 or later: `openssl s_client -groups X25519MLKEM768
+-connect sync.example.com:443 </dev/null` connects only if the proxy offers it.
+
 ### Unraid
 
 Use Docker's Add Container with the template in
@@ -87,7 +105,7 @@ backups are in the `backups` folder beside it.
 | Variable                           | Default                             | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ---------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `UBS_STORE`                        | `sqlite`                            | Where accounts are kept: `sqlite` (`UBS_DATABASE`) or `remote`, a storage service at `UBS_STORE_URL` that several servers can share (see [A remote store](architecture.md#a-remote-store)). Self-hosting needs `sqlite`.                                                                                                                                                                                                                                            |
-| `UBS_STORE_URL`, `UBS_STORE_TOKEN` | none                                | With `UBS_STORE=remote`: the storage service (e.g. `http://store:8090`, from `ubs-server store-serve`) and its token. Backups are then the service's job.                                                                                                                                                                                                                                                                                                           |
+| `UBS_STORE_URL`, `UBS_STORE_TOKEN` | none                                | With `UBS_STORE=remote`: the storage service (e.g. `http://store:8090`, from `ubs-server store-serve`) and its token. Backups are then the service's job. Plain http carries the store token: keep the service on a private network, or put TLS in front of it.                                                                                                                                                                                                     |
 | `UBS_DATABASE`                     | `/data/ubs.db`                      | The SQLite database file, created if missing. Its directory must be writable: SQLite keeps a write-ahead log beside it, and files in transit between devices are kept beside it in `ubs.db-files`. Migrations run on start. Space freed by deleted records is reused by later ones; when a quarter of the file is free (after a large account leaves, say), the next start compacts it first, which takes a while on a large database and needs free disk its size. |
 | `UBS_SERVER_SECRET`                | (required)                          | At least 32 random characters. Keep it stable: it keys the fake salts that stop login enumeration.                                                                                                                                                                                                                                                                                                                                                                  |
 | `UBS_BIND`                         | `0.0.0.0:8080`                      | API listen address.                                                                                                                                                                                                                                                                                                                                                                                                                                                 |

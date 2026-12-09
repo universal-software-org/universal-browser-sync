@@ -123,8 +123,52 @@ Accepted:
 | Size hiding | Padding to buckets | Standard defence against length leaks | Meets |
 | Key commitment | Poly1305 is not key-committing | Partitioning oracles need a password-derived key opening attacker ciphertexts; only the wrapped account key qualifies, and a hostile server already gets `auth_key` for offline guessing | Optional |
 | Pairing | X25519 plus a 128-bit out-of-band secret, typed 6-digit code | Server can't sit in the middle without the secret | Meets |
-| Quantum resistance | 256-bit symmetric keys; pairing secret never sent | Stored data is safe; exposure is TLS to the server | Meets |
+| Quantum resistance | 256-bit symmetric keys at rest; pairing and TLS key exchange are classical | Stored data is safe; pairing and TLS can be recorded now and broken later (see [Post-quantum review](#post-quantum-review-december-2026)) | Partly |
 | Rollback, withholding | Not detected | Needs freshness checks such as a signed hash tree; rare in consumer sync | Known gap |
+
+## Post-quantum review, December 2026
+
+NSA's December 2026 advisory tells owners and vendors of National Security
+Systems to move to post-quantum cryptography now, starting with an inventory
+of public-key algorithms. CNSA 2.0 binds only those systems; for UBS the
+threat that matters is traffic or data recorded today and decrypted once
+quantum computers exist. Reviewed at `b219225`.
+
+| Piece | Algorithm | Against a quantum attacker |
+|---|---|---|
+| Records, files, wrapped account key | XChaCha20-Poly1305, 256-bit keys | Safe |
+| Key derivation, record IDs, token hashes | Argon2id, HKDF/HMAC/SHA-256 | Safe |
+| Account key, recovery key, device tokens | 256-bit random | Safe |
+| Signatures | None in the app | Nothing to migrate |
+| Pairing | X25519 and the 128-bit code secret | Falls back to the secret alone (finding 1) |
+| `ubs` CLI's TLS | rustls (aws-lc-rs) | Fixed: offers `X25519MLKEM768` first (finding 2) |
+| Extension's TLS | The browser, and the self-hoster's proxy | Depends on the proxy (finding 3) |
+| History queue on the device | ECDH P-256 (WebCrypto) | Breakable from a copied profile (finding 4) |
+
+1. **Pairing** (open). The key that carries the account key to a new device
+   comes from `X25519 ‖ code secret`. With X25519 broken, only the 128-bit
+   secret is left, and the server stores `SHA-256(join token)`, an offline test
+   for guesses of it. A server that learned the secret (a code opened on a
+   page it controls) and recorded the pairing gets the account key later, and
+   the account key never changes. Fix: a hybrid key exchange (X25519 with
+   ML-KEM-768, or X-Wing) under new pairing labels; the commitment step already
+   fits a KEM.
+2. **The CLI preferred classical TLS** (fixed). rustls was built without
+   `prefer-post-quantum`, so it sent an X25519 key share first, and servers
+   following the client's order used it. The workspace now turns the feature
+   on, and a test in `ubs-cli` checks the order.
+3. **Proxies** (documented). The server speaks plain http behind a proxy or
+   tunnel, which decides the key exchange. [Self-hosting](self-hosting.md#post-quantum-tls)
+   says which proxies offer `X25519MLKEM768` and how to check.
+4. **History queue** (accepted). A copied profile plus a quantum computer opens
+   the queued visits without the account key. The same profile holds the
+   browser's own history in plaintext, so this adds little; revisit if pairing
+   brings ML-KEM into the WASM module.
+
+Strict CNSA 2.0 would also mean AES-256 for XChaCha20, SHA-384 for SHA-256,
+ML-KEM-1024 alone and no Argon2id. None of that changes the risk above, and
+NIST's civilian schedule (IR 8547: classical public-key algorithms deprecated
+by 2030, disallowed after 2035) is met once finding 1 is fixed.
 
 ## Sources
 
@@ -140,3 +184,6 @@ Accepted:
 - [Mozilla: How we built Firefox Sync](https://hacks.mozilla.org/2018/11/firefox-sync-privacy/)
 - [E2EE for enterprise content applications (rollback and freshness)](https://arxiv.org/pdf/2006.01264)
 - [E2EE cloud storage under a malicious server (CCS 2024)](https://eprint.iacr.org/2024/1616)
+- [NSA: CNSA 2.0 quantum-resistant algorithm requirements](https://www.nsa.gov/Press-Room/News-Highlights/Article/Article/3148990/nsa-releases-future-quantum-resistant-qr-algorithm-requirements-for-national-se/)
+- [The Quantum Insider: NSA urges faster post-quantum migration (December 2026)](https://thequantuminsider.com/2026/12/02/nsa-faster-post-quantum-cryptography-migration/)
+- [NIST IR 8547: Transition to post-quantum cryptography standards](https://csrc.nist.gov/pubs/ir/8547/ipd)
