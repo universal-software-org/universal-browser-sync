@@ -37,6 +37,8 @@ axum = { version = "0.8", features = ["ws"] }
 ciborium = "0.2"
 clap = { version = "4", features = ["derive", "env"] }
 reqwest = { version = "0.13", features = ["json", "query"] }
+# Only to switch on a feature of reqwest's TLS: offer the hybrid post-quantum key exchange (X25519MLKEM768) first.
+rustls = { version = "0.23", default-features = false, features = ["prefer-post-quantum"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate", "uuid"] }
 tokio = { version = "1", features = ["full"] }
 tower = "0.5"

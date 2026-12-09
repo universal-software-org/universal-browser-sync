@@ -88,4 +88,12 @@ mod tests {
             ("c1", "saved")
         );
     }
+
+    /// reqwest's TLS offers the hybrid post-quantum key exchange first, so a server that supports it never settles on plain X25519
+    /// (the `prefer-post-quantum` feature on `rustls` in Cargo.toml).
+    #[test]
+    fn tls_prefers_post_quantum_key_exchange() {
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        assert_eq!(provider.kx_groups[0].name(), rustls::NamedGroup::X25519MLKEM768);
+    }
 }
