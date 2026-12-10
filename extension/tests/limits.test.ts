@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { fakeBrowser } from 'wxt/testing/fake-browser';
 
 import { AccountManager } from '@/background/account';
 import { Syncer } from '@/background/sync';
@@ -8,6 +9,10 @@ import { accountLimitsItem } from '@/lib/page-state';
 import { PASSPHRASE, serverUrl, setLimits, uniqueLogin } from './helpers';
 
 async function signedIn() {
+  // The fake browser matches nothing for `windowType`, so stand in one open tab.
+  vi.spyOn(fakeBrowser.tabs, 'query').mockResolvedValue([
+    { windowId: 1, index: 0, url: 'https://a.example/', pinned: false, incognito: false },
+  ] as never);
   const login = uniqueLogin();
   const account = new AccountManager('firefox');
   await account.signup({ serverUrl: serverUrl(), login, passphrase: PASSPHRASE, deviceName: 'Test browser' });

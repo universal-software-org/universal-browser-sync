@@ -44,6 +44,7 @@ export interface TabsDeps {
   deviceId: string;
   deviceName: string;
   browser: string;
+  /** Tabs in browser windows, not those of installed web apps or popups. */
   readTabs(): Promise<RawTab[]>;
   /** Off: delete this device's snapshot from the server instead of uploading one. */
   shared: boolean;
@@ -77,7 +78,11 @@ export class TabsCollection implements Collection {
       if ((await this.deps.lastUpload.getValue()) === null) return [];
       return [{ id: this.deps.deviceId, data: null }];
     }
-    const windows = snapshotWindows(await this.deps.readTabs());
+    const tabs = await this.deps.readTabs();
+    // No browser window, only installed web apps or private windows: keep the last
+    // snapshot instead of replacing it with an empty one.
+    if (!tabs.some((t) => !t.incognito)) return [];
+    const windows = snapshotWindows(tabs);
     if ((await snapshotDigest(this.deps.deviceName, windows)) === (await this.deps.lastUpload.getValue())) return [];
     const record: TabsRecord = {
       deviceId: this.deps.deviceId,

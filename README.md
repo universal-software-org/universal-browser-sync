@@ -75,7 +75,9 @@ ciphertext.
 Each device can switch open tabs, history and bookmarks off in its settings:
 
 - **Open tabs**: each device publishes its tabs. Private windows are never
-  included. Switching it off removes this device's tabs from the server.
+  included, nor are the windows of installed web apps. While only those are
+  open, your other devices keep seeing the last tabs. Switching it off removes
+  this device's tabs from the server.
 - **History**: the last 90 days; on Firefox, as far back as the server keeps
   records (90 days unless it allows more). Deleting specific pages propagates;
   "clear all history" stays local on purpose. Switching it off forgets this

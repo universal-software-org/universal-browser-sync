@@ -330,7 +330,7 @@ export class Syncer {
           deviceId: account.deviceId,
           deviceName: account.deviceName,
           browser: this.browserName,
-          readTabs: () => browser.tabs.query({}) as Promise<RawTab[]>,
+          readTabs: () => browser.tabs.query({ windowType: 'normal' }) as Promise<RawTab[]>,
           shared: settings.tabs,
           lastUpload: lastTabsUploadItem,
         }),

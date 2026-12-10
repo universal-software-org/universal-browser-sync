@@ -117,6 +117,17 @@ describe('TabsCollection', () => {
     expect(await c.collectOutgoing()).toHaveLength(1);
   });
 
+  it('keeps the last snapshot while no browser window is open', async () => {
+    const { c, state } = collection([tab({ url: 'https://a.example/' })]);
+    await c.onUploaded(await c.collectOutgoing());
+
+    // Only an installed web app is left, or only a private window.
+    state.tabs = [];
+    expect(await c.collectOutgoing()).toEqual([]);
+    state.tabs = [tab({ url: 'https://private.example/', incognito: true })];
+    expect(await c.collectOutgoing()).toEqual([]);
+  });
+
   it('uploads the unchanged snapshot again after the server lost it', async () => {
     const { c } = collection([tab({ url: 'https://a.example/' })]);
     await c.onUploaded(await c.collectOutgoing());
@@ -154,7 +165,7 @@ describe('TabsCollection', () => {
       expect.objectContaining({ deviceId: a.deviceId, windows: [[expect.objectContaining({ title: 'News' })]] }),
     ]);
 
-    devA.state.tabs = [];
+    devA.state.tabs = [tab({ url: 'about:newtab' })];
     await engineA.sync(devA.c);
     expect((await loadTabs(b.client, b.key)).devices).toEqual([
       expect.objectContaining({ deviceId: a.deviceId, windows: [] }),
