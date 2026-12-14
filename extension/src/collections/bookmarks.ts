@@ -328,6 +328,9 @@ export class BookmarksCollection implements Collection {
   readonly name = 'bookmarks';
   readonly schema = BOOKMARKS_SCHEMA;
 
+  /** What a first sync that pulled nothing still has to upload; it ends once all of it is up. */
+  private firstUpload?: Set<string>;
+
   constructor(private readonly deps: BookmarksDeps) {}
 
   private newGuid(): string {
@@ -366,10 +369,26 @@ export class BookmarksCollection implements Collection {
 
   async collectOutgoing(): Promise<Outgoing[]> {
     await this.applyStaged();
-    return this.diff();
+    const out = await this.diff();
+    this.firstUpload = undefined;
+    if (await this.deps.store.firstSync()) {
+      if (out.length === 0) await this.deps.store.setFirstSync(false);
+      else this.firstUpload = new Set(out.map((r) => r.id));
+    }
+    return out;
   }
 
   async onUploaded(records: Outgoing[]): Promise<void> {
+    await this.markUploaded(records);
+    if (!this.firstUpload) return;
+    for (const r of records) this.firstUpload.delete(r.id);
+    if (this.firstUpload.size === 0) {
+      this.firstUpload = undefined;
+      await this.deps.store.setFirstSync(false);
+    }
+  }
+
+  private async markUploaded(records: Outgoing[]): Promise<void> {
     for (const r of records) {
       if (r.data === null) {
         await this.deps.store.deleteMirror(r.id);
@@ -446,9 +465,16 @@ export class BookmarksCollection implements Collection {
   }
 
   private async applyStaged(): Promise<void> {
-    const staged = await this.deps.store.allStaged();
-    if (staged.size === 0) return;
     const { store } = this.deps;
+    const staged = await store.allStaged();
+    if (staged.size === 0) {
+      // The first device on an empty account pulls nothing, but its upload is a first sync all the
+      // same: stopped partway, it must resume as one, matching what other devices uploaded since.
+      if (!(await store.firstSync()) && (await store.allMap()).size === 0 && (await store.allMirror()).size === 0) {
+        await store.setFirstSync(true);
+      }
+      return;
+    }
     const mirror = await store.allMirror();
     let tree = await this.loadTree();
 
