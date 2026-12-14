@@ -27,6 +27,13 @@ export interface BookmarkStore {
   /** GUIDs given to items not yet uploaded: they may still be adopted into a remote record. */
   provisional(): Promise<Set<string>>;
   setProvisional(guid: string, on: boolean): Promise<void>;
+  /** Whether a first sync was started and has not finished, so a resumed one behaves like it. */
+  firstSync(): Promise<boolean>;
+  /** Turning it off also forgets the folders noted with `markEmptied`. */
+  setFirstSync(on: boolean): Promise<void>;
+  /** Native IDs of folders the first sync moved bookmarks out of. */
+  emptied(): Promise<string[]>;
+  markEmptied(nativeId: string): Promise<void>;
 }
 
 /** Forgets all bookmark sync state, for when bookmark sync is switched off. */
@@ -49,6 +56,9 @@ export type LocalKeys = Pick<CollectionKeys, 'encrypt' | 'decrypt'>;
 /** The account key's collection for this device's own bookmark state; never uploaded. */
 export const LOCAL_BOOKMARKS = 'local/bookmarks';
 const LOCAL_SCHEMA = 1;
+// Kept beside the provisional GUIDs; `#` never starts a GUID.
+const FIRST_SYNC = '#first-sync';
+const EMPTIED = '#emptied:';
 
 async function allEntries<K extends 'bookmarkMap' | 'bookmarkMirror' | 'bookmarkStaged'>(
   db: IDBPDatabase<UbsDb>,
@@ -110,11 +120,31 @@ export function createBookmarkStore(keys: LocalKeys, dbName = DEFAULT_NAME): Boo
       await (await db()).delete('bookmarkProvisional', guid);
     },
     async provisional() {
-      return new Set((await (await db()).getAllKeys('bookmarkProvisional')) as string[]);
+      const keys = (await (await db()).getAllKeys('bookmarkProvisional')) as string[];
+      return new Set(keys.filter((k) => !k.startsWith('#')));
     },
     async setProvisional(guid, on) {
       if (on) await (await db()).put('bookmarkProvisional', true, guid);
       else await (await db()).delete('bookmarkProvisional', guid);
+    },
+    async firstSync() {
+      return (await (await db()).get('bookmarkProvisional', FIRST_SYNC)) !== undefined;
+    },
+    async setFirstSync(on) {
+      if (on) {
+        await (await db()).put('bookmarkProvisional', true, FIRST_SYNC);
+        return;
+      }
+      for (const key of (await (await db()).getAllKeys('bookmarkProvisional')) as string[]) {
+        if (key.startsWith('#')) await (await db()).delete('bookmarkProvisional', key);
+      }
+    },
+    async emptied() {
+      const keys = (await (await db()).getAllKeys('bookmarkProvisional')) as string[];
+      return keys.filter((k) => k.startsWith(EMPTIED)).map((k) => k.slice(EMPTIED.length));
+    },
+    async markEmptied(nativeId) {
+      await (await db()).put('bookmarkProvisional', true, EMPTIED + nativeId);
     },
   };
 }

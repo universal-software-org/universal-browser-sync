@@ -21,22 +21,44 @@ import {
   signupDevice,
 } from './helpers';
 
-function browserProfile(device: TestDevice, flavor: Flavor, name: string, api: RecordApi = device.client) {
+function browserProfile(
+  device: TestDevice,
+  flavor: Flavor,
+  name: string,
+  api: RecordApi = device.client,
+  batchSize?: number,
+) {
   const bookmarks = new FakeBookmarks(flavor);
   const fresh = () => {
     const dbName = `test-${name}-${crypto.randomUUID()}`;
     const cursors = memoryCursors();
-    const engine = new SyncEngine(api, device.key, cursors, {}, name);
-    const collection = new BookmarksCollection({
-      api: bookmarks,
-      store: createBookmarkStore(device.key.collection(LOCAL_BOOKMARKS), dbName),
-      flavor,
-    });
+    const engine = new SyncEngine(api, device.key, cursors, { batchSize }, name);
+    const real = createBookmarkStore(device.key.collection(LOCAL_BOOKMARKS), dbName);
+    const alive = () => {
+      if (budget < 0) throw new Error('the browser stopped the extension');
+    };
+    const store: typeof real = {
+      ...real,
+      async putMirror(guid, entry) {
+        budget -= 1;
+        alive();
+        await real.putMirror(guid, entry);
+      },
+      async clearStaged() {
+        alive();
+        await real.clearStaged();
+      },
+    };
+    const collection = new BookmarksCollection({ api: bookmarks, store, flavor });
     return { dbName, cursors, sync: () => engine.sync(collection) };
   };
+  let budget = Number.POSITIVE_INFINITY;
   let state = fresh();
   return {
     bookmarks,
+    stopAfter: (changes: number) => {
+      budget = changes;
+    },
     get dbName() {
       return state.dbName;
     },
@@ -129,6 +151,339 @@ describe('bookmark sync through the real server', () => {
     await expectStable(a, b);
   });
 
+  it.each(['toolbar', 'mobile', 'other'] as const)(
+    'does not move the account %s bookmarks when a new browser leaves that empty folder out',
+    async (root) => {
+      const { a, b } = await twoProfiles('chrome', 'chrome');
+      const folder = await a.bookmarks.create({ parentId: a.bookmarks.root(root), title: 'Work' });
+      await a.bookmarks.create({ parentId: folder.id, title: 'Docs', url: 'https://docs.example/' });
+      b.bookmarks.hiddenWhenEmpty.add(b.bookmarks.root(root));
+
+      await settle(a, b);
+      expect(a.bookmarks.shape(a.bookmarks.root(root))).toEqual([{ Work: ['Docs <https://docs.example/>'] }]);
+      expect(b.bookmarks.find((n) => n.title === 'Docs')).toBeDefined();
+      await expectStable(a, b);
+    },
+  );
+
+  it('moves a stand-in folder into the real one once the browser lists it', async () => {
+    const { a, b } = await twoProfiles('chrome', 'chrome');
+    const bar = a.bookmarks.root('toolbar');
+    await a.bookmarks.create({ parentId: bar, title: 'Docs', url: 'https://docs.example/' });
+    b.bookmarks.hiddenWhenEmpty.add(b.bookmarks.root('toolbar'));
+    await settle(a, b);
+
+    await b.bookmarks.addByHand(b.bookmarks.root('toolbar'), 'New', 'https://new.example/');
+    await b.sync();
+    await a.sync();
+    const both = ['New <https://new.example/>', 'Docs <https://docs.example/>'];
+    for (const p of [a, b]) {
+      expect(p.bookmarks.shape(p.bookmarks.root('toolbar'))).toEqual(expect.arrayContaining(both));
+      expect(p.bookmarks.shape(p.bookmarks.root('toolbar'))).toHaveLength(2);
+      expect(p.bookmarks.shape(p.bookmarks.root('other'))).toEqual([]);
+    }
+    await expectStable(a, b);
+  });
+
+  it('switched off and on again, reuses the stand-in folder', async () => {
+    const { a, b } = await twoProfiles('chrome', 'chrome');
+    const bar = a.bookmarks.root('toolbar');
+    await a.bookmarks.create({ parentId: bar, title: 'Docs', url: 'https://docs.example/' });
+    b.bookmarks.hiddenWhenEmpty.add(b.bookmarks.root('toolbar'));
+    await settle(a, b);
+
+    b.forget();
+    await settle(a, b);
+    expect(b.bookmarks.shape(b.bookmarks.root('other'))).toEqual([
+      { 'Bookmarks Bar': ['Docs <https://docs.example/>'] },
+    ]);
+    expect(a.bookmarks.shape(bar)).toEqual(['Docs <https://docs.example/>']);
+    await expectStable(a, b);
+  });
+
+  it('keeps what only this browser holds when a folder is deleted elsewhere', async () => {
+    const { a, b } = await twoProfiles('chrome', 'chrome');
+    const tools = await a.bookmarks.create({ parentId: a.bookmarks.root('toolbar'), title: 'Tools' });
+    await a.bookmarks.create({ parentId: tools.id, title: 'Docs', url: 'https://docs.example/' });
+    await settle(a, b);
+    const theirs = b.bookmarks.find((n) => n.title === 'Tools')!;
+    const sub = await b.bookmarks.create({ parentId: theirs.id, title: 'Sub' });
+    await b.bookmarks.create({ parentId: sub.id, title: 'Run', url: 'javascript:void(0)' });
+    await settle(a, b);
+
+    await a.bookmarks.removeTree(tools.id);
+    await settle(a, b);
+    expect(b.bookmarks.find((n) => n.title === 'Run')).toBeDefined();
+    expect(b.bookmarks.find((n) => n.title === 'Docs')).toBeUndefined();
+    await expectStable(a, b);
+  });
+
+  it.each(['mover syncs last', 'mover syncs first'])(
+    'keeps the contents of a folder moved on one device and deleted on the other (%s)',
+    async (order) => {
+      const { a, b } = await twoProfiles('chrome', 'chrome');
+      const bar = a.bookmarks.root('toolbar');
+      const project = await a.bookmarks.create({ parentId: bar, title: 'Project' });
+      const inner = await a.bookmarks.create({ parentId: project.id, title: 'Inner' });
+      await a.bookmarks.create({ parentId: inner.id, title: 'Doc', url: 'https://doc.example/' });
+      await a.bookmarks.create({ parentId: bar, title: 'Archive' });
+      await settle(a, b);
+
+      await a.bookmarks.removeTree(project.id);
+      const id = (title: string) => b.bookmarks.find((n) => n.title === title)!.id;
+      await b.bookmarks.move(id('Project'), { parentId: id('Archive') });
+      const [first, second] = order === 'mover syncs first' ? [b, a] : [a, b];
+      await settle(first, second);
+      for (const p of [a, b]) {
+        expect(p.bookmarks.shape(p.bookmarks.root('toolbar'))).toEqual([
+          { Archive: [{ Project: [{ Inner: ['Doc <https://doc.example/>'] }] }] },
+        ]);
+      }
+      await expectStable(a, b);
+    },
+  );
+
+  it('moving everything out of a folder that then gets hidden moves it nowhere else', async () => {
+    const { a, b } = await twoProfiles('chrome', 'chrome');
+    const doc = await a.bookmarks.create({ parentId: '1', title: 'Doc', url: 'https://doc.example/' });
+    await settle(a, b);
+
+    a.bookmarks.hiddenWhenEmpty.add('1');
+    const sub = await a.bookmarks.create({ parentId: '3', title: 'Sub' });
+    await a.bookmarks.move(doc.id, { parentId: sub.id });
+    await settle(a, b);
+    for (const p of [a, b]) {
+      expect(p.bookmarks.shape('3')).toEqual([{ Sub: ['Doc <https://doc.example/>'] }]);
+      expect(p.bookmarks.shape('2')).toEqual([]);
+    }
+    await expectStable(a, b);
+  });
+
+  it('copes with a folder that becomes hidden partway through applying changes', async () => {
+    const { a, b } = await twoProfiles('chrome', 'chrome');
+    const old = await a.bookmarks.create({ parentId: '3', title: 'Old', url: 'https://old.example/' });
+    await settle(a, b);
+
+    b.bookmarks.hiddenWhenEmpty.add('3');
+    await a.bookmarks.move(old.id, { parentId: '1' });
+    await a.bookmarks.create({ parentId: '3', title: 'New', url: 'https://new.example/' });
+    await settle(a, b);
+    expect(b.bookmarks.find((n) => n.title === 'New')).toBeDefined();
+    expect(a.bookmarks.shape('3')).toEqual(['New <https://new.example/>']);
+    await expectStable(a, b);
+  });
+
+  it('does not take a folder of yours for a stand-in because it has the same name', async () => {
+    const { a, b } = await twoProfiles('chrome', 'chrome');
+    b.bookmarks.hiddenWhenEmpty.add('1');
+    const real = await a.bookmarks.create({ parentId: '1', title: 'RealBar' });
+    await a.bookmarks.create({ parentId: real.id, title: 'r', url: 'https://r.example/' });
+    const mine = await a.bookmarks.create({ parentId: '2', title: 'Bookmarks Bar' });
+    const sub = await a.bookmarks.create({ parentId: mine.id, title: 'Imported' });
+    await a.bookmarks.create({ parentId: sub.id, title: 'i', url: 'https://i.example/' });
+    await settle(a, b);
+    await a.bookmarks.create({ parentId: '2', title: 'z', url: 'https://z.example/' });
+    await settle(a, b);
+    const shapes = [a.bookmarks.shape('1'), a.bookmarks.shape('2')];
+
+    b.forget();
+    await settle(a, b);
+    expect([a.bookmarks.shape('1'), a.bookmarks.shape('2')]).toEqual(shapes);
+    await expectStable(a, b);
+  });
+
+  it('a first sync keeps the account order, with what only the new browser had after it', async () => {
+    const { a, b } = await twoProfiles('chrome', 'chrome');
+    const add = (p: Profile, n: string) =>
+      p.bookmarks.create({ parentId: '1', title: n, url: `https://${n}.example/` });
+    for (const n of ['one', 'two', 'three']) await add(a, n);
+    await a.sync();
+    await add(b, 'mine');
+    await add(b, 'three');
+    await settle(b, a);
+    const expected = ['one', 'two', 'three', 'mine'].map((n) => `${n} <https://${n}.example/>`);
+    for (const p of [a, b]) expect(p.bookmarks.shape('1')).toEqual(expected);
+    await expectStable(a, b);
+  });
+
+  it('a first sync removes the folders that matching emptied, and no others', async () => {
+    const { a, b } = await twoProfiles('chrome', 'chrome');
+    const work = await a.bookmarks.create({ parentId: '1', title: 'Work' });
+    await a.bookmarks.create({ parentId: work.id, title: 'D', url: 'https://d.example/' });
+    await a.sync();
+    const theirs = await b.bookmarks.create({ parentId: '2', title: 'Old' });
+    const nested = await b.bookmarks.create({ parentId: theirs.id, title: 'Work' });
+    await b.bookmarks.create({ parentId: nested.id, title: 'D', url: 'https://d.example/' });
+    await b.bookmarks.create({ parentId: '2', title: 'Empty already' });
+    await settle(b, a);
+    for (const p of [a, b]) {
+      expect(p.bookmarks.shape('1')).toEqual([{ Work: ['D <https://d.example/>'] }]);
+      expect(p.bookmarks.shape('2')).toEqual([{ 'Empty already': [] }]);
+    }
+    await expectStable(a, b);
+  });
+
+  it.each([1, 3, 5])('a first sync stopped after %i changes finishes without duplicating anything', async (changes) => {
+    const account = await signupDevice();
+    const a = browserProfile(account, 'chrome', 'a');
+    const b = browserProfile(await addDevice(account), 'chrome', 'b');
+    const names = ['one', 'two', 'three', 'four'];
+    const folder = await a.bookmarks.create({ parentId: '1', title: 'Work' });
+    for (const n of names) await a.bookmarks.create({ parentId: folder.id, title: n, url: `https://${n}.example/` });
+    await a.sync();
+    for (const n of names) await b.bookmarks.create({ parentId: '2', title: n, url: `https://${n}.example/` });
+
+    b.stopAfter(changes);
+    await expect(b.sync()).rejects.toThrow();
+    b.stopAfter(Number.POSITIVE_INFINITY);
+    await settle(b, a);
+    const expected = [{ Work: names.map((n) => `${n} <https://${n}.example/>`) }];
+    for (const p of [a, b]) {
+      expect(p.bookmarks.shape('1')).toEqual(expected);
+      expect(p.bookmarks.shape('2')).toEqual([]);
+    }
+    await expectStable(a, b);
+  });
+
+  describe('Chrome with bookmarks in a Google Account', () => {
+    const url = (n: string) => `https://${n}.example/`;
+
+    it('neither uploads them nor writes into them', async () => {
+      const { a, b } = await twoProfiles('chrome', 'chrome');
+      const google = b.bookmarks.addAccountStorage();
+      await b.bookmarks.create({ parentId: google.toolbar, title: 'private', url: url('private') });
+      await b.bookmarks.create({ parentId: google.other, title: 'both', url: url('both') });
+      await a.bookmarks.create({ parentId: '1', title: 'both', url: url('both') });
+      await settle(a, b);
+      expect(a.bookmarks.find((n) => n.url === url('private'))).toBeUndefined();
+      expect(b.bookmarks.shape(google.toolbar)).toEqual([`private <${url('private')}>`]);
+      expect(b.bookmarks.shape(google.other)).toEqual([`both <${url('both')}>`]);
+      expect(b.bookmarks.shape('1')).toEqual([`both <${url('both')}>`]);
+      await expectStable(a, b);
+    });
+
+    it('says why it cannot sync when there is nowhere on this device to put bookmarks', async () => {
+      const { a, b } = await twoProfiles('chrome', 'chrome');
+      const google = b.bookmarks.addAccountStorage();
+      for (const id of ['1', '2', '3']) b.bookmarks.hiddenWhenEmpty.add(id);
+      await a.bookmarks.create({ parentId: '1', title: 'one', url: url('one') });
+      await a.sync();
+      await expect(b.sync()).rejects.toThrow('Google Account');
+      expect(b.bookmarks.shape(google.toolbar)).toEqual([]);
+    });
+
+    it('deletes nothing elsewhere when synced bookmarks are moved into the Google Account', async () => {
+      const { a, b } = await twoProfiles('chrome', 'chrome');
+      await a.bookmarks.create({ parentId: '1', title: 'one', url: url('one') });
+      await settle(a, b);
+      const google = b.bookmarks.addAccountStorage();
+      await b.bookmarks.move(b.bookmarks.find((n) => n.title === 'one')!.id, { parentId: google.toolbar });
+      await settle(b, a);
+      expect(a.bookmarks.shape('1')).toEqual([`one <${url('one')}>`]);
+      await expectStable(a, b);
+    });
+
+    it('does not copy back a bookmark now in the Google Account when it is edited elsewhere', async () => {
+      const { a, b } = await twoProfiles('chrome', 'chrome');
+      await a.bookmarks.create({ parentId: '1', title: 'one', url: url('one') });
+      await settle(a, b);
+      const google = b.bookmarks.addAccountStorage();
+      await b.bookmarks.move(b.bookmarks.find((n) => n.title === 'one')!.id, { parentId: google.toolbar });
+      await a.bookmarks.update(a.bookmarks.find((n) => n.title === 'one')!.id, { title: 'renamed' });
+      await settle(a, b);
+      expect(b.bookmarks.shape('1')).toEqual([]);
+      expect(b.bookmarks.shape(google.toolbar)).toEqual([`one <${url('one')}>`]);
+      expect(a.bookmarks.shape('1')).toEqual([`renamed <${url('one')}>`]);
+      await expectStable(a, b);
+    });
+
+    it('still syncs under the older kind of Chrome sync', async () => {
+      const { a, b } = await twoProfiles('chrome', 'chrome');
+      b.bookmarks.turnOnLegacySync();
+      await a.bookmarks.create({ parentId: '1', title: 'one', url: url('one') });
+      await settle(a, b);
+      expect(b.bookmarks.shape('1')).toEqual([`one <${url('one')}>`]);
+    });
+  });
+
+  it('keeps a large reorganisation intact when another device syncs between its upload batches', async () => {
+    const da = await signupDevice();
+    const b = browserProfile(await addDevice(da), 'chrome', 'b');
+    let between: (() => Promise<unknown>) | undefined;
+    const api: RecordApi = {
+      getRecords: (...args) => da.client.getRecords(...args),
+      uploadRecords: async (...args) => {
+        const result = await da.client.uploadRecords(...args);
+        await between?.();
+        return result;
+      },
+    };
+    const a = browserProfile(da, 'chrome', 'a', api, 3);
+    const folders: string[] = [];
+    for (let f = 0; f < 3; f++) {
+      const folder = await a.bookmarks.create({ parentId: '1', title: `F${f}` });
+      folders.push(folder.id);
+      for (let i = 0; i < 5; i++) {
+        await a.bookmarks.create({ parentId: folder.id, title: `${f}-${i}`, url: `https://${f}-${i}.example/` });
+      }
+    }
+    await settle(a, b);
+
+    const idOf = (title: string) => a.bookmarks.find((n) => n.title === title)!.id;
+    const kept = await a.bookmarks.create({ parentId: '2', title: 'G' });
+    for (let i = 0; i < 5; i++) await a.bookmarks.move(idOf(`0-${i}`), { parentId: kept.id });
+    await a.bookmarks.move(idOf('F1'), { parentId: kept.id });
+    for (let i = 0; i < 5; i++) await a.bookmarks.move(idOf(`2-${i}`), { parentId: folders[1]!, index: 0 });
+    await a.bookmarks.removeTree(folders[0]!);
+    await a.bookmarks.removeTree(folders[2]!);
+    const wanted = [a.bookmarks.shape('1'), a.bookmarks.shape('2')];
+
+    between = () => b.sync();
+    // Each batch makes the other device write, so the first syncs may give up on conflicts.
+    for (let i = 0; i < 5; i++) await a.sync().catch(() => undefined);
+    between = undefined;
+    await settle(a, b);
+    await settle(a, b);
+    expect([a.bookmarks.shape('1'), a.bookmarks.shape('2')]).toEqual(wanted);
+    expect([b.bookmarks.shape('1'), b.bookmarks.shape('2')]).toEqual(wanted);
+    await expectStable(a, b);
+  });
+
+  it('finishes applying a reorganisation that was stopped partway, undoing none of it', async () => {
+    for (let changes = 0; changes < 24; changes++) {
+      const { a, b } = await twoProfiles('chrome', 'chrome');
+      const work = await a.bookmarks.create({ parentId: '1', title: 'Work' });
+      const spare = await a.bookmarks.create({ parentId: '1', title: 'Spare' });
+      for (const [parentId, name] of [
+        [work.id, 'one'],
+        [work.id, 'two'],
+        [spare.id, 'three'],
+        [spare.id, 'four'],
+      ] as const) {
+        await a.bookmarks.create({ parentId, title: name, url: `https://${name}.example/` });
+      }
+      await settle(a, b);
+
+      const idOf = (title: string) => a.bookmarks.find((n) => n.title === title)!.id;
+      await a.bookmarks.update(work.id, { title: 'Projects' });
+      await a.bookmarks.move(work.id, { parentId: '2' });
+      await a.bookmarks.move(idOf('one'), { parentId: spare.id, index: 0 });
+      await a.bookmarks.move(idOf('three'), { parentId: work.id, index: 0 });
+      await a.bookmarks.update(idOf('two'), { title: 'deux' });
+      await a.bookmarks.move(idOf('deux'), { parentId: '1' });
+      await a.sync();
+      const wanted = [a.bookmarks.shape('1'), a.bookmarks.shape('2')];
+
+      b.stopAfter(changes);
+      await b.sync().catch(() => undefined);
+      b.stopAfter(Number.POSITIVE_INFINITY);
+      await settle(a, b);
+      expect([a.bookmarks.shape('1'), a.bookmarks.shape('2')], `stopped after ${changes}`).toEqual(wanted);
+      expect([b.bookmarks.shape('1'), b.bookmarks.shape('2')], `stopped after ${changes}`).toEqual(wanted);
+      await expectStable(a, b);
+    }
+  }, 30_000);
+
   it('does not duplicate bookmarks both browsers already had before the first sync', async () => {
     const { a, b } = await twoProfiles('chrome', 'firefox');
     for (const p of [a, b]) {
@@ -171,9 +526,9 @@ describe('bookmark sync through the real server', () => {
     await settle(a, b);
     const expected = [
       { Reading: ['New name <https://renamed.example/>', 'Same <https://same.example/>'] },
-      // The device switched back on keeps its own order of a folder both changed.
-      'While off <https://off.example/>',
+      // The account's order comes first; what only this device had follows.
       'Moved <https://moved.example/>',
+      'While off <https://off.example/>',
     ];
     expect(a.bookmarks.shape(bar)).toEqual(expected);
     expect(b.bookmarks.shape(b.bookmarks.root('toolbar'))).toEqual(expected);

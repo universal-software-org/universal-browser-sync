@@ -274,8 +274,8 @@ async function loadBookmarks(api: Api, key: AccountKey, previous: BookmarksState
 
 /**
  * The four roots in order, then an "Unsorted" folder for items not reachable from them. Children
- * follow their folder's `children` list, then items naming the folder as parent that it doesn't
- * list (as when syncing, see `applyOrder`). Each item appears once, which also breaks cycles.
+ * follow their folder's `children` list where they name it as parent, then items naming it that it
+ * doesn't list (as when syncing, see `applyOrder`). Each item appears once, which also breaks cycles.
  */
 export function bookmarkTree(records: Map<string, BookmarkRecord>): BookmarkView[] {
   const byParent = new Map<string, string[]>();
@@ -288,7 +288,8 @@ export function bookmarkTree(records: Map<string, BookmarkRecord>): BookmarkView
   const childrenOf = (guid: string): BookmarkView[] => {
     const parent = records.get(guid);
     const listed = parent?.type === 'folder' ? parent.children : [];
-    return [...listed, ...(byParent.get(guid) ?? [])].flatMap((child) => {
+    const own = listed.filter((child) => records.get(child)?.parentId === guid);
+    return [...own, ...(byParent.get(guid) ?? [])].flatMap((child) => {
       const view = nodeOf(child);
       return view ? [view] : [];
     });

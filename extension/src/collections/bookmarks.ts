@@ -1,6 +1,8 @@
 // Bookmarks: one record per item, keyed by a random sync GUID. Items record
 // their parent; folders also list their children, used only for ordering.
-// The four roots have fixed GUIDs shared across browsers.
+// The four roots have fixed GUIDs shared across browsers. Where a browser
+// doesn't list one, an ordinary "stand-in" folder takes its place, so that what
+// is in it keeps its parent and isn't uploaded as moved.
 //
 // Local changes are found by diffing the live tree against a mirror of the last
 // synced remote state, not by listening to events: our own writes then need no
@@ -13,7 +15,15 @@
 // Conflicts: an item changed both locally and remotely keeps the local version
 // (it differs from the mirror, so it is re-uploaded). Changed-vs-deleted keeps
 // the change. A folder deleted remotely keeps locally changed contents by
-// moving them to its parent.
+// moving them to its parent. "Changed locally" means differing from both the
+// mirror and the incoming record, so that a sync stopped partway isn't taken
+// for edits; a folder's new list reaches the mirror only once it is in order.
+//
+// A folder's list is only its order, and can name items that are elsewhere or
+// not uploaded yet (uploads arrive in batches). That alone is not re-uploaded.
+//
+// Chrome's Google-account folders are Google's to sync and are not read or
+// written. Items moved into one are not deletions.
 //
 // After a full re-read (the server forgot tombstones this device never saw),
 // mirrored items the server no longer has are staged as deletions, so they go
@@ -25,7 +35,8 @@
 // A first sync (no mirror: a new device, or bookmark sync switched back on)
 // matches local items to the account's instead of copying them: identical items
 // in the same folder first, then bookmarks with the same URL anywhere, which take
-// the account's title and folder.
+// the account's title and folder. The account's order wins, folders this empties
+// are removed, and an interrupted first sync resumes as one.
 import { BOOKMARK_TITLE_MAX, BOOKMARK_URL_MAX } from '@/lib/limits';
 import type { BookmarkMirrorEntry, BookmarkStore } from '@/lib/bookmark-store';
 import type { Collection, Incoming, Outgoing } from '@/sync/engine';
@@ -37,6 +48,15 @@ export type RootGuid = (typeof ROOT_GUIDS)[number];
 export const PLACES = 'places';
 /** Title of the folder that holds Firefox's Bookmarks Menu in Chrome. */
 export const CHROME_MENU_FOLDER_TITLE = 'Bookmarks Menu';
+/** Titles of the folders that stand in for a top-level folder this browser doesn't list: the
+ *  menu in Chrome, and whichever Chromium hides while empty (the bar on Android, Mobile
+ *  bookmarks on desktop). */
+export const STAND_IN_TITLES: Record<RootGuid, string> = {
+  toolbar: 'Bookmarks Bar',
+  other: 'Other Bookmarks',
+  mobile: 'Mobile Bookmarks',
+  menu: CHROME_MENU_FOLDER_TITLE,
+};
 
 /** Whether a first sync matches bookmarks by URL: not at all, in a later pass, or now. */
 type UrlMatch = 'off' | 'later' | 'adopt';
@@ -131,6 +151,38 @@ function sameRecord(a: BookmarkRecord | undefined, b: BookmarkRecord | undefined
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/** Whether a local item's record says nothing new. A folder's list may differ from the mirrored
+ *  one in entries for items that are elsewhere or not here yet: an upload arrives in batches, so
+ *  a list can be ahead of or behind the items. Uploading the local list then would bring back
+ *  folders that are about to be deleted, and put the other device's order over its own. */
+function unchanged(record: BookmarkRecord, guid: string, mirror: Map<string, BookmarkMirrorEntry>): boolean {
+  const previous = mirror.get(guid)?.record;
+  if (record.type !== 'folder' || previous?.type !== 'folder') return sameRecord(record, previous);
+  if (relocated(previous, record)) return false;
+  const stale = new Set(previous.children.filter((c) => mirror.get(c)?.record.parentId !== guid));
+  const settled = (children: string[]) => JSON.stringify(children.filter((c) => !stale.has(c)));
+  return settled(record.children) === settled(previous.children);
+}
+
+/** What the mirror says of an incoming record until its folder is put in order: a folder keeps
+ *  the list it had, so that a sync stopped before then doesn't take the order here for a change
+ *  made here. */
+function beforeOrdering(
+  guid: string,
+  record: BookmarkRecord,
+  mirror: Map<string, BookmarkMirrorEntry>,
+): BookmarkRecord {
+  if (record.type !== 'folder') return record;
+  const previous = mirror.get(guid)?.record;
+  return { ...record, children: previous?.type === 'folder' ? previous.children : [] };
+}
+
+/** Whether a folder was moved or renamed, as opposed to only having other contents. */
+function relocated(before: BookmarkRecord, after: BookmarkRecord): boolean {
+  const title = (r: BookmarkRecord) => (r.type === 'separator' ? '' : r.title);
+  return before.parentId !== after.parentId || title(before) !== title(after);
+}
+
 function kindOf(node: BookmarkNode): 'folder' | 'bookmark' | 'separator' {
   if (node.type) return node.type;
   return node.url === undefined ? 'folder' : 'bookmark';
@@ -143,25 +195,41 @@ function isSyncableNode(node: BookmarkNode): boolean {
   return !node.unmodifiable;
 }
 
+/** Chrome's top-level folders for bookmarks kept in a Google Account, which Google syncs and
+ *  this extension leaves alone. Under the older kind of Chrome sync the only top-level folders
+ *  (IDs 1 to 3) are marked as syncing too: those are this device's bookmarks. */
+function accountFolders(top: BookmarkNode[]): BookmarkNode[] {
+  const folders = top.filter((n) => !n.unmodifiable);
+  const local = folders.some((n) => !n.syncing);
+  return folders.filter((n) => n.syncing && (local || !['1', '2', '3'].includes(n.id)));
+}
+
 /** Snapshot of the local tree with the GUID mapping applied. */
 class LocalTree {
   readonly nodes = new Map<string, BookmarkNode>();
   readonly roots = new Map<RootGuid, string>();
   readonly guidOf = new Map<string, string>();
-
+  /** Native IDs of what is kept in a Google Account. */
+  private readonly ignored = new Set<string>();
   constructor(
     tree: BookmarkNode[],
     flavor: Flavor,
     readonly map: Map<string, string>,
   ) {
+    const top = tree[0]?.children ?? [];
+    const account = new Set(flavor === 'chrome' ? accountFolders(top) : []);
+    const ignore = (n: BookmarkNode) => {
+      this.ignored.add(n.id);
+      n.children?.forEach(ignore);
+    };
     const index = (n: BookmarkNode) => {
+      if (account.has(n)) return ignore(n);
       this.nodes.set(n.id, n);
       n.children?.forEach(index);
     };
     tree.forEach(index);
     for (const [guid, id] of map) if (this.nodes.has(id)) this.guidOf.set(id, guid);
 
-    const top = tree[0]?.children ?? [];
     if (flavor === 'firefox') {
       const ids: Record<string, RootGuid> = {
         toolbar_____: 'toolbar',
@@ -173,16 +241,40 @@ class LocalTree {
     } else {
       const kinds: Record<string, RootGuid> = { 'bookmarks-bar': 'toolbar', other: 'other', mobile: 'mobile' };
       const legacy: Record<string, string> = { '1': 'bookmarks-bar', '2': 'other', '3': 'mobile' };
-      // Prefer local storage over Google-account storage when Chrome shows both.
-      for (const n of [...top].sort((a, b) => Number(!!a.syncing) - Number(!!b.syncing))) {
+      for (const n of top) {
         const root = kinds[n.folderType ?? legacy[n.id] ?? ''];
-        if (root && !n.unmodifiable && !this.roots.has(root)) this.roots.set(root, n.id);
+        if (root && !n.unmodifiable && !account.has(n) && !this.roots.has(root)) this.roots.set(root, n.id);
       }
-      // Firefox's Bookmarks Menu lives in an ordinary folder on Chrome.
-      const menu = map.get('menu');
-      if (menu && this.nodes.has(menu)) this.roots.set('menu', menu);
+    }
+    // A top-level folder that isn't listed lives in an ordinary folder.
+    for (const guid of ROOT_GUIDS) {
+      const standIn = map.get(guid);
+      if (!this.roots.has(guid) && standIn && this.nodes.has(standIn)) this.roots.set(guid, standIn);
     }
     for (const [guid, id] of this.roots) this.guidOf.set(id, guid);
+  }
+
+  /** Whether a top-level folder is the browser's own rather than a stand-in. */
+  isNative(guid: RootGuid): boolean {
+    const id = this.roots.get(guid);
+    return id !== undefined && this.map.get(guid) !== id;
+  }
+
+  /** The browser's own top-level folder that takes what has no other place. Every browser
+   *  lists one, unless all it has are a Google Account's. */
+  get home(): string {
+    return this.roots.get((['other', 'mobile', 'toolbar'] as const).find((g) => this.isNative(g))!)!;
+  }
+
+  /** Whether an item was here but is now kept in a Google Account: neither deleted nor ours. */
+  inAccount(guid: string): boolean {
+    return this.ignored.has(this.map.get(guid) ?? '');
+  }
+
+  /** A top-level folder the browser stopped listing. */
+  unlisted(guid: RootGuid): void {
+    this.guidOf.delete(this.roots.get(guid)!);
+    this.roots.delete(guid);
   }
 
   node(guid: string): BookmarkNode | undefined {
@@ -290,7 +382,27 @@ export class BookmarksCollection implements Collection {
   }
 
   private async loadTree(): Promise<LocalTree> {
-    return new LocalTree(await this.deps.api.getTree(), this.deps.flavor, await this.deps.store.allMap());
+    const { api, store, flavor } = this.deps;
+    const tree = new LocalTree(await api.getTree(), flavor, await store.allMap());
+    let merged = false;
+    // A top-level folder that was hidden is listed again: what its stand-in holds moves into it.
+    for (const guid of ROOT_GUIDS) {
+      const standIn = tree.nodes.get(tree.map.get(guid) ?? '');
+      const root = tree.roots.get(guid);
+      if (!standIn || !root || standIn.id === root) continue;
+      for (const c of standIn.children ?? []) await api.move(c.id, { parentId: root });
+      await api.removeTree(standIn.id);
+      await store.deleteMap(guid);
+      merged = true;
+    }
+    if (merged) return this.loadTree();
+    if (tree.home === undefined) {
+      throw new Error(
+        'This browser keeps bookmarks in your Google Account, which are left to Google to sync. ' +
+          'To sync them here instead, turn off bookmark sync for that account in the browser.',
+      );
+    }
+    return tree;
   }
 
   /** The record a local node would upload now. */
@@ -311,8 +423,8 @@ export class BookmarksCollection implements Collection {
     return { type: 'folder', parentId, title, children: this.childGuids(tree, node, mirror) };
   }
 
-  /** GUIDs of a folder's synced children, in order. Children this browser
-   *  cannot hold are kept where the mirror had them, so they aren't dropped. */
+  /** GUIDs of a folder's synced children, in order. Children this browser cannot hold, or
+   *  has in a Google Account, are kept where the mirror had them, so they aren't dropped. */
   private childGuids(tree: LocalTree, folder: BookmarkNode, mirror: Map<string, BookmarkMirrorEntry>): string[] {
     const local = (folder.children ?? [])
       .filter(isSyncableNode)
@@ -323,7 +435,7 @@ export class BookmarksCollection implements Collection {
     if (previous?.type !== 'folder') return local;
     const result = [...local];
     previous.children.forEach((child, i) => {
-      if (!mirror.get(child)?.unrepresentable || result.includes(child)) return;
+      if (!(mirror.get(child)?.unrepresentable || tree.inAccount(child)) || result.includes(child)) return;
       const before = previous.children
         .slice(0, i)
         .reverse()
@@ -351,6 +463,8 @@ export class BookmarksCollection implements Collection {
       tree.guidOf.delete(id);
     }
 
+    await this.restoreDeletedHere(tree, staged, mirror);
+
     // The full remote state: the mirror overlaid with what was just pulled.
     const remote = new Map<string, BookmarkRecord>([...mirror].map(([g, e]) => [g, e.record]));
     for (const [g, r] of staged) {
@@ -358,22 +472,34 @@ export class BookmarksCollection implements Collection {
       else remote.delete(g);
     }
 
-    // Decide conflicts against the mirror *before* touching anything.
+    // Nothing synced and nothing mapped: a new device, or sync switched back on. A restore also
+    // empties the mirror but keeps the mapping.
+    const resumed = await store.firstSync();
+    const firstSync = resumed || (mirror.size === 0 && tree.map.size === 0);
+    if (firstSync && !resumed) await store.setFirstSync(true);
+
+    // Decide conflicts against the mirror *before* touching anything. In a first sync there are
+    // none: the account decides, including the order of the top-level folders.
     const changedLocally = new Set<string>();
-    for (const guid of staged.keys()) {
+    const check = (guid: string) => {
       const node = tree.node(guid);
-      // A node in a folder that was never synced was moved there, though its record names
-      // the root it fell back to.
-      const inNewFolder = !isRoot(guid) && node?.parentId !== undefined && !tree.guidOf.has(node.parentId);
-      if (node && (inNewFolder || !sameRecord(this.recordFor(tree, node, guid, mirror), mirror.get(guid)?.record))) {
-        changedLocally.add(guid);
-      }
+      const incoming = staged.has(guid) ? staged.get(guid)! : (remote.get(guid) ?? null);
+      if (node && this.changedHere(tree, node, guid, incoming, mirror, remote)) changedLocally.add(guid);
+    };
+    // Folders to put in order: those that changed, and those that items have arrived in, whose
+    // own list may have come earlier.
+    const folders = new Set<string>();
+    for (const [guid, record] of staged) {
+      if (record?.type === 'folder') folders.add(guid);
+      if (record && remote.get(record.parentId)?.type === 'folder') folders.add(record.parentId);
     }
+    if (!firstSync) new Set([...staged.keys(), ...folders]).forEach(check);
+    this.keepMovedContents(tree, staged, mirror, changedLocally);
 
     const claimed = new Set<string>(tree.map.values());
     // Bookmarks matched by URL wait until identical items have all been matched, so a looser match
     // never takes a node an identical record wanted.
-    const byUrl = mirror.size === 0 ? 'later' : 'off';
+    const byUrl = firstSync || mirror.size === 0 ? 'later' : 'off';
     const later: string[] = [];
     const apply = async (guid: string, match: UrlMatch) => {
       const record = staged.get(guid) ?? null;
@@ -393,10 +519,10 @@ export class BookmarksCollection implements Collection {
 
     // Order children as the remote folders list them, unless changed locally.
     tree = await this.loadTree();
-    for (const [guid, record] of staged) {
-      if (record?.type !== 'folder' || changedLocally.has(guid)) continue;
+    for (const guid of folders) {
+      const record = remote.get(guid);
       const folder = tree.node(guid);
-      if (!folder) continue;
+      if (record?.type !== 'folder' || changedLocally.has(guid) || !folder) continue;
       try {
         await this.reorder(
           folder.id,
@@ -407,7 +533,124 @@ export class BookmarksCollection implements Collection {
         console.warn('[ubs] could not reorder bookmark folder', guid, err);
       }
     }
+    // Only now is each folder's new list true here (see `beforeOrdering`).
+    for (const [guid, record] of staged) {
+      if (record?.type === 'folder' && tree.map.has(guid)) await store.putMirror(guid, { record });
+      else if (record && isRoot(guid)) await store.putMirror(guid, { record });
+    }
+    if (firstSync) {
+      await this.removeEmptied(tree);
+      await store.setFirstSync(false);
+    }
     await store.clearStaged();
+  }
+
+  /** Removes the folders that matching moved everything out of, which would otherwise be
+   *  uploaded as new empty folders. */
+  private async removeEmptied(tree: LocalTree): Promise<void> {
+    for (const id of await this.deps.store.emptied()) {
+      let node = tree.nodes.get(id);
+      while (node && !tree.guidOf.has(node.id) && !node.unmodifiable && node.children?.length === 0) {
+        await this.deps.api.remove(node.id);
+        tree.removed(node.id);
+        node = tree.nodes.get(node.parentId ?? '');
+      }
+    }
+  }
+
+  /** Whether an item was changed here, as opposed to being as it was last synced, as the
+   *  incoming record has it, or partway between the two (a sync stopped while applying it). */
+  private changedHere(
+    tree: LocalTree,
+    node: BookmarkNode,
+    guid: string,
+    after: BookmarkRecord | null,
+    mirror: Map<string, BookmarkMirrorEntry>,
+    remote: Map<string, BookmarkRecord>,
+  ): boolean {
+    // A node in a folder that was never synced was moved there, though its record names
+    // the root it fell back to.
+    if (!isRoot(guid) && node.parentId !== undefined && !tree.guidOf.has(node.parentId)) return true;
+    const local = this.recordFor(tree, node, guid, mirror);
+    const before = mirror.get(guid)?.record;
+    if (!before && !after) return true;
+    const field = (r: BookmarkRecord | null | undefined, key: string) =>
+      (r as unknown as Record<string, unknown> | null | undefined)?.[key];
+    for (const key of ['parentId', 'title', 'url']) {
+      const mine = field(local, key);
+      if (mine !== field(before, key) && (!after || mine !== field(after, key))) return true;
+    }
+    if (local.type !== 'folder') return false;
+    const children = local.children.filter((c) => tree.node(c)?.parentId === node.id);
+    const belongs = (c: string) => mirror.get(c)?.record.parentId === guid || remote.get(c)?.parentId === guid;
+    if (!children.every(belongs)) return true;
+    if (after?.type !== 'folder') return false;
+    // Order, compared over the items both versions have here, so that moves under way don't count.
+    const stays = (c: string) =>
+      remote.get(c)?.parentId === guid &&
+      (before?.type !== 'folder' || (before.children.includes(c) && mirror.get(c)?.record.parentId === guid));
+    const shared = new Set(after.children.filter((c) => children.includes(c) && stays(c)));
+    const order = (list: string[]) => JSON.stringify(list.filter((c) => shared.has(c)));
+    const mine = order(children);
+    return mine !== order(after.children) && (before?.type !== 'folder' || mine !== order(before.children));
+  }
+
+  /** A folder deleted here but moved or renamed elsewhere is kept, so what was in it is staged
+   *  to come back with it. */
+  private async restoreDeletedHere(
+    tree: LocalTree,
+    staged: Map<string, BookmarkRecord | null>,
+    mirror: Map<string, BookmarkMirrorEntry>,
+  ): Promise<void> {
+    const gone = (guid: string) => tree.map.has(guid) && !tree.node(guid);
+    const restored = new Set<string>();
+    for (const [guid, record] of staged) {
+      const previous = mirror.get(guid)?.record;
+      if (record?.type === 'folder' && previous?.type === 'folder' && gone(guid) && relocated(previous, record)) {
+        restored.add(guid);
+      }
+    }
+    // A Set's iterator also visits what is added while it runs, so this reaches every depth.
+    for (const folder of restored) {
+      for (const [guid, { record }] of mirror) {
+        if (record.parentId !== folder || staged.has(guid) || !gone(guid)) continue;
+        await this.deps.store.stage(guid, record);
+        staged.set(guid, record);
+        restored.add(guid);
+      }
+    }
+  }
+
+  /** The other way round: a folder moved or renamed here but deleted elsewhere keeps its
+   *  contents, whose own records did not change. */
+  private keepMovedContents(
+    tree: LocalTree,
+    staged: Map<string, BookmarkRecord | null>,
+    mirror: Map<string, BookmarkMirrorEntry>,
+    changedLocally: Set<string>,
+  ): void {
+    const movedHere = new Set(
+      [...changedLocally].filter((guid) => {
+        const node = tree.node(guid);
+        const previous = mirror.get(guid)?.record;
+        if (staged.get(guid) !== null || !node || previous?.type !== 'folder') return false;
+        const inNewFolder = node.parentId !== undefined && !tree.guidOf.has(node.parentId);
+        return inNewFolder || relocated(previous, this.recordFor(tree, node, guid, mirror));
+      }),
+    );
+    for (const [guid, record] of staged) {
+      if (record !== null) continue;
+      let parent = mirror.get(guid)?.record.parentId;
+      const seen = new Set<string>();
+      while (parent !== undefined && !seen.has(parent)) {
+        if (movedHere.has(parent)) {
+          changedLocally.add(guid);
+          break;
+        }
+        seen.add(parent);
+        parent = mirror.get(parent)?.record.parentId;
+      }
+    }
   }
 
   /** Returns false when the record waits for the URL-matching pass. */
@@ -423,10 +666,14 @@ export class BookmarksCollection implements Collection {
   ): Promise<boolean> {
     const { api, store } = this.deps;
     if (isRoot(guid)) {
-      if (record) await store.putMirror(guid, { record });
+      if (record) await store.putMirror(guid, { record: beforeOrdering(guid, record, mirror) });
       return true;
     }
     const node = tree.node(guid);
+    if (record && !node && tree.inAccount(guid)) {
+      await store.putMirror(guid, { record });
+      return true;
+    }
     if (!record) {
       if (node && !changedLocally) await this.removeLocal(tree, node, mirror);
       await store.deleteMirror(guid);
@@ -435,7 +682,7 @@ export class BookmarksCollection implements Collection {
       return true;
     }
 
-    const parentId = await this.localParent(tree, record.parentId);
+    const parentId = await this.localParent(tree, record.parentId, remote);
     if (!node) {
       const local = await this.createLocal(tree, parentId, record, claimed, byUrl, remote);
       if (local === 'later') return false;
@@ -444,7 +691,7 @@ export class BookmarksCollection implements Collection {
         await store.setMap(guid, local.node.id);
         if (local.adopted) tree.adopted(local.node.id, guid);
         else tree.added(local.node, guid);
-        await store.putMirror(guid, { record });
+        await store.putMirror(guid, { record: beforeOrdering(guid, record, mirror) });
       } else {
         await store.putMirror(guid, { record, unrepresentable: true });
       }
@@ -463,36 +710,63 @@ export class BookmarksCollection implements Collection {
         tree.moved(node.id, parentId);
       }
     }
-    await store.putMirror(guid, { record });
+    await store.putMirror(guid, { record: beforeOrdering(guid, record, mirror) });
     return true;
   }
 
-  /** Native ID of the folder a record's parent GUID refers to; creates Chrome's
-   *  menu folder on demand and falls back to "other" for unknown parents. */
-  private async localParent(tree: LocalTree, parentGuid: string): Promise<string> {
-    const existing = tree.node(parentGuid);
-    if (existing) return existing.id;
-    if (parentGuid === 'menu' && this.deps.flavor === 'chrome') {
-      const other = tree.roots.get('other')!;
-      // One left from before bookmark sync was switched off and on again.
-      const unmapped = tree.nodes
-        .get(other)
-        ?.children?.find(
-          (c) => kindOf(c) === 'folder' && c.title === CHROME_MENU_FOLDER_TITLE && !tree.guidOf.has(c.id),
-        );
-      if (unmapped) {
-        await this.deps.store.setMap('menu', unmapped.id);
-        tree.adopted(unmapped.id, 'menu');
-        tree.roots.set('menu', unmapped.id);
-        return unmapped.id;
+  /** Native ID of the folder a record's parent GUID refers to; creates a top-level folder's
+   *  stand-in on demand. Unknown parents fall back to "other". */
+  private async localParent(tree: LocalTree, parentGuid: string, remote: Map<string, BookmarkRecord>): Promise<string> {
+    let existing = tree.node(parentGuid);
+    // A top-level folder emptied during this sync may have just been hidden.
+    if (existing && isRoot(parentGuid) && tree.isNative(parentGuid) && !existing.children?.length) {
+      const id = existing.id;
+      if (!(await this.deps.api.getTree())[0]?.children?.some((c) => c.id === id)) {
+        tree.unlisted(parentGuid);
+        existing = undefined;
       }
-      const folder = await this.deps.api.create({ parentId: other, title: CHROME_MENU_FOLDER_TITLE });
-      await this.deps.store.setMap('menu', folder.id);
-      tree.added(folder, 'menu');
-      tree.roots.set('menu', folder.id);
-      return folder.id;
     }
-    return tree.roots.get('other')!;
+    if (existing) return existing.id;
+    // Firefox always lists all four.
+    if (!isRoot(parentGuid) || this.deps.flavor !== 'chrome') return tree.home;
+    const title = STAND_IN_TITLES[parentGuid];
+    // One left from before bookmark sync was switched off and on again.
+    const unmapped = this.oldStandIn(tree, parentGuid, remote);
+    const folder = unmapped ?? (await this.deps.api.create({ parentId: tree.home, title }));
+    await this.deps.store.setMap(parentGuid, folder.id);
+    if (unmapped) tree.adopted(folder.id, parentGuid);
+    else tree.added(folder, parentGuid);
+    tree.roots.set(parentGuid, folder.id);
+    return folder.id;
+  }
+
+  /** An unmapped stand-in from before, told apart from a folder of yours that has the same name
+   *  by what is in it. */
+  private oldStandIn(tree: LocalTree, root: RootGuid, remote: Map<string, BookmarkRecord>): BookmarkNode | undefined {
+    const title = STAND_IN_TITLES[root];
+    const keyOf = (item: { url?: string; title: string }) => item.url ?? `folder:${item.title}`;
+    const contentsOf = (folders: Array<BookmarkRecord | undefined>) =>
+      new Set(
+        folders
+          .flatMap((f) => (f?.type === 'folder' ? f.children : []))
+          .map((g) => remote.get(g))
+          .flatMap((r) => (r && r.type !== 'separator' ? [keyOf(r)] : [])),
+      );
+    const wanted = contentsOf([remote.get(root)]);
+    const homeGuid = tree.guidOf.get(tree.home);
+    const yours = contentsOf(
+      [...remote.values()].filter((r) => r.type === 'folder' && r.parentId === homeGuid && r.title === title),
+    );
+    let best: BookmarkNode | undefined;
+    let bestScore = -1;
+    for (const c of tree.nodes.get(tree.home)?.children ?? []) {
+      if (kindOf(c) !== 'folder' || c.title !== title || tree.guidOf.has(c.id)) continue;
+      const children = c.children ?? [];
+      const score = children.filter((k) => wanted.has(keyOf(k))).length;
+      if (children.length > 0 && score <= children.filter((k) => yours.has(keyOf(k))).length) continue;
+      if (score > bestScore) [best, bestScore] = [c, score];
+    }
+    return best;
   }
 
   /** Creates a node for `record`, or adopts an unmapped one (first sync of a
@@ -545,6 +819,8 @@ export class BookmarksCollection implements Collection {
           same.title = record.title;
         }
         if (same.parentId !== parentId) {
+          // Noted before the move, so an interruption cannot lose it.
+          await this.deps.store.markEmptied(same.parentId!);
           await this.deps.api.move(same.id, { parentId });
           tree.moved(same.id, parentId);
         }
@@ -613,9 +889,10 @@ export class BookmarksCollection implements Collection {
     const survivors: BookmarkNode[] = [];
     const walk = (n: BookmarkNode) => {
       for (const c of n.children ?? []) {
-        if (!isSyncableNode(c)) continue;
-        const guid = tree.guidOf.get(c.id);
-        if (!guid || !sameRecord(this.recordFor(tree, c, guid, mirror), mirror.get(guid)?.record)) survivors.push(c);
+        if (c.unmodifiable) continue;
+        // What never syncs (bookmarklets, file: links) exists only here, so it is kept too.
+        const guid = isSyncableNode(c) ? tree.guidOf.get(c.id) : undefined;
+        if (!guid || !unchanged(this.recordFor(tree, c, guid, mirror), guid, mirror)) survivors.push(c);
         else walk(c);
       }
     };
@@ -670,7 +947,7 @@ export class BookmarksCollection implements Collection {
     const emit = (node: BookmarkNode, guid: string) => {
       seen.add(guid);
       const record = this.recordFor(tree, node, guid, mirror);
-      if (!sameRecord(record, mirror.get(guid)?.record)) out.push({ id: guid, data: record });
+      if (!unchanged(record, guid, mirror)) out.push({ id: guid, data: record });
     };
     const walk = (node: BookmarkNode) => {
       for (const c of node.children ?? []) {
@@ -686,11 +963,24 @@ export class BookmarksCollection implements Collection {
       walk(node);
     }
 
+    // A top-level folder that was emptied and then hidden: say so, or its old list stays.
+    for (const root of ROOT_GUIDS) {
+      const previous = mirror.get(root)?.record;
+      if (tree.roots.has(root) || previous?.type !== 'folder') continue;
+      // Keep what this device never saw, and what it cannot hold.
+      const children = previous.children.filter((c) => {
+        const entry = mirror.get(c);
+        return !entry || tree.inAccount(c) || (entry.unrepresentable && entry.record.parentId === root);
+      });
+      const record: BookmarkRecord = { ...previous, children };
+      if (!sameRecord(record, previous)) out.push({ id: root, data: record });
+    }
+
     // Mapped items that are gone locally were deleted here.
     for (const [guid, id] of tree.map) {
-      if (seen.has(guid) || tree.nodes.has(id)) continue;
+      if (seen.has(guid) || tree.nodes.has(id) || tree.inAccount(guid)) continue;
       if (isRoot(guid)) {
-        // Chrome's menu folder was deleted; its contents produce their own deletions.
+        // A stand-in folder was deleted; its contents produce their own deletions.
         await store.deleteMap(guid);
       } else if (mirror.has(guid)) {
         out.push({ id: guid, data: null });
@@ -718,7 +1008,8 @@ export function applyOrder(remote: Map<string, BookmarkRecord>, staged: Map<stri
     visited.add(guid);
     if (staged.has(guid)) order.push(guid);
     const record = remote.get(guid);
-    if (record?.type === 'folder') record.children.forEach(walk);
+    // A list can be stale: only follow children that name this folder as their parent.
+    if (record?.type === 'folder') record.children.filter((c) => remote.get(c)?.parentId === guid).forEach(walk);
     // Items whose parent doesn't list them still follow their parent.
     byParent.get(guid)?.forEach(walk);
   };

@@ -12,6 +12,7 @@ interface Node {
   url?: string;
   type?: 'bookmark' | 'folder' | 'separator';
   folderType?: string;
+  syncing?: boolean;
   children?: string[];
 }
 
@@ -24,6 +25,9 @@ export class FakeBookmarks implements BookmarksApi {
   private readonly nodes = new Map<string, Node>();
   private nextId = 100;
   readonly rootId: string;
+  /** Chromium leaves these top-level folders out of the tree, and refuses to create in them,
+   *  while they are empty: the bar on Android, Mobile bookmarks on desktop. */
+  readonly hiddenWhenEmpty = new Set<string>();
 
   constructor(readonly flavor: Flavor) {
     const folder = (id: string, parentId: string | undefined, title: string, folderType?: string) => {
@@ -54,6 +58,17 @@ export class FakeBookmarks implements BookmarksApi {
     }
   }
 
+  private inSync(n: Node): boolean {
+    for (let p: Node | undefined = n; p; p = p.parentId ? this.nodes.get(p.parentId) : undefined) {
+      if (p.syncing) return true;
+    }
+    return false;
+  }
+
+  private hidden(id: string): boolean {
+    return this.hiddenWhenEmpty.has(id) && this.nodes.get(id)!.children!.length === 0;
+  }
+
   private view(id: string): BookmarkNode {
     const n = this.nodes.get(id)!;
     const parent = n.parentId ? this.nodes.get(n.parentId) : undefined;
@@ -65,7 +80,8 @@ export class FakeBookmarks implements BookmarksApi {
       ...(n.url !== undefined ? { url: n.url } : {}),
       ...(n.type ? { type: n.type } : {}),
       ...(n.folderType ? { folderType: n.folderType } : {}),
-      ...(n.children ? { children: n.children.map((c) => this.view(c)) } : {}),
+      ...(this.inSync(n) ? { syncing: true } : {}),
+      ...(n.children ? { children: n.children.filter((c) => !this.hidden(c)).map((c) => this.view(c)) } : {}),
     };
   }
 
@@ -94,6 +110,7 @@ export class FakeBookmarks implements BookmarksApi {
     type?: 'separator';
   }): Promise<BookmarkNode> {
     if (d.type === 'separator' && this.flavor === 'chrome') throw new Error('Chrome has no separators');
+    if (this.hidden(d.parentId)) throw new Error("Can't find parent bookmark for id.");
     const parent = this.need(d.parentId);
     if (!parent.children) throw new Error('parent is not a folder');
     const id = String(this.nextId++);
@@ -154,6 +171,29 @@ export class FakeBookmarks implements BookmarksApi {
   }
 
   // ---- test helpers ----
+
+  /** Chrome signed in to a Google Account: a second set of top-level folders, synced by Google. */
+  addAccountStorage(): { toolbar: string; other: string } {
+    const add = (title: string, folderType: string) => {
+      const id = String(this.nextId++);
+      this.nodes.set(id, { id, parentId: this.rootId, title, folderType, syncing: true, children: [] });
+      this.nodes.get(this.rootId)!.children!.push(id);
+      return id;
+    };
+    return { toolbar: add('Bookmarks bar', 'bookmarks-bar'), other: add('Other bookmarks', 'other') };
+  }
+
+  /** The older kind of Chrome sync: the only top-level folders are the synced ones. */
+  turnOnLegacySync(): void {
+    for (const id of ['1', '2', '3']) this.nodes.get(id)!.syncing = true;
+  }
+
+  /** The person adds a bookmark in the browser's own UI, which may use a hidden folder. */
+  async addByHand(parentId: string, title: string, url: string): Promise<void> {
+    const wasHidden = this.hiddenWhenEmpty.delete(parentId);
+    await this.create({ parentId, title, url });
+    if (wasHidden) this.hiddenWhenEmpty.add(parentId);
+  }
 
   root(name: 'toolbar' | 'other' | 'mobile' | 'menu'): string {
     const id = ROOTS[this.flavor][name];

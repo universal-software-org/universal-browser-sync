@@ -26,6 +26,17 @@ async function upload(device: TestDevice, name: string, records: Outgoing[]): Pr
 const visit = (url: string, title: string, at: number) => ({ url, title, visits: [at, at - 1000] });
 
 describe('bookmarkTree', () => {
+  it('shows an item under its own folder, though an out-of-date list elsewhere still names it', () => {
+    const records = new Map<string, BookmarkRecord>([
+      ['toolbar', { type: 'folder', parentId: 'places', title: '', children: ['moved'] }],
+      ['other', { type: 'folder', parentId: 'places', title: '', children: [] }],
+      ['moved', { type: 'bookmark', parentId: 'other', title: 'Moved', url: 'https://moved.example/' }],
+    ]);
+    expect(bookmarkTree(records)).toEqual([
+      expect.objectContaining({ children: [expect.objectContaining({ title: 'Moved' })], title: 'Other bookmarks' }),
+    ]);
+  });
+
   it('orders children, labels roots, keeps separators and collects orphans', () => {
     const records = new Map<string, BookmarkRecord>([
       ['toolbar', { type: 'folder', parentId: 'places', title: '', children: ['b', 'sep', 'a'] }],

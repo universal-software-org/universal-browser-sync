@@ -83,10 +83,17 @@ Each device can switch open tabs, history and bookmarks off in its settings:
   "clear all history" stays local on purpose. Switching it off forgets this
   device's sync state; switching it back on queues local history again.
 - **Bookmarks**: full two-way sync. Firefox's Bookmarks Menu appears in Chrome
-  as a "Bookmarks Menu" folder under Other bookmarks. Switching it off forgets
-  this device's sync state. Switching it back on matches the bookmarks you
-  already have, including ones renamed or moved elsewhere meanwhile, instead
-  of copying them; bookmarks deleted elsewhere meanwhile come back.
+  as a "Bookmarks Menu" folder under Other bookmarks. Some Chromium browsers
+  hide a top-level folder while it is empty (the bookmarks bar on Android,
+  Mobile bookmarks on desktop); its bookmarks then appear in a folder of that
+  name, and move into the real one once the browser shows it. Bookmarks that
+  Chrome keeps in your Google Account are left for Google to sync; only the ones
+  on the device are synced here, and if the browser offers no folder on the
+  device, bookmark sync reports that instead. A new device's bookmarks are
+  matched with those in your account instead of copied, taking the account's
+  titles, folders and order. Switching it off forgets this device's sync state.
+  Switching it back on matches the same way, including bookmarks renamed or moved
+  elsewhere meanwhile; bookmarks deleted elsewhere meanwhile come back.
 
 The popup and the settings page have view-only **Open tabs**, **History** and
 **Bookmarks** tabs. They show what is in your account, fetched when you open
