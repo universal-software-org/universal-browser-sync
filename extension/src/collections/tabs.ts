@@ -90,9 +90,10 @@ export class TabsCollection implements Collection {
     const windows = snapshotWindows(tabs);
     const last = await this.deps.lastUpload.getValue();
     if ((await snapshotDigest(this.deps.deviceName, windows)) === last) return [];
-    // If the answer is lost the server may have a snapshot this device never heard of; stopping
-    // sharing must still delete it.
-    if (last === null) await this.deps.lastUpload.setValue(UNCONFIRMED);
+    // If the answer is lost the server may hold a snapshot this device never heard of, not the one it
+    // last heard the server took: stopping sharing must still delete it, and tabs that go back to
+    // the old snapshot must still replace it.
+    await this.deps.lastUpload.setValue(UNCONFIRMED);
     const record: TabsRecord = {
       deviceId: this.deps.deviceId,
       deviceName: this.deps.deviceName,

@@ -177,6 +177,17 @@ describe('TabsCollection', () => {
     expect(await c.collectOutgoing()).toHaveLength(1);
   });
 
+  it('uploads again when tabs return to what was last confirmed after an upload whose answer was lost', async () => {
+    const { c, state } = collection([tab({ url: 'https://a.example/' })]);
+    await c.onUploaded(await c.collectOutgoing());
+    state.tabs = [tab({ url: 'https://b.example/' })];
+    expect(await c.collectOutgoing()).toHaveLength(1); // reached the server; onUploaded never ran
+    // The tabs go back to the snapshot the device last heard the server took, which is no longer
+    // the one it holds.
+    state.tabs = [tab({ url: 'https://a.example/' })];
+    expect(await c.collectOutgoing()).toHaveLength(1);
+  });
+
   it('deletes its snapshot when sharing stops after an upload whose answer was lost', async () => {
     const { c, state } = collection([tab({ url: 'https://a.example/' })]);
     expect(await c.collectOutgoing()).toHaveLength(1); // reached the server; onUploaded never ran
