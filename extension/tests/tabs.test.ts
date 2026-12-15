@@ -75,6 +75,14 @@ describe('parseTabsRecord', () => {
     expect(r?.windows[0]?.[0]?.title).toHaveLength(300);
   });
 
+  it('drops a favicon that no device would have written, as long as the limit', () => {
+    const tab = (favIconUrl: string) => ({ url: 'https://ok.example/', title: 'ok', favIconUrl });
+    const long = `https://icons.example/${'a'.repeat(600)}`;
+    const r = parseTabsRecord({ ...valid, windows: [[tab(long), tab('https://icons.example/f.ico')]] }, 'dev');
+    expect(r?.windows[0]?.[0]).not.toHaveProperty('favIconUrl');
+    expect(r?.windows[0]?.[1]?.favIconUrl).toBe('https://icons.example/f.ico');
+  });
+
   it('rejects a record stored under another device ID', () => {
     expect(parseTabsRecord(valid, 'other')).toBeNull();
   });
