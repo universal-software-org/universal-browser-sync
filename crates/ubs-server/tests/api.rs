@@ -4499,7 +4499,7 @@ async fn usage_matches_what_is_stored(dbs: &Databases) {
         TestRng::from_seed(RngAlgorithm::ChaCha, &sha2::Sha256::digest(seed.as_bytes())),
     );
     // (what to do, which record or collection, how big)
-    let step = (0u8..6, 0usize..6, 0usize..3000);
+    let step = (0u8..7, 0usize..6, 0usize..3000);
     let mut waiting: Vec<String> = Vec::new();
     let (mut did_files, mut did_records) = (0, 0);
     for _ in 0..cases * 5 {
@@ -4532,6 +4532,22 @@ async fn usage_matches_what_is_stored(dbs: &Databases) {
                     )
                     .await
                     .is_ok() as i32;
+            }
+            6 => {
+                // A device that leaves with a file waiting for it, and its own tabs record.
+                let d = srv.login(login).await;
+                let _ = a.push("tabs", &[rec(&d.device_id, "tabs")], None).await;
+                let _ = a
+                    .send_file(
+                        &d.device_id,
+                        "g.bin",
+                        "application/octet-stream",
+                        size as u64,
+                        &vec![1u8; size][..],
+                        "laptop",
+                    )
+                    .await;
+                a.client.revoke_device(&d.device_id).await.unwrap();
             }
             _ => {
                 if waiting.len() > 3 || (size % 2 == 0 && !waiting.is_empty()) {
