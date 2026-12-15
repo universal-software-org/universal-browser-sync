@@ -3,15 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { AccountManager } from '@/background/account';
 import { BrowseCache } from '@/background/browse';
 import { Syncer } from '@/background/sync';
-import {
-  EchoGuard,
-  HISTORY_WINDOW_MS,
-  HistoryCollection,
-  type HistoryApi,
-  HistoryTracker,
-  historyWindowMs,
-  parseHistoryRecord,
-} from '@/collections/history';
+import { EchoGuard, HISTORY_WINDOW_MS, historyWindowMs, parseHistoryRecord } from '@/collections/history';
 import { encodeJson } from '@/lib/bytes';
 import { cursorsItem } from '@/lib/storage';
 import { openUbsDb } from '@/lib/db';
@@ -19,139 +11,22 @@ import { createHistoryStore } from '@/lib/history-store';
 import { HistoryQueueKey, type QueueKeyPair, type QueueOpener } from '@/lib/history-queue-key';
 import { type RecordApi, SyncEngine } from '@/sync/engine';
 
+import { queueKeyFor, browserDevice, type ProfileOptions } from './history-profile';
 import { type TestDevice, addDevice, memoryCursors, memoryItem, restorableServer, signupDevice } from './helpers';
 
 const NOW = Date.now();
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
 
-/** In-memory `browser.history`. Like Chrome, it can be told to ignore visitTime. */
-class FakeHistory implements HistoryApi {
-  readonly visits = new Map<string, number[]>();
-  readonly titles = new Map<string, string>();
-  /** Like the browser, writes fire history events (wired to the tracker). */
-  events = {
-    onVisited: async (_item: { url: string; title?: string }) => undefined as unknown,
-    onVisitRemoved: async (_removal: { allHistory: boolean; urls: string[] }) => undefined as unknown,
-  };
-
-  constructor(
-    private readonly canSetVisitTime: boolean,
-    private readonly clock: () => number = () => NOW,
-  ) {}
-
-  /** A real visit by the user. */
-  visit(url: string, time: number, title = url): void {
-    this.visits.set(url, [...(this.visits.get(url) ?? []), time]);
-    this.titles.set(url, title);
-  }
-
-  /** Like the browser, most recently visited first. */
-  async search(_query: { text: string; startTime: number; maxResults: number }) {
-    return [...this.visits]
-      .map(([url, times]) => ({ url, title: this.titles.get(url), lastVisitTime: Math.max(...times) }))
-      .sort((a, b) => b.lastVisitTime - a.lastVisitTime);
-  }
-
-  async getVisits({ url }: { url: string }) {
-    return (this.visits.get(url) ?? []).map((visitTime) => ({ visitTime }));
-  }
-
-  async addUrl({ url, title, visitTime }: { url: string; title?: string; visitTime?: number }) {
-    const time = this.canSetVisitTime && visitTime !== undefined ? visitTime : this.clock();
-    this.visit(url, time, title ?? this.titles.get(url) ?? url);
-    await this.events.onVisited({ url, title });
-  }
-
-  async deleteUrl({ url }: { url: string }) {
-    this.visits.delete(url);
-    await this.events.onVisitRemoved({ allHistory: false, urls: [url] });
-  }
-}
-
-/** A simulated browser profile: its own history, IndexedDB, cursors and engine. */
-/** A queue key of the device's own, as each browser profile has; ready before the first visit. */
-function queueKeyFor(device: TestDevice) {
-  const key = new HistoryQueueKey(memoryItem<QueueKeyPair | null>(null));
-  const ready = key.ensure(device.key);
-  const opener = ready.then(() => key.opener(device.key));
-  return {
-    sealer: { seal: async (plain: Uint8Array) => (await ready, key.seal(plain)) },
-    opener: { open: async (entry) => (await opener).open(entry) } satisfies QueueOpener,
-  };
-}
-
-function browserDevice(
-  device: TestDevice,
-  kind: 'firefox' | 'chrome',
-  name: string,
-  api: RecordApi = device.client,
-  windowMs = HISTORY_WINDOW_MS,
-) {
-  const history = new FakeHistory(kind === 'firefox', () => NOW + 30 * MIN);
-  const queue = queueKeyFor(device);
-  const store = createHistoryStore(`test-${name}-${crypto.randomUUID()}`, queue.sealer);
-  const keys = device.key.collection('history');
-  const cursors = memoryCursors();
-  /** What lives in memory, made anew each time the extension starts. */
-  const start = () => {
-    const guard = new EchoGuard();
-    const tracker = new HistoryTracker(store, guard);
-    history.events = { onVisited: (item) => tracker.visited(item), onVisitRemoved: (r) => tracker.removed(r) };
-    const engine = new SyncEngine(api, device.key, cursors, {}, `${name}-${crypto.randomUUID()}`);
-    const collection = new HistoryCollection({
-      history,
-      store,
-      opener: queue.opener,
-      recordId: (url) => keys.recordId(url),
-      guard,
-      canSetVisitTime: kind === 'firefox',
-      windowMs,
-      queueAll: () => tracker.importExisting((q) => history.search(q), windowMs, NOW),
-      now: () => NOW,
-    });
-    return { tracker, engine, collection };
-  };
-  let running = start();
-  return {
-    history,
-    store,
-    get tracker() {
-      return running.tracker;
-    },
-    get collection() {
-      return running.collection;
-    },
-    async visit(url: string, time: number, title = url) {
-      history.visit(url, time, title);
-      return running.tracker.visited({ url, title });
-    },
-    /** The person deletes a page from the browser's history. */
-    remove: (url: string) => history.deleteUrl({ url }),
-    sync: () => running.engine.sync(running.collection),
-    /** Syncs, and stops the extension for good once the browser has carried out its next `call`. */
-    async stopDuringSync(call: 'addUrl' | 'deleteUrl') {
-      const real = history[call].bind(history) as (details: { url: string }) => Promise<void>;
-      let stopped!: () => void;
-      const reached = new Promise<void>((resolve) => (stopped = resolve));
-      history[call] = async (details: { url: string }) => {
-        await real(details);
-        stopped();
-        await new Promise<never>(() => undefined);
-      };
-      void running.engine.sync(running.collection);
-      await reached;
-      Reflect.deleteProperty(history, call);
-      running = start();
-    },
-    readUpTo: () => cursors.all.get('history')?.lastModified ?? 0,
-  };
+/** A profile whose clock stands still; Chrome stamps the visits it adds half an hour ahead of it. */
+function profile(device: TestDevice, kind: 'firefox' | 'chrome', name: string, options: ProfileOptions = {}) {
+  return browserDevice(device, kind, name, { now: () => NOW, stamp: () => NOW + 30 * MIN, ...options });
 }
 
 async function twoDevices(kindA: 'firefox' | 'chrome', kindB: 'firefox' | 'chrome') {
   const a = await signupDevice();
   const b = await addDevice(a);
-  return { a: browserDevice(a, kindA, 'a'), b: browserDevice(b, kindB, 'b') };
+  return { a: profile(a, kindA, 'a'), b: profile(b, kindB, 'b') };
 }
 
 describe('history expiry', () => {
@@ -262,8 +137,8 @@ describe('history sync through the real server', () => {
     const db = await addDevice(da);
     const serverA = restorableServer(da.client);
     const serverB = restorableServer(db.client);
-    const a = browserDevice(da, 'firefox', 'a', serverA.api);
-    const b = browserDevice(db, 'firefox', 'b', serverB.api);
+    const a = profile(da, 'firefox', 'a', { api: serverA.api });
+    const b = profile(db, 'firefox', 'b', { api: serverB.api });
     await a.visit('https://early.example/', NOW - 60 * MIN);
     await a.sync();
     const backup = a.readUpTo();
@@ -291,7 +166,7 @@ describe('history sync through the real server', () => {
   it('uploads and imports older visits under a longer window', async () => {
     const a = await signupDevice();
     const year = 365 * DAY;
-    const dev = browserDevice(a, 'firefox', 'year', a.client, year);
+    const dev = profile(a, 'firefox', 'year', { windowMs: year });
     dev.history.visit('https://old.example/', NOW - 200 * DAY);
     const queued = await dev.tracker.importExisting(
       async (q) => {
@@ -308,7 +183,7 @@ describe('history sync through the real server', () => {
 
   it('queues existing local history on first sync', async () => {
     const a = await signupDevice();
-    const dev = browserDevice(a, 'firefox', 'import');
+    const dev = profile(a, 'firefox', 'import');
     const queued = await dev.tracker.importExisting(
       async (q) => {
         expect(q.startTime).toBe(NOW - HISTORY_WINDOW_MS);
@@ -325,7 +200,7 @@ describe('history sync through the real server', () => {
 
   it('uploads existing history least recently visited first, so it lists newest first', async () => {
     const a = await signupDevice();
-    const dev = browserDevice(a, 'firefox', 'order');
+    const dev = profile(a, 'firefox', 'order');
     // Alphabetical order (the queue's key) is not visit order.
     const visits = {
       'https://a.example/': 3,
@@ -350,7 +225,7 @@ describe('history sync through the real server', () => {
 
   it('ignores records whose ID does not match their URL', async () => {
     const a = await signupDevice();
-    const b = browserDevice(await addDevice(a), 'firefox', 'b');
+    const b = profile(await addDevice(a), 'firefox', 'b');
     // A confused or hostile client files real.example's visits under other.example's ID.
     const keys = a.key.collection('history');
     const id = keys.recordId('https://other.example/');
@@ -510,8 +385,8 @@ describe('history deletions and interruptions', () => {
 
   it('does not add a page to Chrome whose visits are older than its window', async () => {
     const da = await signupDevice();
-    const a = browserDevice(da, 'firefox', 'a', da.client, 365 * DAY);
-    const b = browserDevice(await addDevice(da), 'chrome', 'b');
+    const a = profile(da, 'firefox', 'a', { windowMs: 365 * DAY });
+    const b = profile(await addDevice(da), 'chrome', 'b');
     await a.visit(url, NOW - 200 * DAY);
     await a.sync();
     await b.sync();
