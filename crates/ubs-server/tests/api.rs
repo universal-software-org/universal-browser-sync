@@ -275,6 +275,7 @@ scenarios!(
     records_match_a_model,
     blobs_match_a_model,
     devices_match_a_model,
+    passphrases_match_a_model,
     tokens_name_the_cell,
     accounts_move,
     servers_share_a_remote_store,
@@ -5108,4 +5109,99 @@ async fn devices_match_a_model(dbs: &Databases) {
         }
     }
     assert_usage_is_stored(&srv.db, login).await;
+}
+
+/// Random passphrase changes (some signing the other devices out), logins with current and old
+/// passphrases: a login works exactly with the current passphrase, a device is signed out exactly
+/// when a change that signs others out was made by another one, and the data stays readable.
+async fn passphrases_match_a_model(dbs: &Databases) {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    // Wrong passphrases are the point here, so the throttle must not stop them.
+    let limits = Limits {
+        rates: RateConfig {
+            login_failures_per_minute: 100_000,
+            ..test_limits().rates
+        },
+        ..test_limits()
+    };
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
+    let login = "passmodel@example.com";
+    let first = srv.signup(login).await;
+    first
+        .push("history", &[rec("kept", "still here")], None)
+        .await
+        .unwrap();
+    let cases: usize = std::env::var("UBS_FUZZ_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let seed = std::env::var("UBS_FUZZ_SEED").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
+    println!("UBS_FUZZ_SEED={seed}");
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::from_seed(RngAlgorithm::ChaCha, &sha2::Sha256::digest(seed.as_bytes())),
+    );
+    let step = (0u8..4, 0usize..4, any_bool());
+    let mut passphrases = vec![PASS.to_owned()];
+    let mut live: Vec<Session> = vec![first];
+    let mut signed_out: Vec<Session> = Vec::new();
+    for i in 0..cases {
+        let (what, who, others) = step.new_tree(&mut runner).unwrap().current();
+        let current = passphrases.last().unwrap().clone();
+        match what {
+            0 => {
+                let next = format!("passphrase number {i}");
+                let who = who % live.len();
+                // Changing needs the passphrase now in force, not an old one.
+                if passphrases.len() > 1 {
+                    let old = &passphrases[passphrases.len() - 2];
+                    let refused = live[who].change_passphrase(old, "never used", false).await;
+                    assert!(refused.is_err(), "an old passphrase changed it");
+                }
+                live[who]
+                    .change_passphrase(&current, &next, others)
+                    .await
+                    .unwrap();
+                passphrases.push(next);
+                if others {
+                    let keep = live.swap_remove(who);
+                    signed_out.append(&mut live);
+                    live.push(keep);
+                }
+            }
+            1 if live.len() < 4 => {
+                let d = Session::login(srv.client(), login, &current, device("joined"))
+                    .await
+                    .unwrap();
+                live.push(d);
+            }
+            2 if passphrases.len() > 1 => {
+                let old = &passphrases[passphrases.len() - 2];
+                assert!(
+                    Session::login(srv.client(), login, old, device("old"))
+                        .await
+                        .is_err(),
+                    "an old passphrase still logs in"
+                );
+            }
+            _ => {}
+        }
+        for d in &live {
+            assert!(d.client.collections().await.is_ok());
+            let pulled = d.pull("history", 0, None).await.unwrap();
+            assert_eq!(pulled.records[0].data, b"still here");
+        }
+        for d in &signed_out {
+            assert_eq!(
+                d.client.collections().await.err().unwrap().code(),
+                Some("unauthorized")
+            );
+        }
+    }
+}
+
+fn any_bool() -> impl proptest::strategy::Strategy<Value = bool> {
+    proptest::prelude::any::<bool>()
 }
