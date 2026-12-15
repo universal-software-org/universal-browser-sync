@@ -547,4 +547,16 @@ describe('history deletions and interruptions', () => {
 
     expect(a.history.visits.get(url)?.toSorted()).toEqual([before, real]);
   });
+
+  it('leaves a page deleted when it was deleted after the extension stopped while adding it', async () => {
+    const { a, b } = await twoDevices('firefox', 'chrome');
+    await a.visit(url, before);
+    await a.sync();
+    await b.stopDuringSync('addUrl');
+
+    await b.remove(url);
+    for (const p of [b, a]) await p.sync();
+
+    for (const p of [a, b]) expect(p.history.visits.has(url)).toBe(false);
+  });
 });

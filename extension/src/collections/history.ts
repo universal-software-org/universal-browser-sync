@@ -115,8 +115,8 @@ export class HistoryCollection implements Collection {
 
   async applyIncoming(records: Incoming[]): Promise<void> {
     const cutoff = this.now() - this.windowMs;
-    await this.finishInterrupted();
     const removals = await this.deps.store.removals(this.deps.opener);
+    await this.finishInterrupted(removals);
     for (const r of records) {
       const rec = r.deleted || r.schema !== HISTORY_SCHEMA ? null : parseHistoryRecord(r.data);
       // The ID must match the URL, or another client is confused (or hostile).
@@ -184,9 +184,14 @@ export class HistoryCollection implements Collection {
   }
 
   /** Completes changes the extension was stopped in the middle of, before anything reads the pages. */
-  private async finishInterrupted(): Promise<void> {
+  private async finishInterrupted(removals: Map<string, number>): Promise<void> {
     for (const [id, change] of await this.unfinished()) {
       if (change.uploadOnly) continue;
+      // The page was deleted since; there is nothing left to finish.
+      if (removals.has(change.url)) {
+        await this.deps.store.deleteUnfinished(id);
+        continue;
+      }
       try {
         await this.finish(id, change);
       } catch (err) {
@@ -217,7 +222,7 @@ export class HistoryCollection implements Collection {
 
   async collectOutgoing(): Promise<Outgoing[]> {
     this.pending.clear();
-    await this.finishInterrupted();
+    await this.finishInterrupted(await this.deps.store.removals(this.deps.opener));
     const cutoff = this.now() - this.windowMs;
     const out: Outgoing[] = [];
     const nothingToSend: DirtyHistoryEntry[] = [];
