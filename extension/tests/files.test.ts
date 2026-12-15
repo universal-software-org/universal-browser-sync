@@ -416,6 +416,34 @@ describe('sending files through the real server', () => {
     }
   });
 
+  it('never saves a chunk that was changed or moved on the way, and gives up on the file', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    const data = bytes(FILE_CHUNK_LEN + 5);
+    for (const tamper of ['flip', 'swap'] as const) {
+      await sendFile(a.client, a.key, sender(a), b.deviceId, outgoing(data, `${tamper}.bin`));
+      const api: FileApi = {
+        createBlob: (t, size) => b.client.createBlob(t, size),
+        putBlobChunk: (id, i, sealed) => b.client.putBlobChunk(id, i, sealed),
+        sendCommand: (t, payload) => b.client.sendCommand(t, payload),
+        getBlobChunk: async (id, i) => {
+          if (tamper === 'swap') return b.client.getBlobChunk(id, 1 - i);
+          const sealed = await b.client.getBlobChunk(id, i);
+          const copy = sealed.slice();
+          copy[copy.length >> 1] = ~copy[copy.length >> 1]! & 0xff;
+          return copy;
+        },
+        deleteBlob: (id) => b.client.deleteBlob(id),
+      };
+      const r = receiver(b, { api });
+      await r.commands.process();
+      for (let i = 0; i < 5; i++) await r.files.process();
+      expect(r.saved).toEqual([]);
+      expect(r.outcomes).toEqual(['failed']);
+      expect(await r.pending.getValue()).toEqual([]);
+    }
+  });
+
   it('deletes the blob when sending the command fails', async () => {
     const a = await signupDevice();
     const b = await addDevice(a);
