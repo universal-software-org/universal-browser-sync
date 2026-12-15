@@ -5684,10 +5684,17 @@ async fn a_moved_account_keeps_everything(dbs: &Databases) {
         }
     }
 
+    // Old tombstones are purged, as the hourly cleanup does, and the collections remember it.
+    sqlx::query("UPDATE records SET modified = modified - 400 * 86400000 WHERE deleted = 1")
+        .execute(&from.db)
+        .await
+        .unwrap();
+    ubs_server::maintenance::purge(&from.store()).await.unwrap();
+
     // What a device sees of the account.
     #[derive(Debug, PartialEq, Clone)]
     struct Seen {
-        collections: Vec<(Vec<ubs_proto::Record>, String, i64)>,
+        collections: Vec<(Vec<ubs_proto::Record>, String, i64, i64)>,
         devices: Vec<String>,
         commands: Vec<Vec<ubs_proto::Command>>,
         files: Vec<Option<Vec<u8>>>,
@@ -5705,6 +5712,7 @@ async fn a_moved_account_keeps_everything(dbs: &Databases) {
                     page.records,
                     page.epoch.to_string(),
                     page.restored_until as i64,
+                    page.tombstones_purged_until,
                 ));
             }
             let mut devices: Vec<String> = clients[0]
@@ -5779,6 +5787,10 @@ async fn a_moved_account_keeps_everything(dbs: &Databases) {
     assert_eq!(
         before, after,
         "records {records}, commands {commands}, files {files}"
+    );
+    assert!(
+        before.collections.iter().any(|c| c.3 > 0) || cases < 40,
+        "some tombstone was purged"
     );
     assert!(
         records > 0 && commands > 0 || cases < 20,
