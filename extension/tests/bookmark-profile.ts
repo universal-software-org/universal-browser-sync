@@ -49,6 +49,8 @@ export function browserProfile(
       return state.dbName;
     },
     sync: () => state.sync(),
+    /** Forgets how far this device has read, so its next pull starts from the beginning. */
+    rereadAll: () => state.cursors.all.clear(),
     readUpTo: () => state.cursors.all.get('bookmarks')?.lastModified ?? 0,
     /** Drops all sync state but keeps the browser's bookmarks, as switching bookmark sync off does. */
     forget: () => {

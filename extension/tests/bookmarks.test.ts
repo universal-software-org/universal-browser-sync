@@ -664,6 +664,21 @@ describe('bookmark sync through the real server', () => {
     await expectStable(a, b);
   });
 
+  it('does not bring back a bookmark deleted here when a full pull lists it unchanged', async () => {
+    const { a, b } = await twoProfiles('chrome', 'firefox');
+    const x = await a.bookmarks.create({
+      parentId: a.bookmarks.root('toolbar'),
+      title: 'X',
+      url: 'https://x.example/',
+    });
+    await settle(a, b);
+    await a.bookmarks.remove(x.id);
+    a.rereadAll();
+    await settle(a, b);
+    for (const p of [a, b]) expect(p.bookmarks.shape(p.bookmarks.root('toolbar'))).toEqual([]);
+    await expectStable(a, b);
+  });
+
   it('drops bookmarks deleted while it was away longer than the server keeps tombstones', async () => {
     const da = await signupDevice();
     const db = await addDevice(da);

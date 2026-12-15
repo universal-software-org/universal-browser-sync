@@ -493,7 +493,7 @@ export class BookmarksCollection implements Collection {
       tree.guidOf.delete(id);
     }
 
-    await this.restoreDeletedHere(tree, staged, mirror);
+    const restored = await this.restoreDeletedHere(tree, staged, mirror);
 
     // The full remote state: the mirror overlaid with what was just pulled.
     const remote = new Map<string, BookmarkRecord>([...mirror].map(([g, e]) => [g, e.record]));
@@ -534,7 +534,17 @@ export class BookmarksCollection implements Collection {
     const apply = async (guid: string, match: UrlMatch) => {
       const record = staged.get(guid) ?? null;
       try {
-        const done = await this.applyOne(tree, guid, record, changedLocally.has(guid), mirror, claimed, match, remote);
+        const done = await this.applyOne(
+          tree,
+          guid,
+          record,
+          changedLocally.has(guid),
+          mirror,
+          claimed,
+          match,
+          remote,
+          restored,
+        );
         if (!done) later.push(guid);
       } catch (err) {
         // e.g. a concurrent move that would put a folder inside itself. Keep
@@ -630,7 +640,7 @@ export class BookmarksCollection implements Collection {
     tree: LocalTree,
     staged: Map<string, BookmarkRecord | null>,
     mirror: Map<string, BookmarkMirrorEntry>,
-  ): Promise<void> {
+  ): Promise<Set<string>> {
     const gone = (guid: string) => tree.map.has(guid) && !tree.node(guid);
     const restored = new Set<string>();
     for (const [guid, record] of staged) {
@@ -648,6 +658,7 @@ export class BookmarksCollection implements Collection {
         restored.add(guid);
       }
     }
+    return restored;
   }
 
   /** The other way round: a folder moved or renamed here but deleted elsewhere keeps its
@@ -692,6 +703,7 @@ export class BookmarksCollection implements Collection {
     claimed: Set<string>,
     byUrl: UrlMatch,
     remote: Map<string, BookmarkRecord>,
+    restored: Set<string>,
   ): Promise<boolean> {
     const { api, store } = this.deps;
     if (isRoot(guid)) {
@@ -710,6 +722,11 @@ export class BookmarksCollection implements Collection {
       tree.map.delete(guid);
       return true;
     }
+
+    // Deleted here and listed again exactly as it was synced (a full pull lists everything): that is
+    // not a change elsewhere, so the deletion stands and is uploaded. Only a change, or the contents
+    // of a folder kept for what moved into it, brings it back.
+    if (!node && tree.map.has(guid) && !restored.has(guid) && sameRecord(mirror.get(guid)?.record, record)) return true;
 
     const parentId = await this.localParent(tree, record.parentId, remote);
     if (!node) {
