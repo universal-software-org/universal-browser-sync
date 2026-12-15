@@ -5685,6 +5685,10 @@ async fn a_moved_account_keeps_everything(dbs: &Databases) {
     }
 
     // Old tombstones are purged, as the hourly cleanup does, and the collections remember it.
+    // (Whatever the random steps left, there is at least one tombstone to purge.)
+    a.push("history", &[("gone".to_owned(), None)], None)
+        .await
+        .unwrap();
     sqlx::query("UPDATE records SET modified = modified - 400 * 86400000 WHERE deleted = 1")
         .execute(&from.db)
         .await
@@ -5789,7 +5793,7 @@ async fn a_moved_account_keeps_everything(dbs: &Databases) {
         "records {records}, commands {commands}, files {files}"
     );
     assert!(
-        before.collections.iter().any(|c| c.3 > 0) || cases < 40,
+        before.collections.iter().any(|c| c.3 > 0),
         "some tombstone was purged"
     );
     assert!(
