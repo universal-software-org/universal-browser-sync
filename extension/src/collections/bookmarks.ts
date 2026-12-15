@@ -568,10 +568,9 @@ export class BookmarksCollection implements Collection {
       if (record?.type === 'folder' && tree.map.has(guid)) await store.putMirror(guid, { record });
       else if (record && isRoot(guid)) await store.putMirror(guid, { record });
     }
-    if (firstSync) {
-      await this.removeEmptied(tree);
-      await store.setFirstSync(false);
-    }
+    // The first sync ends once this device's own bookmarks are up too (see `collectOutgoing`): stopped
+    // before that, it resumes as one, still matching them against what others uploaded meanwhile.
+    if (firstSync) await this.removeEmptied(tree);
     await store.clearStaged();
   }
 

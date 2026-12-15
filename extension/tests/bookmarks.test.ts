@@ -300,6 +300,28 @@ describe('bookmark sync through the real server', () => {
     await expectStable(a, b);
   });
 
+  it('a first upload stopped twice, the second time after others uploaded, still matches a bookmark another device has', async () => {
+    const account = await signupDevice();
+    const a = browserProfile(account, 'chrome', 'a');
+    const b = browserProfile(await addDevice(account), 'chrome', 'b', undefined, 1);
+    const url = 'https://docs.example/';
+    await a.bookmarks.create({ parentId: '1', title: 'Docs', url });
+    await b.bookmarks.create({ parentId: '3', title: 'Docs', url });
+
+    for (const changes of [0, 2]) {
+      b.stopAfter(changes);
+      await b.sync().catch(() => undefined);
+      b.stopAfter(Number.POSITIVE_INFINITY);
+    }
+    await settle(a, b);
+    for (const p of [a, b]) {
+      const copies: unknown[] = [];
+      for (const root of ['1', '2', '3']) copies.push(...p.bookmarks.shape(root));
+      expect(copies).toEqual([`Docs <${url}>`]);
+    }
+    await expectStable(a, b);
+  });
+
   it('after a first upload to an empty account, later conflicts keep the local edit', async () => {
     const { a, b } = await twoProfiles('chrome', 'chrome');
     const docs = await a.bookmarks.create({ parentId: '1', title: 'Docs', url: 'https://docs.example/' });
