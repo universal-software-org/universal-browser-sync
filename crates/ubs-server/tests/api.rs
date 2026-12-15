@@ -5353,7 +5353,7 @@ async fn pairing_channels_match_a_model(dbs: &Databases) {
         Config::default(),
         TestRng::from_seed(RngAlgorithm::ChaCha, &sha2::Sha256::digest(seed.as_bytes())),
     );
-    let step = (0u8..7, any_bool(), any_bool());
+    let step = (0u8..7, any_bool(), any_bool(), 0u8..3);
     let meta = vec![2u8; ubs_crypto::ENVELOPE_OVERHEAD + 10];
     let sealed = vec![9u8; 48];
     let hash = |bytes: &[u8]| Sha256::digest(bytes).to_vec();
@@ -5389,7 +5389,17 @@ async fn pairing_channels_match_a_model(dbs: &Databases) {
             if steps > cases * 10 {
                 break 'channels;
             }
-            let (what, v, w) = step.new_tree(&mut runner).unwrap().current();
+            let (mut what, mut v, mut w, honest) = step.new_tree(&mut runner).unwrap().current();
+            // A third of the steps are the right next call, so pairings get all the way through.
+            if honest == 0 {
+                (what, v, w) = match phase {
+                    Phase::Offered => (0, false, false),
+                    Phase::Joined => (1, false, true),
+                    Phase::Responded => (2, false, false),
+                    Phase::Revealed => (3, false, false),
+                    Phase::Completed => (5, false, false),
+                };
+            }
             match what {
                 0 => {
                     let used = if v { "wrong" } else { join_secret.as_str() };
