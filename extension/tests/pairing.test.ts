@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 
 import { SyncClient } from '@/api/client';
@@ -106,6 +106,29 @@ describe('device pairing through the real server', () => {
     expect(await offer.confirm(sas, existing.key)).toEqual({ state: 'cancelled' });
     await expect(join.poll()).rejects.toMatchObject({ status: 404 });
     expect(await offer.poll()).toEqual({ state: 'gone' });
+  });
+
+  it('refuses a number when a relay swapped the keys on the way', async () => {
+    const existing = await signupDevice();
+    const { offer, join } = await offerAndJoin(existing);
+    // The relay answers the new device's poll with a key of its own instead of the offering device's.
+    const real = globalThis.fetch;
+    const own = crypto.getRandomValues(new Uint8Array(32));
+    const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const response = await real(input, init);
+      if (!new URL(input instanceof Request ? input.url : String(input)).pathname.endsWith('/result')) return response;
+      const body = (await response.json()) as { existing_public_key?: string | null };
+      if (body.existing_public_key) body.existing_public_key = toBase64(own);
+      return Response.json(body);
+    });
+    try {
+      const sas = await exchange(offer, join);
+      expect(await offer.confirm(sas, existing.key)).toEqual({ state: 'wrong', left: 2 });
+    } finally {
+      relay.mockRestore();
+    }
+    // Nothing was handed over.
+    expect(await join.poll()).toMatchObject({ state: 'waiting' });
   });
 
   it('rejects malformed codes and a second joiner', async () => {
