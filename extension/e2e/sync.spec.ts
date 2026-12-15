@@ -744,6 +744,37 @@ test('on a server that needs an invite, sign-up asks for the code and refuses a 
   }
 });
 
+test('pairing: when the other device gives up, Chromium says so and starts over', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-pair-cancel-${Date.now()}@example.com`;
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'signup', '--server', server, '--login', login);
+
+  const offer = ubsLive(session, 'pair-offer');
+  const code = await offer.waitFor(/Pairing code: (\S+)/);
+  const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
+  const options = await context.newPage();
+  await options.goto(`chrome-extension://${new URL(worker.url()).host}/options.html`);
+  await options.getByRole('button', { name: 'Pair with a device' }).click();
+  await options.getByLabel('Pairing code').fill(code);
+  await options.getByLabel('Server').fill(server);
+  await options.getByRole('button', { name: /^Continue to / }).click();
+  await options.getByRole('button', { name: 'Join', exact: true }).click();
+  await expect(options.locator('.sas')).toHaveText(/\d/, { timeout: 20_000 });
+  await offer.waitFor(/wants to join/);
+
+  // The CLI is given the wrong number until it gives up on the offer.
+  const shown = ((await options.locator('.sas').textContent()) ?? '').replace(/\\s/g, '');
+  const wrong = shown === '000000' ? '111111' : '000000';
+  for (let i = 0; i < 3; i++) offer.child.stdin.write(`${wrong}\n`);
+  await offer.exited;
+  await expect(options.getByText('The other device cancelled, or the code expired.')).toBeVisible({ timeout: 30_000 });
+  await options.getByRole('button', { name: 'Start over' }).click();
+  // Back at the first step, with the stale code gone.
+  await expect(options.getByLabel('Pairing code')).toBeVisible();
+  await expect(options.locator('.sas')).toHaveCount(0);
+});
+
 test('files go both ways between Chromium and a CLI device, only to devices that accept them', async () => {
   const server = process.env.UBS_E2E_SERVER!;
   const login = `e2e-files-${Date.now()}@example.com`;
