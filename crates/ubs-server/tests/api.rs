@@ -273,6 +273,7 @@ scenarios!(
     usage_matches_what_is_stored,
     command_queues_match_a_model,
     records_match_a_model,
+    blobs_match_a_model,
     tokens_name_the_cell,
     accounts_move,
     servers_share_a_remote_store,
@@ -4822,4 +4823,164 @@ async fn records_match_a_model(dbs: &Databases) {
             heard[who][ci] = heard[who][ci].max(got.last_modified);
         }
     }
+}
+
+/// Random creating, uploading (in any order, twice, wrongly), reading and deleting of files by
+/// three devices: only the sender can upload, only the target can read, and only once the file is
+/// whole; the sender and the target can delete it, once; and the account is charged for what is
+/// held.
+async fn blobs_match_a_model(dbs: &Databases) {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+    use std::collections::BTreeMap;
+
+    let srv = TestServer::new(dbs).await;
+    let login = "blobmodel@example.com";
+    let a = srv.signup(login).await;
+    let b = srv.login(login).await;
+    let c = srv.login(login).await;
+    let devices = [&a, &b, &c];
+    let cases: usize = std::env::var("UBS_FUZZ_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let seed = std::env::var("UBS_FUZZ_SEED").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
+    println!("UBS_FUZZ_SEED={seed}");
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::from_seed(RngAlgorithm::ChaCha, &sha2::Sha256::digest(seed.as_bytes())),
+    );
+    struct Blob {
+        id: String,
+        sender: usize,
+        target: usize,
+        size: u64,
+        chunks: BTreeMap<u64, Vec<u8>>,
+        complete: bool,
+    }
+    let sizes = [10u64, 100, ubs_proto::FILE_CHUNK_LEN + 1];
+    let step = (
+        0u8..5,
+        0usize..3,
+        0usize..3,
+        0usize..3,
+        0u64..4,
+        0usize..8,
+        any_u8(),
+    );
+    let mut blobs: Vec<Blob> = Vec::new();
+    for _ in 0..cases * 5 {
+        let (what, who, other, size, index, which, fill) =
+            step.new_tree(&mut runner).unwrap().current();
+        match what {
+            0 => {
+                if blobs.len() > 6 {
+                    continue;
+                }
+                let size = sizes[size];
+                let made = devices[who]
+                    .client
+                    .create_blob(&devices[other].device_id, size)
+                    .await
+                    .unwrap();
+                assert_eq!(made.chunks, ubs_proto::file_chunk_count(size));
+                blobs.push(Blob {
+                    id: made.id,
+                    sender: who,
+                    target: other,
+                    size,
+                    chunks: BTreeMap::new(),
+                    complete: false,
+                });
+            }
+            1 if !blobs.is_empty() => {
+                let n = which % blobs.len();
+                let blob = &mut blobs[n];
+                // A length that is right, or (sometimes) one byte short.
+                let right = ubs_proto::sealed_chunk_len(blob.size, index);
+                let len =
+                    right.unwrap_or(5) - u64::from(fill % 5 == 0 && right.is_some_and(|l| l > 0));
+                let data = vec![fill; len as usize];
+                let got = devices[who]
+                    .client
+                    .put_blob_chunk(&blob.id, index as u32, data.clone())
+                    .await;
+                if who != blob.sender {
+                    assert_eq!(status(&got), Some(404), "only the sender uploads");
+                } else if blob.complete {
+                    assert_eq!(got.err().unwrap().code(), Some("blob_complete"));
+                } else if right != Some(len) {
+                    assert_eq!(status(&got), Some(400));
+                } else {
+                    blob.chunks.insert(index, data);
+                    let whole = blob.chunks.len() as u64 == ubs_proto::file_chunk_count(blob.size);
+                    assert_eq!(got.unwrap(), whole, "true once the last chunk is in");
+                    blob.complete = whole;
+                }
+            }
+            2 if !blobs.is_empty() => {
+                let blob = &blobs[which % blobs.len()];
+                let got = devices[who]
+                    .client
+                    .get_blob_chunk(&blob.id, index as u32)
+                    .await;
+                match blob.chunks.get(&index) {
+                    Some(data) if who == blob.target && blob.complete => {
+                        assert_eq!(&got.unwrap(), data)
+                    }
+                    _ => assert_eq!(
+                        status(&got),
+                        Some(404),
+                        "unread by anyone but the target, or before it is whole"
+                    ),
+                }
+            }
+            3 if !blobs.is_empty() => {
+                let n = which % blobs.len();
+                let allowed = who == blobs[n].sender || who == blobs[n].target;
+                let got = devices[who].client.delete_blob(&blobs[n].id).await;
+                if allowed {
+                    got.unwrap();
+                    let gone = blobs.remove(n);
+                    assert_eq!(
+                        status(
+                            &devices[gone.target]
+                                .client
+                                .get_blob_chunk(&gone.id, 0)
+                                .await
+                        ),
+                        Some(404)
+                    );
+                    assert_eq!(
+                        status(&devices[gone.sender].client.delete_blob(&gone.id).await),
+                        Some(404)
+                    );
+                } else {
+                    assert_eq!(
+                        status(&got),
+                        Some(404),
+                        "only the sender or the target delete"
+                    );
+                }
+            }
+            _ => {}
+        }
+        assert_usage_is_stored(&srv.db, login).await;
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM blobs")
+            .fetch_one(&srv.db)
+            .await
+            .unwrap();
+        assert_eq!(rows, blobs.len() as i64);
+    }
+}
+
+fn status<T>(r: &ubs_client::Result<T>) -> Option<u16> {
+    r.as_ref()
+        .err()
+        .and_then(|e| e.status())
+        .map(|s| s.as_u16())
+}
+
+fn any_u8() -> impl proptest::strategy::Strategy<Value = u8> {
+    0u8..=255
 }
