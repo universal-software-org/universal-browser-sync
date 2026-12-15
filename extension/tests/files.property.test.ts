@@ -46,175 +46,179 @@ describe('sending files, property tests', () => {
     chunkRetry.delaysMs = retries;
   });
 
-  it('delivers every file once and leaves nothing on the server, however the network fails', async () => {
-    const steps = fc.array(
-      fc.oneof(
-        { weight: 4, arbitrary: fc.constant<Step>({ do: 'send' }) },
-        { weight: 3, arbitrary: fc.constant<Step>({ do: 'carry-on' }) },
-        { weight: 4, arbitrary: fc.constant<Step>({ do: 'receive' }) },
-        { weight: 1, arbitrary: fc.constant<Step>({ do: 'restart' }) },
-      ),
-      { minLength: 1, maxLength: 12 },
-    );
-    const sizes = fc.array(fc.constantFrom(...SIZES), { minLength: 12, maxLength: 12 });
-    const fates = fc.array(fc.constantFrom<Fate>('pass', 'pass', 'pass', 'pass', 'down', 'lost', 'busy'), {
-      minLength: 1,
-      maxLength: 60,
-    });
+  it(
+    'delivers every file once and leaves nothing on the server, however the network fails',
+    async () => {
+      const steps = fc.array(
+        fc.oneof(
+          { weight: 4, arbitrary: fc.constant<Step>({ do: 'send' }) },
+          { weight: 3, arbitrary: fc.constant<Step>({ do: 'carry-on' }) },
+          { weight: 4, arbitrary: fc.constant<Step>({ do: 'receive' }) },
+          { weight: 1, arbitrary: fc.constant<Step>({ do: 'restart' }) },
+        ),
+        { minLength: 1, maxLength: 12 },
+      );
+      const sizes = fc.array(fc.constantFrom(...SIZES), { minLength: 12, maxLength: 12 });
+      const fates = fc.array(fc.constantFrom<Fate>('pass', 'pass', 'pass', 'pass', 'down', 'lost', 'busy'), {
+        minLength: 1,
+        maxLength: 60,
+      });
 
-    await fc.assert(
-      fc.asyncProperty(steps, sizes, fates, async (plan, fileSizes, fateList) => {
-        const a = await signupDevice();
-        const b = await addDevice(a);
-        let calls = 0;
-        let healthy = false;
-        const blobs = new Set<string>();
-        const undeleted = new Set<string>();
+      await fc.assert(
+        fc.asyncProperty(steps, sizes, fates, async (plan, fileSizes, fateList) => {
+          const a = await signupDevice();
+          const b = await addDevice(a);
+          let calls = 0;
+          let healthy = false;
+          const blobs = new Set<string>();
+          const undeleted = new Set<string>();
 
-        const through = async <T>(
-          call: () => Promise<T>,
-          onResult?: (r: T) => void,
-          onFail?: () => void,
-        ): Promise<T> => {
-          const fate = healthy ? 'pass' : fateList[calls++ % fateList.length]!;
-          const fail = (err: unknown): never => {
-            onFail?.();
-            throw err;
+          const through = async <T>(
+            call: () => Promise<T>,
+            onResult?: (r: T) => void,
+            onFail?: () => void,
+          ): Promise<T> => {
+            const fate = healthy ? 'pass' : fateList[calls++ % fateList.length]!;
+            const fail = (err: unknown): never => {
+              onFail?.();
+              throw err;
+            };
+            if (fate === 'down') return fail(new TypeError('Failed to fetch'));
+            if (fate === 'busy') return fail(new ApiError(503, 'busy', 'try later'));
+            const result = await call();
+            if (fate === 'lost') {
+              // The server did it; the device never heard. A blob it never heard of is out of its reach.
+              return fail(new TypeError('Failed to fetch'));
+            }
+            onResult?.(result);
+            return result;
           };
-          if (fate === 'down') return fail(new TypeError('Failed to fetch'));
-          if (fate === 'busy') return fail(new ApiError(503, 'busy', 'try later'));
-          const result = await call();
-          if (fate === 'lost') {
-            // The server did it; the device never heard. A blob it never heard of is out of its reach.
-            return fail(new TypeError('Failed to fetch'));
-          }
-          onResult?.(result);
-          return result;
-        };
-        const net = (d: TestDevice): FileApi => ({
-          createBlob: (t, size) =>
-            through(
-              () => d.client.createBlob(t, size),
-              (r) => blobs.add(r.id),
-            ),
-          putBlobChunk: (id, i, sealed) => through(() => d.client.putBlobChunk(id, i, sealed)),
-          getBlobChunk: (id, i) => through(() => d.client.getBlobChunk(id, i)),
-          deleteBlob: (id) =>
-            through(
-              () => d.client.deleteBlob(id),
-              undefined,
-              () => undeleted.add(id),
-            ),
-          sendCommand: (t, payload) => through(() => d.client.sendCommand(t, payload)),
-        });
-
-        // What the receiving device keeps between restarts.
-        const pending = memoryItem<PendingFile[]>([]);
-        const seen = memoryItem<string[]>([]);
-        const saved: { command: FileCommand; data: Uint8Array }[] = [];
-        const receiverParts = () => {
-          const files = new FileReceiver({
-            api: net(b),
-            key: b.key,
-            deviceId: b.deviceId,
-            pending,
-            enabled: async () => true,
-            save: async (command, chunks) => {
-              const file = await inboxFile(command.id, chunks, command.mime);
-              saved.push({ command, data: new Uint8Array(await file!.arrayBuffer()) });
-            },
-            outcome: async () => {},
+          const net = (d: TestDevice): FileApi => ({
+            createBlob: (t, size) =>
+              through(
+                () => d.client.createBlob(t, size),
+                (r) => blobs.add(r.id),
+              ),
+            putBlobChunk: (id, i, sealed) => through(() => d.client.putBlobChunk(id, i, sealed)),
+            getBlobChunk: (id, i) => through(() => d.client.getBlobChunk(id, i)),
+            deleteBlob: (id) =>
+              through(
+                () => d.client.deleteBlob(id),
+                undefined,
+                () => undeleted.add(id),
+              ),
+            sendCommand: (t, payload) => through(() => d.client.sendCommand(t, payload)),
           });
-          const commands = new CommandProcessor({
-            api: {
-              sendCommand: (t, p) => net(b).sendCommand(t, p),
-              commands: () => through(() => b.client.commands()),
-              ackCommand: (id) => through(() => b.client.ackCommand(id)),
-            },
-            key: b.key,
-            deviceId: b.deviceId,
-            seen,
-            openTab: async () => {},
-            receiveFile: (_, sealed) => files.add(sealed),
-            dropReplayedFile: async (command) => {
-              if (!(await files.holds(command.blobId))) await dropBlob(net(b), command.blobId);
-            },
-            sendReceipt: async () => {},
-            onReceipt: async () => {},
-          });
-          return { files, commands };
-        };
-        let target = receiverParts();
 
-        // Each file: its bytes, how far its upload got, and whether it was sent.
-        const outgoing: { name: string; data: Uint8Array; state?: UploadState; done: boolean }[] = [];
-        const attempt = async (file: (typeof outgoing)[number]) => {
-          try {
-            await sendFile(
-              net(a),
-              a.key,
-              { deviceId: a.deviceId, deviceName: 'Laptop' },
-              b.deviceId,
-              {
-                blob: new Blob([file.data as Uint8Array<ArrayBuffer>]),
-                name: file.name,
-                type: 'application/octet-stream',
+          // What the receiving device keeps between restarts.
+          const pending = memoryItem<PendingFile[]>([]);
+          const seen = memoryItem<string[]>([]);
+          const saved: { command: FileCommand; data: Uint8Array }[] = [];
+          const receiverParts = () => {
+            const files = new FileReceiver({
+              api: net(b),
+              key: b.key,
+              deviceId: b.deviceId,
+              pending,
+              enabled: async () => true,
+              save: async (command, chunks) => {
+                const file = await inboxFile(command.id, chunks, command.mime);
+                saved.push({ command, data: new Uint8Array(await file!.arrayBuffer()) });
               },
-              { resume: file.state, saveState: async (s) => void (file.state = s) },
+              outcome: async () => {},
+            });
+            const commands = new CommandProcessor({
+              api: {
+                sendCommand: (t, p) => net(b).sendCommand(t, p),
+                commands: () => through(() => b.client.commands()),
+                ackCommand: (id) => through(() => b.client.ackCommand(id)),
+              },
+              key: b.key,
+              deviceId: b.deviceId,
+              seen,
+              openTab: async () => {},
+              receiveFile: (_, sealed) => files.add(sealed),
+              dropReplayedFile: async (command) => {
+                if (!(await files.holds(command.blobId))) await dropBlob(net(b), command.blobId);
+              },
+              sendReceipt: async () => {},
+              onReceipt: async () => {},
+            });
+            return { files, commands };
+          };
+          let target = receiverParts();
+
+          // Each file: its bytes, how far its upload got, and whether it was sent.
+          const outgoing: { name: string; data: Uint8Array; state?: UploadState; done: boolean }[] = [];
+          const attempt = async (file: (typeof outgoing)[number]) => {
+            try {
+              await sendFile(
+                net(a),
+                a.key,
+                { deviceId: a.deviceId, deviceName: 'Laptop' },
+                b.deviceId,
+                {
+                  blob: new Blob([file.data as Uint8Array<ArrayBuffer>]),
+                  name: file.name,
+                  type: 'application/octet-stream',
+                },
+                { resume: file.state, saveState: async (s) => void (file.state = s) },
+              );
+              file.done = true;
+            } catch {
+              // Cut off; it can be carried on from where it got to.
+            }
+          };
+          const receive = async () => {
+            try {
+              await target.commands.process();
+              await target.files.process();
+            } catch {
+              // The network failed; the next try picks up from what was kept.
+            }
+          };
+
+          for (const step of plan) {
+            if (step.do === 'send') {
+              const n = outgoing.length;
+              const file = { name: `file-${n}.bin`, data: content(n, fileSizes[n % fileSizes.length]!), done: false };
+              outgoing.push(file);
+              await attempt(file);
+            } else if (step.do === 'carry-on') {
+              const file = outgoing.find((f) => !f.done);
+              if (file) await attempt(file);
+            } else if (step.do === 'receive') {
+              await receive();
+            } else {
+              target = receiverParts();
+            }
+          }
+
+          healthy = true;
+          for (const file of outgoing) if (!file.done) await attempt(file);
+          expect(outgoing.every((f) => f.done)).toBe(true);
+          target = receiverParts();
+          await receive();
+          await receive();
+
+          expect(saved.map((s) => s.command.name).sort()).toEqual(outgoing.map((f) => f.name).sort());
+          for (const { command, data } of saved) {
+            const sent = outgoing.find((f) => f.name === command.name)!;
+            expect(command.size).toBe(sent.data.length);
+            expect(data).toEqual(sent.data);
+          }
+          for (const id of blobs) {
+            if (undeleted.has(id)) continue;
+            const left = await b.client.getBlobChunk(id, 0).then(
+              () => true,
+              () => false,
             );
-            file.done = true;
-          } catch {
-            // Cut off; it can be carried on from where it got to.
+            expect(left).toBe(false);
           }
-        };
-        const receive = async () => {
-          try {
-            await target.commands.process();
-            await target.files.process();
-          } catch {
-            // The network failed; the next try picks up from what was kept.
-          }
-        };
-
-        for (const step of plan) {
-          if (step.do === 'send') {
-            const n = outgoing.length;
-            const file = { name: `file-${n}.bin`, data: content(n, fileSizes[n % fileSizes.length]!), done: false };
-            outgoing.push(file);
-            await attempt(file);
-          } else if (step.do === 'carry-on') {
-            const file = outgoing.find((f) => !f.done);
-            if (file) await attempt(file);
-          } else if (step.do === 'receive') {
-            await receive();
-          } else {
-            target = receiverParts();
-          }
-        }
-
-        healthy = true;
-        for (const file of outgoing) if (!file.done) await attempt(file);
-        expect(outgoing.every((f) => f.done)).toBe(true);
-        target = receiverParts();
-        await receive();
-        await receive();
-
-        expect(saved.map((s) => s.command.name).sort()).toEqual(outgoing.map((f) => f.name).sort());
-        for (const { command, data } of saved) {
-          const sent = outgoing.find((f) => f.name === command.name)!;
-          expect(command.size).toBe(sent.data.length);
-          expect(data).toEqual(sent.data);
-        }
-        for (const id of blobs) {
-          if (undeleted.has(id)) continue;
-          const left = await b.client.getBlobChunk(id, 0).then(
-            () => true,
-            () => false,
-          );
-          expect(left).toBe(false);
-        }
-      }),
-      { numRuns: RUNS, seed: SEED ? Number(SEED) : undefined, path: PATH, endOnFailure: true },
-    );
-  }, 900_000);
+        }),
+        { numRuns: RUNS, seed: SEED ? Number(SEED) : undefined, path: PATH, endOnFailure: true },
+      );
+    },
+    Math.max(900_000, RUNS * 3000),
+  );
 });
