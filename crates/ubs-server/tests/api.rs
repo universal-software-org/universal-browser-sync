@@ -5318,8 +5318,11 @@ async fn pushes_match_a_model(dbs: &Databases) {
         TestRng::from_seed(RngAlgorithm::ChaCha, &sha2::Sha256::digest(seed.as_bytes())),
     );
     let step = (0u8..5, 0usize..3, 0usize..3, 0usize..3);
+    // How many steps of each kind ran, so a run that skipped a kind can't pass.
+    let mut ran = [0u32; 5];
     for _ in 0..cases {
         let (what, who, other, coll) = step.new_tree(&mut runner).unwrap().current();
+        ran[what as usize] += 1;
         let collection = ["history", "tabs", "bookmarks"][coll];
         // Who should hear what, from this step.
         let mut expect: [Option<PushMessage>; 3] = [None, None, None];
@@ -5379,6 +5382,7 @@ async fn pushes_match_a_model(dbs: &Databases) {
         }
         assert_silent_for(&mut stranger_socket, 40).await;
     }
+    assert!(ran.iter().all(|n| *n > 0), "{ran:?}");
     // Nothing was said twice.
     for socket in sockets.iter_mut() {
         assert_silent_for(socket, 100).await;
