@@ -144,7 +144,13 @@ function toEntry(t: RawTab): TabEntry {
 export function parseTabsRecord(data: unknown, id: string): TabsRecord | null {
   if (typeof data !== 'object' || data === null) return null;
   const d = data as Record<string, unknown>;
-  if (d.deviceId !== id || typeof d.deviceName !== 'string' || typeof d.updated !== 'number') return null;
+  if (
+    d.deviceId !== id ||
+    typeof d.deviceName !== 'string' ||
+    typeof d.updated !== 'number' ||
+    !Number.isFinite(d.updated)
+  )
+    return null;
   if (!Array.isArray(d.windows)) return null;
   const windows = d.windows
     .filter(Array.isArray)
@@ -155,7 +161,7 @@ export function parseTabsRecord(data: unknown, id: string): TabsRecord | null {
         if (typeof tab.url !== 'string' || !isSyncableUrl(tab.url)) return [];
         const entry: TabEntry = {
           url: tab.url,
-          title: typeof tab.title === 'string' ? tab.title.slice(0, TAB_TITLE_MAX) : tab.url,
+          title: typeof tab.title === 'string' ? tab.title.slice(0, TAB_TITLE_MAX) : tab.url.slice(0, TAB_TITLE_MAX),
           pinned: tab.pinned === true,
         };
         if (typeof tab.favIconUrl === 'string' && /^https?:\/\//i.test(tab.favIconUrl))

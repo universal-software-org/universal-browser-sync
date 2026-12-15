@@ -177,7 +177,7 @@ export function parseOpenTab(data: unknown, now: number): OpenTabCommand | null 
     kind: 'openTab',
     id: d.id,
     url: d.url,
-    title: typeof d.title === 'string' ? d.title.slice(0, TAB_TITLE_MAX) : d.url,
+    title: typeof d.title === 'string' ? d.title.slice(0, TAB_TITLE_MAX) : d.url.slice(0, TAB_TITLE_MAX),
     ...sender,
   };
 }

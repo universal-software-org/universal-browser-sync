@@ -164,6 +164,12 @@ describe('parseOpenTab', () => {
     sent: now,
   };
 
+  it('keeps a missing title, which is the URL, within the title limit', () => {
+    const url = `https://ok.example/${'a'.repeat(3000)}`;
+    const { title: _, ...untitled } = valid;
+    expect(parseOpenTab({ ...untitled, url }, now)?.title).toHaveLength(300);
+  });
+
   it('accepts a valid command', () => {
     expect(parseOpenTab(valid, now)).toEqual(valid);
   });

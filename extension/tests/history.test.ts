@@ -238,6 +238,17 @@ describe('history sync through the real server', () => {
   });
 });
 
+describe('parseHistoryRecord', () => {
+  it('drops a visit that rounds to the epoch', () => {
+    expect(parseHistoryRecord({ url: 'https://ok.example/', visits: [5e-324, 0.4, 7] })?.visits).toEqual([7]);
+  });
+
+  it('keeps a missing title, which is the URL, within the title limit', () => {
+    const url = `https://ok.example/${'a'.repeat(3000)}`;
+    expect(parseHistoryRecord({ url, visits: [5] })?.title).toHaveLength(300);
+  });
+});
+
 describe('history dirty tracking', () => {
   it('does not lose a visit that lands while its upload is in flight', async () => {
     const queue = queueKeyFor(await signupDevice());

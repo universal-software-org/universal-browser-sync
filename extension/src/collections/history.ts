@@ -321,14 +321,17 @@ export function parseHistoryRecord(data: unknown): HistoryRecord | null {
   if (typeof d.url !== 'string' || !isSyncableUrl(d.url)) return null;
   if (!Array.isArray(d.visits)) return null;
   const visits = mergeVisits(
-    d.visits.filter((t): t is number => typeof t === 'number' && Number.isFinite(t) && t > 0).map(Math.round),
+    d.visits
+      .filter((t): t is number => typeof t === 'number')
+      .map(Math.round)
+      .filter((t) => Number.isSafeInteger(t) && t > 0),
     [],
   );
   const deletedAt = typeof d.deletedAt === 'number' && Number.isFinite(d.deletedAt) && d.deletedAt > 0;
   if (visits.length === 0 && !deletedAt) return null;
   return {
     url: d.url,
-    title: typeof d.title === 'string' ? d.title.slice(0, HISTORY_TITLE_MAX) : d.url,
+    title: typeof d.title === 'string' ? d.title.slice(0, HISTORY_TITLE_MAX) : d.url.slice(0, HISTORY_TITLE_MAX),
     visits,
     ...(deletedAt && { deletedAt: d.deletedAt as number }),
   };

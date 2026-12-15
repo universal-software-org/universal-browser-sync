@@ -63,6 +63,18 @@ describe('parseTabsRecord', () => {
     expect(parseTabsRecord(valid, 'dev')).toEqual(valid);
   });
 
+  it('rejects a time that is not a number of milliseconds (JSON reads 1e999 as Infinity)', () => {
+    for (const updated of [JSON.parse('1e999'), JSON.parse('-1e999')]) {
+      expect(parseTabsRecord({ ...valid, updated }, 'dev')).toBeNull();
+    }
+  });
+
+  it('keeps a missing title, which is the URL, within the title limit', () => {
+    const url = `https://ok.example/${'a'.repeat(3000)}`;
+    const r = parseTabsRecord({ ...valid, windows: [[{ url }]] }, 'dev');
+    expect(r?.windows[0]?.[0]?.title).toHaveLength(300);
+  });
+
   it('rejects a record stored under another device ID', () => {
     expect(parseTabsRecord(valid, 'other')).toBeNull();
   });
