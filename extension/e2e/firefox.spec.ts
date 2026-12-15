@@ -214,6 +214,24 @@ test('Firefox history goes both ways with a CLI device, with the visit dates kep
   await expect.poll(() => ubs(session, 'get', 'history'), { timeout: 20_000 }).toContain(ownUrl);
 });
 
+test('Firefox follows along when another device removes it', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-firefox-removed-${Date.now()}@example.com`;
+  const options = await signUpInBrowser(server, login);
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'login', '--server', server, '--login', login);
+  const browserDevice = ubs(session, 'devices')
+    .split('\n')
+    .find((line) => line.includes('E2E Firefox'))!
+    .trim()
+    .split(/\s+/)[0]!;
+
+  ubs(session, 'revoke', browserDevice);
+  // The push channel tells the background at once; the open page switches without a reload.
+  await options.waitForSelector('::-p-text(removed from the account on another device)', { timeout: 20_000 });
+  await options.waitForSelector('::-p-text(Set up sync)');
+});
+
 // UBS_E2E_BIG_MIB=2048 sends a file that size instead, as the Chromium large-file test does.
 test('files go both ways between Firefox and a CLI device', async () => {
   const mib = Number(process.env.UBS_E2E_BIG_MIB ?? 0);
