@@ -24,8 +24,9 @@ function nextSeq(): number {
 /** A change to one page's history that sync has begun. */
 export interface UnfinishedHistory {
   url: string;
-  /** The visits the page is to have when done. */
+  /** The visits the page is to have when done. None: just be known to the browser. */
   visits: number[];
+  title?: string;
 }
 
 /** History persistence used by the history collection; swappable in tests. */

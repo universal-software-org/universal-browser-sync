@@ -494,4 +494,18 @@ describe('history deletions and interruptions', () => {
 
     for (const p of [a, b]) expect(p.history.visits.get(url)).toEqual([later]);
   });
+
+  it("never uploads Chrome's stand-in visit, even when the extension stops right after adding it", async () => {
+    const { a, b } = await twoDevices('firefox', 'chrome');
+    await a.visit(url, before);
+    await a.sync();
+    await b.stopDuringSync('addUrl');
+    await b.sync();
+
+    const real = NOW - MIN;
+    await b.visit(url, real);
+    for (const p of [b, a]) await p.sync();
+
+    expect(a.history.visits.get(url)?.toSorted()).toEqual([before, real]);
+  });
 });

@@ -145,26 +145,30 @@ export class HistoryCollection implements Collection {
     const newer = (await localVisits(this.deps.history, rec.url)).filter(
       (t) => !synthetic.has(t) && t > (rec.deletedAt ?? 0) + DELETION_SKEW_MS,
     );
-    const putBack = newer.length > 0 && this.deps.canSetVisitTime ? { url: rec.url, visits: newer } : null;
+    const putBack = newer.length > 0 ? { url: rec.url, visits: this.deps.canSetVisitTime ? newer : [] } : null;
     if (putBack) await this.deps.store.putUnfinished(id, putBack);
     this.deps.guard.expect(rec.url);
     await this.deps.history.deleteUrl({ url: rec.url });
-    if (putBack) {
-      await this.finish(id, putBack);
-    } else if (newer.length > 0) {
-      // Chrome can't backdate: keep the page known with one visit stamped now, never uploaded.
-      this.deps.guard.expect(rec.url);
-      await this.deps.history.addUrl({ url: rec.url });
-      await this.deps.store.addSynthetic(id, await localVisits(this.deps.history, rec.url));
-    }
+    if (putBack) await this.finish(id, putBack);
   }
 
-  /** Adds the visits an unfinished change is still missing, then forgets the change. */
-  private async finish(id: string, { url, visits }: UnfinishedHistory): Promise<void> {
-    const local = await localVisits(this.deps.history, url);
-    for (const visitTime of visits.filter((t) => !local.includes(t))) {
-      this.deps.guard.expect(url);
-      await this.deps.history.addUrl({ url, visitTime });
+  /** Adds what an unfinished change is still missing, then forgets the change. */
+  private async finish(id: string, { url, visits, title }: UnfinishedHistory): Promise<void> {
+    let local = await localVisits(this.deps.history, url);
+    if (this.deps.canSetVisitTime) {
+      for (const visitTime of visits.filter((t) => !local.includes(t))) {
+        this.deps.guard.expect(url);
+        await this.deps.history.addUrl({ url, title, visitTime });
+      }
+    } else {
+      // Chrome can't backdate: one visit stamped now makes the page known.
+      if (local.length === 0) {
+        this.deps.guard.expect(url);
+        await this.deps.history.addUrl({ url, title });
+        local = await localVisits(this.deps.history, url);
+      }
+      // That stand-in is the earliest visit there, and is never uploaded as real.
+      if (local.length > 0) await this.deps.store.addSynthetic(id, [Math.min(...local)]);
     }
     await this.deps.store.deleteUnfinished(id);
   }
@@ -192,10 +196,9 @@ export class HistoryCollection implements Collection {
         await this.deps.history.addUrl({ url: rec.url, title: rec.title, visitTime });
       }
     } else if (local.length === 0) {
-      this.deps.guard.expect(rec.url);
-      await this.deps.history.addUrl({ url: rec.url, title: rec.title });
-      // That visit is stamped "now"; remember it so it is never uploaded as real.
-      await this.deps.store.addSynthetic(id, await localVisits(this.deps.history, rec.url));
+      const standIn = { url: rec.url, title: rec.title, visits: [] };
+      await this.deps.store.putUnfinished(id, standIn);
+      await this.finish(id, standIn);
     }
   }
 
