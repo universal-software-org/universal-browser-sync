@@ -5390,8 +5390,15 @@ async fn pushes_match_a_model(dbs: &Databases) {
 }
 
 async fn assert_silent_for(ws: &mut Ws, millis: u64) {
-    let quiet = tokio::time::timeout(std::time::Duration::from_millis(millis), ws.next()).await;
-    assert!(quiet.is_err(), "unexpected push message: {quiet:?}");
+    // Keepalive pings are not messages.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(millis);
+    loop {
+        match tokio::time::timeout_at(deadline, ws.next()).await {
+            Err(_) => return,
+            Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
+            Ok(other) => panic!("unexpected push message: {other:?}"),
+        }
+    }
 }
 
 /// Pairing calls in any order, by the right and the wrong device, with the right and the wrong
@@ -5435,6 +5442,15 @@ async fn pairing_channels_match_a_model(dbs: &Databases) {
     // One channel at a time; when it is gone, the next is offered.
     'channels: loop {
         opened += 1;
+        // Stay under the account's device limit however long the run is: when a new channel is
+        // offered, the devices paired through earlier ones are no longer wanted.
+        if devices >= 40 {
+            let all = a.client.devices().await.unwrap();
+            for d in all.iter().filter(|d| !d.current && d.id != b.device_id) {
+                a.client.revoke_device(&d.id).await.unwrap();
+                devices -= 1;
+            }
+        }
         let join_secret = format!("join-secret-{opened}");
         let offered = a
             .client
