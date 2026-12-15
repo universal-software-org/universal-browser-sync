@@ -318,6 +318,41 @@ describe('SyncEngine uploading first after a local change', () => {
     expect(cb.reconciled).toHaveLength(1);
   });
 
+  it('starts an unfinished pull over after a restore, which can bring back a record behind it', async () => {
+    const a = await signupDevice();
+    const tombstone = (id: string, modified: number) => ({
+      id,
+      modified,
+      schema: 1,
+      deleted: true,
+      payload: new Uint8Array(),
+    });
+    // r0 was written again after the backup, so it comes after r1 until the restore puts the
+    // older r0 back before it. Nothing this device had read is lost.
+    let restored = false;
+    const server: RecordApi = {
+      getRecords: async (_, { since = 0 }) => {
+        const all = restored ? [tombstone('r0', 10), tombstone('r1', 20)] : [tombstone('r1', 20), tombstone('r0', 30)];
+        const [first, ...rest] = all.filter((r) => r.modified > since);
+        const page: RecordPage = {
+          records: first ? [first] : [],
+          last_modified: all.at(-1)!.modified,
+          tombstones_purged_until: 0,
+          epoch: restored ? 'after' : 'before',
+          restored_until: restored ? 20 : 0,
+          next: rest.length > 0 ? { since: first!.modified, after_id: first!.id } : null,
+        };
+        restored = true;
+        return page;
+      },
+      uploadRecords: async () => ({ modified: 40 }),
+    };
+    const c = new MemoryCollection('bookmarks');
+    await new SyncEngine(server, a.key, memoryCursors(), {}, 'unfinished').sync(c);
+    expect(c.received.map((r) => r.id)).toContain('r0');
+    expect(c.forgets).toBe(0);
+  });
+
   it('starts an interrupted re-read over, so no live ID is missed', async () => {
     const a = await signupDevice();
     const ca = new MemoryCollection('bookmarks');

@@ -18,7 +18,8 @@
 // A server restored from a backup starts a new epoch. A device that had read
 // past the restored state holds writes the server lost: the collection forgets
 // what it believed the server had, the pull starts over, and everything local
-// is uploaded again. A device that hadn't read that far lost nothing and goes on.
+// is uploaded again. A device that hadn't read that far lost nothing: it goes on,
+// or starts its pull over if the restore came partway through one.
 //
 // A pull trusts the server only so far: pages larger than asked for, more
 // restarts than a restore explains, or a feed that never ends stop the sync
@@ -41,6 +42,11 @@ export interface Cursor {
   complete: boolean;
   /** A pull from the start is under way; if interrupted, it starts over. */
   full?: boolean;
+  /**
+   * How far had been read before a pull from the start. A restore that lost any of that must still
+   * be noticed, or the pull would take the lost records for deletions.
+   */
+  readBefore?: number;
   /** The server's epoch when this cursor was saved; it changes on a restore. */
   epoch?: string;
 }
@@ -82,6 +88,11 @@ export interface Collection {
   applyIncoming(records: Incoming[]): Promise<void>;
   collectOutgoing(): Promise<Outgoing[]>;
   onUploaded(records: Outgoing[], modified: number): Promise<void>;
+  /**
+   * The next page is the first of a pull from the start, which lists everything the server has:
+   * drop whatever was received and not yet merged, or a record the server no longer has stays.
+   */
+  discardIncoming?(): Promise<void>;
   /**
    * After a pull from the start: `live` holds the ID of every record the server
    * has that isn't a tombstone. Anything else the collection remembers was
@@ -200,13 +211,14 @@ export class SyncEngine {
   private async pull(collection: Collection, keys: CollectionKeys, result: SyncResult): Promise<Cursor> {
     let cursor = (await this.cursors.get(collection.name)) ?? FROM_START;
     // The IDs seen so far live only in memory, so an interrupted full pull restarts.
-    if (cursorPhase(cursor) === 'fresh') cursor = { ...FROM_START, epoch: cursor.epoch };
+    if (cursorPhase(cursor) === 'fresh') cursor = startingOver(cursor, cursor.epoch);
     const live = new Set<string>();
     const deleted = new Set<string>();
     let pages = 0;
     let restarts = 0;
     for (;;) {
       if (++pages > this.maxPages) throw new Error(`${collection.name}: server sent more than ${this.maxPages} pages`);
+      if (cursor.since === 0 && cursor.afterId === undefined) await collection.discardIncoming?.();
       const page = await this.api.getRecords(collection.name, {
         since: cursor.since,
         after_id: cursor.afterId,
@@ -281,6 +293,17 @@ export function cursorPhase(cursor: Cursor): CursorPhase {
 
 const FROM_START: Cursor = { since: 0, lastModified: 0, complete: false, full: true };
 
+/** The most this device has read, counting what was read before a pull from the start. */
+function mostRead(cursor: Cursor): number {
+  return Math.max(readUpTo(cursor), cursor.readBefore ?? 0);
+}
+
+/** A cursor to pull from the start with, when nothing read before it is known to be lost. */
+function startingOver(cursor: Cursor, epoch: string | undefined): Cursor {
+  const readBefore = mostRead(cursor);
+  return { ...FROM_START, epoch, ...(readBefore > 0 && { readBefore }) };
+}
+
 /**
  * Whether a page shows the pull must start over, and from which cursor: the server's epoch
  * changed (restored from a backup), the collection is older than what was already read (emptied or
@@ -290,15 +313,20 @@ const FROM_START: Cursor = { since: 0, lastModified: 0, complete: false, full: t
 function restartFor(cursor: Cursor, page: RecordPage): { cursor: Cursor; forgetRemote: boolean } | null {
   const fromStart = { ...FROM_START, epoch: page.epoch };
   if (cursor.epoch !== undefined && cursor.epoch !== page.epoch) {
-    const lostWrites = readUpTo(cursor) > page.restored_until;
-    return { cursor: lostWrites ? fromStart : { ...cursor, epoch: page.epoch }, forgetRemote: lostWrites };
+    if (mostRead(cursor) > page.restored_until) return { cursor: fromStart, forgetRemote: true };
+    // Nothing read was lost, but partway through the feed an older record can have come back
+    // behind the cursor.
+    if (!cursor.complete && cursor.since > 0) {
+      return { cursor: startingOver(cursor, page.epoch), forgetRemote: false };
+    }
+    return { cursor: { ...cursor, epoch: page.epoch }, forgetRemote: false };
   }
   if (!cursor.full && cursor.epoch !== undefined && page.last_modified < readUpTo(cursor)) {
     // Records this device has already seen are no longer there.
     return { cursor: fromStart, forgetRemote: true };
   }
   if (!cursor.full && page.tombstones_purged_until > readUpTo(cursor))
-    return { cursor: fromStart, forgetRemote: false };
+    return { cursor: startingOver(cursor, page.epoch), forgetRemote: false };
   return null;
 }
 
@@ -311,6 +339,7 @@ function nextCursor(cursor: Cursor, page: RecordPage): Cursor {
       lastModified: page.last_modified,
       complete: false,
       ...(cursor.full && { full: true }),
+      ...(cursor.readBefore && { readBefore: cursor.readBefore }),
       epoch: page.epoch,
     };
   }

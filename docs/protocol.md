@@ -109,6 +109,13 @@ Clients leave denied collections alone. They fetch the limits again after a
 Use the page's `last_modified`, not the newest record seen, as the
 precondition: expired records are hidden, so the two can differ.
 
+A client that starts a pull again from `since=0`, for any reason, first drops
+whatever it received and has not merged yet: the new pull lists everything the
+server has. It also remembers how far it had read until that pull completes, so
+that a restore in the meantime is still noticed. If the server's epoch changes
+while a pull is unfinished, the client starts it over even when the restore lost
+nothing it had read: an older record can have come back behind its position.
+
 If a page's `last_modified` is earlier than what the client has already read,
 the server was restored from a backup and lost writes the client relies on: it
 forgets what it believed the server held, pulls again from `since=0` and

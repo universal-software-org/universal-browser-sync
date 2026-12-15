@@ -345,6 +345,10 @@ export class BookmarksCollection implements Collection {
     }
   }
 
+  async discardIncoming(): Promise<void> {
+    await this.deps.store.clearStaged();
+  }
+
   async reconcile(live: Set<string>, deleted: Set<string>): Promise<void> {
     const mirror = await this.deps.store.allMirror();
     // Records the listing marks as deleted are ordinary deletions, staged as they arrived. What

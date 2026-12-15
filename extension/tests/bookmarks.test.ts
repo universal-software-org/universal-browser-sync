@@ -669,6 +669,74 @@ describe('bookmark sync through the real server', () => {
     await expectStable(a, b);
   });
 
+  it('forgets a bookmark it had only staged when a re-read no longer finds it', async () => {
+    const da = await signupDevice();
+    const db = await addDevice(da);
+    const server = forgettingTombstones(db.client);
+    let reads = Number.POSITIVE_INFINITY;
+    const api: RecordApi = {
+      ...server.api,
+      getRecords: async (collection, query) => {
+        if (reads-- === 0) throw new Error('offline');
+        return server.api.getRecords(collection, { ...query, limit: 1 });
+      },
+    };
+    const a = browserProfile(da, 'chrome', 'a');
+    const b = browserProfile(db, 'chrome', 'b', api);
+    const gone = await a.bookmarks.create({ parentId: '1', title: 'Gone', url: 'https://gone.example/' });
+    await a.bookmarks.create({ parentId: '1', title: 'Keep', url: 'https://keep.example/' });
+    await a.sync();
+
+    // B reads all but the last page, so nothing is merged yet.
+    const { records } = await da.client.getRecords('bookmarks', { since: 0 });
+    reads = records.length - 1;
+    await expect(b.sync()).rejects.toThrow('offline');
+    reads = Number.POSITIVE_INFINITY;
+
+    // A deletes one of them, and the server purges the tombstone before B comes back.
+    await a.bookmarks.remove(gone.id);
+    await a.sync();
+    server.forget();
+    await settle(b, a);
+
+    for (const p of [a, b]) expect(p.bookmarks.shape('1')).toEqual(['Keep <https://keep.example/>']);
+    await expectStable(a, b);
+  });
+
+  it('notices a restore that lands while a re-read is unfinished, and deletes nothing', async () => {
+    const da = await signupDevice();
+    const forgetful = forgettingTombstones(da.client);
+    const server = restorableServer(forgetful.api);
+    let reads = Number.POSITIVE_INFINITY;
+    const api: RecordApi = {
+      ...server.api,
+      getRecords: async (collection, query) => {
+        if (reads-- === 0) throw new Error('offline');
+        return server.api.getRecords(collection, query);
+      },
+    };
+    const a = browserProfile(da, 'chrome', 'a', api);
+    await a.bookmarks.create({ parentId: '1', title: 'Old', url: 'https://old.example/' });
+    await a.sync();
+    const backup = a.readUpTo();
+    await a.bookmarks.create({ parentId: '1', title: 'Late', url: 'https://late.example/' });
+    await a.sync();
+    const lost = a.readUpTo();
+
+    // Purged tombstones send A back to the start, and the connection drops there.
+    await da.client.uploadRecords('bookmarks', [
+      { id: 'other-device', schema: 1, deleted: true, payload: new Uint8Array(), ttl_secs: null },
+    ]);
+    forgetful.forget();
+    reads = 1;
+    await expect(a.sync()).rejects.toThrow('offline');
+    reads = Number.POSITIVE_INFINITY;
+
+    server.restore(backup, lost);
+    await a.sync();
+    expect(a.bookmarks.shape('1')).toEqual(['Old <https://old.example/>', 'Late <https://late.example/>']);
+  });
+
   it('uploads again what a restore from an older backup lost, deleting nothing', async () => {
     const da = await signupDevice();
     const db = await addDevice(da);
