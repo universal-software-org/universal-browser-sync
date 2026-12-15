@@ -649,6 +649,36 @@ test('turning Open tabs off in the browser stops uploading them, turning it back
     .toContain(offUrl);
 });
 
+test('the popup button sends the page in front to another device, and the label follows its progress', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-popup-send-${Date.now()}@example.com`;
+  const extensionUrl = await signUpInBrowser(server, login);
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'login', '--server', server, '--login', login);
+  const cliDevice = ubs(session, 'devices')
+    .split('\n')
+    .find((line) => line.includes('ubs-cli'))!
+    .trim()
+    .split(/\s+/)[0]!;
+  expect(cliDevice).toBeTruthy();
+
+  // The popup, opened as a tab, would be the active tab itself and hide the buttons; so
+  // load it while a web page is the one in front.
+  const popup = await context.newPage();
+  await popup.goto(`${extensionUrl}/popup.html`);
+  const sentUrl = `${server}/v1/collections?sent-from-popup`;
+  const front = await context.newPage();
+  await front.goto(sentUrl);
+  await front.bringToFront();
+  await popup.reload();
+  const button = popup.getByRole('button', { name: /^ubs-cli/ });
+  await expect(popup.getByRole('heading', { name: 'Send this tab to' })).toBeVisible();
+  await button.click();
+  await expect(popup.getByRole('button', { name: /^(Sent|Queued) to ubs-cli/ })).toBeVisible();
+
+  await expect.poll(() => ubs(session, 'commands'), { timeout: 15_000 }).toContain(sentUrl);
+});
+
 test('files go both ways between Chromium and a CLI device, only to devices that accept them', async () => {
   const server = process.env.UBS_E2E_SERVER!;
   const login = `e2e-files-${Date.now()}@example.com`;
