@@ -271,6 +271,7 @@ scenarios!(
     signup_login_and_unlock,
     hostile_bodies,
     usage_matches_what_is_stored,
+    command_queues_match_a_model,
     tokens_name_the_cell,
     accounts_move,
     servers_share_a_remote_store,
@@ -4593,4 +4594,109 @@ async fn assert_usage_is_stored(db: &SqlitePool, login: &str) {
         records + blobs,
         "usage is what the records and blobs cost"
     );
+}
+
+/// Random sends, acknowledgements (by the right and the wrong device) and expiries to three
+/// devices with a small queue: each device's inbox is what a plain model says, in the order sent.
+async fn command_queues_match_a_model(dbs: &Databases) {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    let Store::Sqlite(mut sqlite) = dbs.fresh_db().await else {
+        unreachable!()
+    };
+    sqlite.set_command_limits(ubs_server::store::CommandLimits {
+        max_pending_commands: 4,
+        ..ubs_server::store::DEFAULT_COMMAND_LIMITS
+    });
+    let srv = TestServer::serve(Store::Sqlite(sqlite), Registration::Open, test_limits()).await;
+    let a = srv.signup("cmdmodel@example.com").await;
+    let b = srv.login("cmdmodel@example.com").await;
+    let c = srv.login("cmdmodel@example.com").await;
+    let devices = [&a, &b, &c];
+    let cases: usize = std::env::var("UBS_FUZZ_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let seed = std::env::var("UBS_FUZZ_SEED").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
+    println!("UBS_FUZZ_SEED={seed}");
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::from_seed(RngAlgorithm::ChaCha, &sha2::Sha256::digest(seed.as_bytes())),
+    );
+    let step = (0u8..4, 0usize..3, 0usize..3, 0usize..8);
+    // What each device should have waiting: (id, payload), oldest first.
+    let mut model: [Vec<(String, Vec<u8>)>; 3] = [vec![], vec![], vec![]];
+    let mut sent = 0u32;
+    for _ in 0..cases * 5 {
+        let (what, from, to, which) = step.new_tree(&mut runner).unwrap().current();
+        match what {
+            0 | 1 => {
+                let payload = format!("p{sent}").into_bytes();
+                sent += 1;
+                match devices[from]
+                    .client
+                    .send_command(&devices[to].device_id, payload.clone())
+                    .await
+                {
+                    Ok(made) => {
+                        assert!(model[to].len() < 4, "sent past the queue's limit");
+                        model[to].push((made.id, payload));
+                    }
+                    Err(e) => {
+                        assert_eq!(e.code(), Some("too_many_commands"));
+                        assert_eq!(model[to].len(), 4, "refused with room in the queue");
+                    }
+                }
+            }
+            2 if !model[to].is_empty() => {
+                let (id, _) = model[to][which % model[to].len()].clone();
+                // The wrong device can't acknowledge it; the right one can, and again does nothing.
+                let wrong = (to + 1) % 3;
+                assert_eq!(
+                    devices[wrong]
+                        .client
+                        .ack_command(&id)
+                        .await
+                        .err()
+                        .unwrap()
+                        .code(),
+                    Some("not_found")
+                );
+                devices[to].client.ack_command(&id).await.unwrap();
+                model[to].retain(|(i, _)| *i != id);
+                assert_eq!(
+                    devices[to]
+                        .client
+                        .ack_command(&id)
+                        .await
+                        .err()
+                        .unwrap()
+                        .code(),
+                    Some("not_found")
+                );
+            }
+            3 if !model[to].is_empty() => {
+                let (id, _) = model[to].remove(which % model[to].len());
+                sqlx::query("UPDATE commands SET expires_at = $2 WHERE id = $1")
+                    .bind(uuid::Uuid::parse_str(&id).unwrap())
+                    .bind(past())
+                    .execute(&srv.db)
+                    .await
+                    .unwrap();
+            }
+            _ => {}
+        }
+        for (i, d) in devices.iter().enumerate() {
+            let inbox: Vec<(String, Vec<u8>)> = d
+                .client
+                .commands()
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|c| (c.id, c.payload))
+                .collect();
+            assert_eq!(inbox, model[i], "device {i}'s inbox");
+        }
+    }
 }
