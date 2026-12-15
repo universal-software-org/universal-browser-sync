@@ -553,11 +553,41 @@ test('after the browser restarts, sync is locked until the passphrase is typed, 
   await expect(popup.getByRole('alert').filter({ hasText: /./ })).toBeVisible();
   await expect(popup.getByRole('heading', { name: 'Sync is locked' })).toBeVisible();
 
-  await popup.getByLabel('Passphrase').fill(PASSPHRASE);
+  await popup.getByLabel('Passphrase', { exact: true }).fill(PASSPHRASE);
   await popup.getByRole('button', { name: 'Unlock' }).click();
   await expect(popup.getByRole('button', { name: 'Sync now' })).toBeVisible({ timeout: 30_000 });
   await popup.getByRole('button', { name: 'Sync now' }).click();
   await expect(popup.getByText('Synced just now')).toBeVisible();
+});
+
+test('deleting the account in the browser needs the login and passphrase, signs out and removes the account', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-delete-${Date.now()}@example.com`;
+  const extensionUrl = await signUpInBrowser(server, login);
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'login', '--server', server, '--login', login);
+
+  const options = await context.newPage();
+  await options.goto(`${extensionUrl}/options.html`);
+  await expect(options.getByText(`Signed in as ${login}`)).toBeVisible();
+  await options.getByText('Delete account', { exact: true }).first().click();
+
+  // A wrong login or passphrase deletes nothing.
+  await options.getByLabel('Type your login to confirm').fill('someone-else@example.com');
+  await options.getByLabel('Passphrase', { exact: true }).fill(PASSPHRASE);
+  await options.getByRole('button', { name: 'Delete account' }).click();
+  await expect(options.getByRole('alert').filter({ hasText: /./ })).toBeVisible();
+  await expect(options.getByText(`Signed in as ${login}`)).toBeVisible();
+  ubs(session, 'devices');
+
+  await options.getByLabel('Type your login to confirm').fill(login);
+  await options.getByRole('button', { name: 'Delete account' }).click();
+  await expect(options.getByRole('heading', { name: 'Set up sync' })).toBeVisible({ timeout: 30_000 });
+
+  // The account is gone from the server: nothing signs in to it, and the old session no longer works.
+  expect(() => ubs(session, 'devices')).toThrow();
+  const other = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  expect(() => ubs(other, 'login', '--server', server, '--login', login)).toThrow();
 });
 
 test('files go both ways between Chromium and a CLI device, only to devices that accept them', async () => {
