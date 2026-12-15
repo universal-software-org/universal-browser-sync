@@ -276,6 +276,7 @@ scenarios!(
     blobs_match_a_model,
     devices_match_a_model,
     passphrases_match_a_model,
+    pushes_match_a_model,
     tokens_name_the_cell,
     accounts_move,
     servers_share_a_remote_store,
@@ -5218,4 +5219,107 @@ async fn passphrases_match_a_model(dbs: &Databases) {
 
 fn any_bool() -> impl proptest::strategy::Strategy<Value = bool> {
     proptest::prelude::any::<bool>()
+}
+
+/// Random writes, failed writes, deletions of collections and commands, with every device of an
+/// account (and a stranger) listening: exactly the devices that should hear of each change hear
+/// of it, once, and no others.
+async fn pushes_match_a_model(dbs: &Databases) {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    let srv = TestServer::new(dbs).await;
+    let login = "pushmodel@example.com";
+    let a = srv.signup(login).await;
+    let b = srv.login(login).await;
+    let c = srv.login(login).await;
+    let stranger = srv.signup("pushmodel-stranger@example.com").await;
+    let devices = [&a, &b, &c];
+    let mut sockets = [
+        push_channel(&a).await,
+        push_channel(&b).await,
+        push_channel(&c).await,
+    ];
+    let mut stranger_socket = push_channel(&stranger).await;
+    let cases: usize = std::env::var("UBS_FUZZ_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let seed = std::env::var("UBS_FUZZ_SEED").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
+    println!("UBS_FUZZ_SEED={seed}");
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::from_seed(RngAlgorithm::ChaCha, &sha2::Sha256::digest(seed.as_bytes())),
+    );
+    let step = (0u8..5, 0usize..3, 0usize..3, 0usize..3);
+    for _ in 0..cases {
+        let (what, who, other, coll) = step.new_tree(&mut runner).unwrap().current();
+        let collection = ["history", "tabs", "bookmarks"][coll];
+        // Who should hear what, from this step.
+        let mut expect: [Option<PushMessage>; 3] = [None, None, None];
+        match what {
+            0 | 1 => {
+                devices[who]
+                    .push(collection, &[rec("r", "x")], None)
+                    .await
+                    .unwrap();
+                for (i, e) in expect.iter_mut().enumerate() {
+                    if i != who {
+                        *e = Some(PushMessage::Changed {
+                            collections: vec![collection.into()],
+                        });
+                    }
+                }
+            }
+            2 => {
+                // Refused: nobody hears.
+                let refused = devices[who]
+                    .push(collection, &[rec("r", "y")], Some(1))
+                    .await;
+                assert!(refused.is_err());
+            }
+            3 => {
+                devices[who]
+                    .client
+                    .send_command(&devices[other].device_id, b"open".to_vec())
+                    .await
+                    .unwrap();
+                expect[other] = Some(PushMessage::Command);
+            }
+            _ => {
+                devices[who]
+                    .client
+                    .delete_collection(collection)
+                    .await
+                    .unwrap();
+                for (i, e) in expect.iter_mut().enumerate() {
+                    if i != who {
+                        *e = Some(PushMessage::Changed {
+                            collections: vec![collection.into()],
+                        });
+                    }
+                }
+            }
+        }
+        for (i, socket) in sockets.iter_mut().enumerate() {
+            match &expect[i] {
+                Some(message) => assert_eq!(
+                    next_push(socket).await.as_ref(),
+                    Some(message),
+                    "device {i}"
+                ),
+                None => assert_silent_for(socket, 40).await,
+            }
+        }
+        assert_silent_for(&mut stranger_socket, 40).await;
+    }
+    // Nothing was said twice.
+    for socket in sockets.iter_mut() {
+        assert_silent_for(socket, 100).await;
+    }
+}
+
+async fn assert_silent_for(ws: &mut Ws, millis: u64) {
+    let quiet = tokio::time::timeout(std::time::Duration::from_millis(millis), ws.next()).await;
+    assert!(quiet.is_err(), "unexpected push message: {quiet:?}");
 }
