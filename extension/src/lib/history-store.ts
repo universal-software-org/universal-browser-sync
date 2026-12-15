@@ -40,6 +40,8 @@ export interface HistoryStore {
   /** Up to `limit` queued marks, merged per URL, in the order last marked. */
   dirty(limit: number, opener: QueueOpener): Promise<DirtyHistoryEntry[]>;
   clearDirty(entries: DirtyHistoryEntry[]): Promise<void>;
+  /** When each URL with a deletion still queued was deleted (ms). */
+  removals(opener: QueueOpener): Promise<Map<string, number>>;
   /** Empties the queue, for when history sync is switched off. */
   clearQueue(): Promise<void>;
   countDirty(): Promise<number>;
@@ -77,7 +79,8 @@ export function createHistoryStore(dbName = DEFAULT_NAME, sealer: QueueSealer = 
         }),
       );
       if (!sealed) return false;
-      await (await db()).put('historyDirty', sealed, nextSeq());
+      // Removals get half-integer keys, so they can be found without opening every entry.
+      await (await db()).put('historyDirty', sealed, nextSeq() + (entry.removed ? 0.5 : 0));
       return true;
     },
     async dirty(limit, opener) {
@@ -114,6 +117,22 @@ export function createHistoryStore(dbName = DEFAULT_NAME, sealer: QueueSealer = 
     async clearDirty(entries) {
       const tx = (await db()).transaction('historyDirty', 'readwrite');
       await Promise.all([...entries.flatMap((e) => (e.seqs ?? []).map((seq) => tx.store.delete(seq))), tx.done]);
+    },
+    async removals(opener) {
+      const keys = await (await db()).getAllKeys('historyDirty');
+      const removals = new Map<string, number>();
+      for (const seq of keys.filter((k) => !Number.isInteger(k))) {
+        const sealed = await (await db()).get('historyDirty', seq);
+        if (!sealed) continue;
+        let mark: DirtyHistoryEntry;
+        try {
+          mark = decodeJson<DirtyHistoryEntry>(await opener.open(sealed));
+        } catch {
+          continue; // `dirty` drops it
+        }
+        removals.set(mark.url, mark.removedAt ?? 0);
+      }
+      return removals;
     },
     async clearQueue() {
       await (await db()).clear('historyDirty');

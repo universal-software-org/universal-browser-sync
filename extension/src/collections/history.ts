@@ -116,6 +116,7 @@ export class HistoryCollection implements Collection {
   async applyIncoming(records: Incoming[]): Promise<void> {
     const cutoff = this.now() - this.windowMs;
     await this.finishInterrupted();
+    const removals = await this.deps.store.removals(this.deps.opener);
     for (const r of records) {
       const rec = r.deleted || r.schema !== HISTORY_SCHEMA ? null : parseHistoryRecord(r.data);
       // The ID must match the URL, or another client is confused (or hostile).
@@ -123,7 +124,7 @@ export class HistoryCollection implements Collection {
 
       try {
         if (rec.deleted) await this.applyDeletion(r.id, rec);
-        else await this.applyVisits(r.id, rec, cutoff);
+        else await this.applyVisits(r.id, rec, cutoff, removals.get(rec.url));
       } catch (err) {
         // The browser refuses some URLs (internal schemes, odd times). One page
         // it won't record must not stop the rest of the history, or bookmarks.
@@ -186,16 +187,18 @@ export class HistoryCollection implements Collection {
   }
 
   /** Records the remote visit times and adds the ones the browser lacks (within the window). */
-  private async applyVisits(id: string, rec: HistoryRecord, cutoff: number): Promise<void> {
-    await this.deps.store.putMirror(id, rec.visits);
+  private async applyVisits(id: string, rec: HistoryRecord, cutoff: number, removedAt?: number): Promise<void> {
+    // A deletion made here and not yet uploaded covers the other devices' visits too.
+    const visits = removedAt === undefined ? rec.visits : rec.visits.filter((t) => t > removedAt + DELETION_SKEW_MS);
+    await this.deps.store.putMirror(id, visits);
     const local = await localVisits(this.deps.history, rec.url);
     if (this.deps.canSetVisitTime) {
-      const missing = rec.visits.filter((t) => t >= cutoff && !local.includes(t));
+      const missing = visits.filter((t) => t >= cutoff && !local.includes(t));
       for (const visitTime of missing) {
         this.deps.guard.expect(rec.url);
         await this.deps.history.addUrl({ url: rec.url, title: rec.title, visitTime });
       }
-    } else if (local.length === 0 && rec.visits.some((t) => t >= cutoff)) {
+    } else if (local.length === 0 && visits.some((t) => t >= cutoff)) {
       const standIn = { url: rec.url, title: rec.title, visits: [] };
       await this.deps.store.putUnfinished(id, standIn);
       await this.finish(id, standIn);

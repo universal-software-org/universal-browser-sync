@@ -480,6 +480,20 @@ describe('history deletions and interruptions', () => {
   /** Well after any deletion made while the test runs. */
   const later = NOW + 20 * MIN;
 
+  it('does not bring a deleted visit back when another device visited before the deletion was sent', async () => {
+    const { a, b } = await twoDevices('firefox', 'firefox');
+    await a.visit(url, before);
+    await a.sync();
+    await b.sync();
+
+    await a.remove(url);
+    await b.visit(url, later);
+    await b.sync();
+    for (const p of [a, b, a]) await p.sync();
+
+    for (const p of [a, b]) expect(p.history.visits.get(url)).toEqual([later]);
+  });
+
   it('does not add a page to Chrome whose visits are older than its window', async () => {
     const da = await signupDevice();
     const a = browserDevice(da, 'firefox', 'a', da.client, 365 * DAY);
