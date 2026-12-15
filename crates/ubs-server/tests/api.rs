@@ -270,6 +270,7 @@ macro_rules! scenarios {
 scenarios!(
     signup_login_and_unlock,
     hostile_bodies,
+    usage_matches_what_is_stored,
     tokens_name_the_cell,
     accounts_move,
     servers_share_a_remote_store,
@@ -4475,4 +4476,105 @@ async fn hostile_bodies(dbs: &Databases) {
     }
     // Still serving.
     a.client.usage().await.unwrap();
+}
+
+/// Random uploads, tombstones, collection deletions, files and waiting blobs: after each step the
+/// account's usage is what its records and blobs cost, no more and no less.
+async fn usage_matches_what_is_stored(dbs: &Databases) {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    let srv = TestServer::new(dbs).await;
+    let login = "usage@example.com";
+    let a = srv.signup(login).await;
+    let b = srv.login(login).await;
+    let cases: usize = std::env::var("UBS_FUZZ_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let seed = std::env::var("UBS_FUZZ_SEED").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
+    println!("UBS_FUZZ_SEED={seed}");
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::from_seed(RngAlgorithm::ChaCha, &sha2::Sha256::digest(seed.as_bytes())),
+    );
+    // (what to do, which record or collection, how big)
+    let step = (0u8..6, 0usize..6, 0usize..3000);
+    let mut waiting: Vec<String> = Vec::new();
+    let (mut did_files, mut did_records) = (0, 0);
+    for _ in 0..cases * 5 {
+        let (what, n, size) = step.new_tree(&mut runner).unwrap().current();
+        let collection = if n % 2 == 0 { "history" } else { "tabs" };
+        match what {
+            0 | 1 => {
+                let data = "x".repeat(size);
+                did_records += a
+                    .push(collection, &[rec(&format!("r{n}"), &data)], None)
+                    .await
+                    .is_ok() as i32;
+            }
+            2 => {
+                let _ = a.push(collection, &[(format!("r{n}"), None)], None).await;
+            }
+            3 => {
+                let _ = a.client.delete_collection(collection).await;
+            }
+            4 => {
+                let data = vec![7u8; size];
+                did_files += a
+                    .send_file(
+                        &b.device_id,
+                        "f.bin",
+                        "application/octet-stream",
+                        size as u64,
+                        &data[..],
+                        "laptop",
+                    )
+                    .await
+                    .is_ok() as i32;
+            }
+            _ => {
+                if waiting.len() > 3 || (size % 2 == 0 && !waiting.is_empty()) {
+                    let id = waiting.remove(n % waiting.len());
+                    a.client.delete_blob(&id).await.unwrap();
+                } else if let Ok(created) = a.client.create_blob(&b.device_id, size as u64).await {
+                    waiting.push(created.id);
+                }
+            }
+        }
+        assert_usage_is_stored(&srv.db, login).await;
+    }
+    for id in waiting {
+        a.client.delete_blob(&id).await.unwrap();
+    }
+    for c in ["history", "tabs"] {
+        a.client.delete_collection(c).await.unwrap();
+    }
+    assert_usage_is_stored(&srv.db, login).await;
+    let (files, held): (i64, i64) =
+        sqlx::query_as("SELECT count(*), coalesce(sum(cost), 0) FROM blobs")
+            .fetch_one(&srv.db)
+            .await
+            .unwrap();
+    // Only the files that were sent whole are left (nobody took them), and they hold all the usage.
+    assert_eq!(used_bytes(&srv.db, login).await, held, "{files} files left");
+    assert!(did_files > 0 && did_records > 0, "the steps did something");
+}
+
+async fn assert_usage_is_stored(db: &SqlitePool, login: &str) {
+    let records: i64 =
+        sqlx::query_scalar("SELECT coalesce(sum(length(payload) + $1), 0) FROM records")
+            .bind(ubs_server::RECORD_OVERHEAD_BYTES)
+            .fetch_one(db)
+            .await
+            .unwrap();
+    let blobs: i64 = sqlx::query_scalar("SELECT coalesce(sum(cost), 0) FROM blobs")
+        .fetch_one(db)
+        .await
+        .unwrap();
+    assert_eq!(
+        used_bytes(db, login).await,
+        records + blobs,
+        "usage is what the records and blobs cost"
+    );
 }
