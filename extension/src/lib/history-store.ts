@@ -50,6 +50,9 @@ export interface HistoryStore {
   /** Empties the queue, for when history sync is switched off. */
   clearQueue(): Promise<void>;
   countDirty(): Promise<number>;
+  getDeleted(id: string): Promise<number | undefined>;
+  /** Remembers a deletion; an earlier one never replaces a later one. */
+  putDeleted(id: string, at: number): Promise<void>;
   getSynthetic(id: string): Promise<number[]>;
   addSynthetic(id: string, times: number[]): Promise<void>;
   /** Noted before a change that would lose visits if the extension stopped partway. */
@@ -142,9 +145,18 @@ export function createHistoryStore(dbName = DEFAULT_NAME, sealer: QueueSealer = 
     async clearQueue() {
       await (await db()).clear('historyDirty');
       await (await db()).clear('historyUnfinished');
+      await (await db()).clear('historyDeleted');
     },
     async countDirty() {
       return (await db()).count('historyDirty');
+    },
+    async getDeleted(id) {
+      return (await db()).get('historyDeleted', id);
+    },
+    async putDeleted(id, at) {
+      const tx = (await db()).transaction('historyDeleted', 'readwrite');
+      await tx.store.put(Math.max(at, (await tx.store.get(id)) ?? 0), id);
+      await tx.done;
     },
     async getSynthetic(id) {
       return (await (await db()).get('historySynthetic', id)) ?? [];

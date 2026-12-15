@@ -8,8 +8,9 @@
 // added there at most once per URL, just to make it known to the address bar.
 // Firefox replays each remote visit at its real time.
 //
-// Deletions travel as encrypted records with `deleted: true` (not server
-// tombstones), so receivers learn which URL to delete.
+// Deletions travel as encrypted records with `deletedAt` (not server tombstones), so receivers
+// learn which URL to delete. Visits made since are listed beside it, and every later upload keeps
+// it, so a device that missed the deletion still applies it.
 import { HISTORY_TITLE_MAX } from '@/lib/limits';
 import type { DirtyHistoryEntry, HistoryStore, UnfinishedHistory } from '@/lib/history-store';
 import type { QueueOpener } from '@/lib/history-queue-key';
@@ -39,10 +40,9 @@ const MAX_OUTGOING = 2000;
 export interface HistoryRecord {
   url: string;
   title: string;
-  /** Visit times in ms, newest first. */
+  /** Visit times in ms, newest first. None if the page was deleted and not visited since. */
   visits: number[];
-  deleted?: true;
-  /** When it was deleted (ms); visits after that survive the deletion. */
+  /** When it was last deleted (ms): earlier visits not listed here are to be removed. */
   deletedAt?: number;
 }
 
@@ -103,7 +103,7 @@ export class HistoryCollection implements Collection {
   readonly name = 'history';
   readonly schema = HISTORY_SCHEMA;
   /** record ID -> dirty entry and visits for the batch being uploaded. */
-  private pending = new Map<string, { entry: DirtyHistoryEntry; visits: number[] }>();
+  private pending = new Map<string, { entry: DirtyHistoryEntry; visits: number[]; deletedAt?: number }>();
 
   constructor(private readonly deps: HistoryDeps) {}
 
@@ -120,13 +120,14 @@ export class HistoryCollection implements Collection {
     const removals = await this.deps.store.removals(this.deps.opener);
     await this.finishInterrupted(removals);
     for (const r of records) {
+      // A server tombstone carries no URL, so there is nothing to do with one.
       const rec = r.deleted || r.schema !== HISTORY_SCHEMA ? null : parseHistoryRecord(r.data);
       // The ID must match the URL, or another client is confused (or hostile).
       if (!rec || this.deps.recordId(rec.url) !== r.id) continue;
 
       try {
-        if (rec.deleted) await this.applyDeletion(r.id, rec);
-        else await this.applyVisits(r.id, rec, cutoff, removals.get(rec.url));
+        if (rec.deletedAt !== undefined) await this.applyDeletion(r.id, rec, rec.deletedAt);
+        await this.applyVisits(r.id, rec, cutoff, removals.get(rec.url));
       } catch (err) {
         // The browser refuses some URLs (internal schemes, odd times). One page
         // it won't record must not stop the rest of the history, or bookmarks.
@@ -137,19 +138,26 @@ export class HistoryCollection implements Collection {
   }
 
   /**
-   * The browser can only delete a URL's whole history, so visits made since the deletion
-   * (here, or on a device that hadn't heard of it) are put back afterwards. The old ones
-   * must not come back with them. Visits just after the deletion count as part of it,
-   * since the two devices' clocks may differ. Chrome's stand-in visits are not real ones.
+   * Removes the visits a deletion covers: those made before it that the record doesn't list. Visits
+   * just after the deletion count as part of it, since the two devices' clocks may differ. The
+   * browser can only delete a URL's whole history, so the other visits are put back afterwards.
+   * Chrome's stand-in visits are not real ones.
    */
-  private async applyDeletion(id: string, rec: HistoryRecord): Promise<void> {
-    await this.deps.store.deleteMirror(id);
+  private async applyDeletion(id: string, rec: HistoryRecord, deletedAt: number): Promise<void> {
+    await this.deps.store.putDeleted(id, deletedAt);
     const synthetic = new Set(await this.deps.store.getSynthetic(id));
     const held = (await this.unfinished()).get(id)?.visits ?? [];
-    const newer = mergeVisits(await localVisits(this.deps.history, rec.url), held).filter(
-      (t) => !synthetic.has(t) && t > (rec.deletedAt ?? 0) + DELETION_SKEW_MS,
-    );
-    const putBack = newer.length > 0 ? { url: rec.url, visits: newer, at: this.now() } : null;
+    const local = await localVisits(this.deps.history, rec.url);
+    const real = mergeVisits(local, held).filter((t) => !synthetic.has(t));
+    const listed = new Set(rec.visits);
+    const keep = real.filter((t) => listed.has(t) || t > deletedAt + DELETION_SKEW_MS);
+    // With nothing left of the page, a stand-in for it goes too.
+    const gone = keep.length === 0 && rec.visits.length === 0 && local.length > 0;
+    if (keep.length === real.length && !gone) return;
+
+    // Chrome puts nothing back at its old time; what the server lacks is held for upload instead.
+    const visits = this.deps.canSetVisitTime ? keep : keep.filter((t) => !listed.has(t));
+    const putBack = keep.length > 0 ? { url: rec.url, visits, at: this.now() } : null;
     if (putBack) await this.deps.store.putUnfinished(id, putBack);
     else await this.deps.store.deleteUnfinished(id);
     this.deps.guard.expect(rec.url);
@@ -236,38 +244,34 @@ export class HistoryCollection implements Collection {
     const unfinished = await this.unfinished();
     for (const entry of await this.deps.store.dirty(MAX_OUTGOING, this.deps.opener)) {
       const id = this.deps.recordId(entry.url);
-      if (entry.removed) {
-        const record: HistoryRecord = {
-          url: entry.url,
-          title: '',
-          visits: [],
-          deleted: true,
-          deletedAt: entry.removedAt ?? this.now(),
-        };
-        this.pending.set(id, { entry, visits: [] });
-        out.push({ id, data: record, ttlSecs: this.windowMs / 1000 });
-        continue;
-      }
       const remote = (await this.deps.store.getMirror(id)) ?? [];
       const synthetic = new Set(await this.deps.store.getSynthetic(id));
       const local = (await localVisits(this.deps.history, entry.url)).filter((t) => !synthetic.has(t));
-      // Deleted and then visited again: what was known from before the deletion stays deleted.
+
+      // A deletion made here, even one followed by a new visit, ends what was known before it.
       const { removedAt } = entry;
       const known = mergeVisits(unfinished.get(id)?.visits ?? [], remote).filter(
         (t) => removedAt === undefined || t > removedAt + DELETION_SKEW_MS,
       );
       const visits = mergeVisits(local, known).filter((t) => t >= cutoff);
-      if (visits.length === 0 || sameVisits(visits, remote)) {
+
+      const carried = await this.deps.store.getDeleted(id);
+      const isNew = removedAt !== undefined && removedAt > (carried ?? 0);
+      // A deletion older than the window has nothing left to remove, so it is dropped.
+      const deletedAt = isNew ? removedAt : carried !== undefined && carried >= cutoff ? carried : undefined;
+
+      if (!isNew && (visits.length === 0 || sameVisits(visits, remote))) {
         await this.deps.store.deleteUnfinished(id);
         nothingToSend.push(entry);
         continue;
       }
       const record: HistoryRecord = {
         url: entry.url,
-        title: (entry.title || entry.url).slice(0, HISTORY_TITLE_MAX),
+        title: visits.length === 0 ? '' : (entry.title || entry.url).slice(0, HISTORY_TITLE_MAX),
         visits,
+        ...(deletedAt !== undefined && { deletedAt }),
       };
-      this.pending.set(id, { entry, visits });
+      this.pending.set(id, { entry, visits, deletedAt });
       // A flat window from upload time. Tying it to the newest visit would let the server
       // read each page's last-visit time off the (plaintext) expiry.
       out.push({ id, data: record, ttlSecs: this.windowMs / 1000 });
@@ -288,6 +292,7 @@ export class HistoryCollection implements Collection {
       if (!p) continue;
       if (p.visits.length > 0) await this.deps.store.putMirror(r.id, p.visits);
       else await this.deps.store.deleteMirror(r.id);
+      if (p.deletedAt !== undefined) await this.deps.store.putDeleted(r.id, p.deletedAt);
       await this.deps.store.deleteUnfinished(r.id);
       done.push(p.entry);
     }
@@ -313,17 +318,19 @@ export function parseHistoryRecord(data: unknown): HistoryRecord | null {
   if (typeof data !== 'object' || data === null) return null;
   const d = data as Record<string, unknown>;
   if (typeof d.url !== 'string' || !isSyncableUrl(d.url)) return null;
-  if (d.deleted === true) {
-    const deletedAt = typeof d.deletedAt === 'number' && Number.isFinite(d.deletedAt) ? d.deletedAt : 0;
-    return { url: d.url, title: '', visits: [], deleted: true, deletedAt };
-  }
   if (!Array.isArray(d.visits)) return null;
   const visits = mergeVisits(
     d.visits.filter((t): t is number => typeof t === 'number' && Number.isFinite(t) && t > 0).map(Math.round),
     [],
   );
-  if (visits.length === 0) return null;
-  return { url: d.url, title: typeof d.title === 'string' ? d.title.slice(0, HISTORY_TITLE_MAX) : d.url, visits };
+  const deletedAt = typeof d.deletedAt === 'number' && Number.isFinite(d.deletedAt) && d.deletedAt > 0;
+  if (visits.length === 0 && !deletedAt) return null;
+  return {
+    url: d.url,
+    title: typeof d.title === 'string' ? d.title.slice(0, HISTORY_TITLE_MAX) : d.url,
+    visits,
+    ...(deletedAt && { deletedAt: d.deletedAt as number }),
+  };
 }
 
 /** Records local history changes for the next sync. */

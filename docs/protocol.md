@@ -131,7 +131,7 @@ in that pass as deleted.
 | Name | Record ID | Payload (JSON, then encrypted) |
 |---|---|---|
 | `tabs` | device ID | `{deviceId, deviceName, browser, updated, windows: [[{url, title, favIconUrl?, pinned}]]}`; expires after 21 days |
-| `history` | HMAC of URL | `{url, title, visits: [ms, newest first, ≤20]}` or `{url, deleted: true}`; expires a sync window after it was uploaded: `retention_days` (90 by default), at most 90 days from Chrome, which can't backdate visits |
+| `history` | HMAC of URL | `{url, title, visits: [ms, newest first, ≤20], deletedAt?}`, where `deletedAt` removes the visits from before it that aren't listed, and no visits means the page was deleted; expires a sync window after it was uploaded: `retention_days` (90 by default), at most 90 days from Chrome, which can't backdate visits |
 | `bookmarks` | GUID or root name | `{type: "folder", parentId, title, children}`, `{type: "bookmark", parentId, title, url}` or `{type: "separator", parentId}`; roots have `parentId: "places"` |
 
 Receivers validate every payload and ignore what they cannot use. Only

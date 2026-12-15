@@ -21,6 +21,8 @@ export interface UbsDb extends DBSchema {
   /** Visit times (ms) that exist locally only because sync added them at sync
    *  time (Chrome cannot backdate visits); never uploaded. Keyed by record ID. */
   historySynthetic: { key: string; value: number[] };
+  /** When each page was last deleted (ms), as its record says; carried into later uploads. */
+  historyDeleted: { key: string; value: number };
   /** Changes to the browser's history that sync has begun and not finished, and visits Chrome can't
    *  hold that are still to be uploaded (a sealed `UnfinishedHistory`). Keyed by record ID. */
   historyUnfinished: { key: string; value: SealedEntry };
@@ -39,6 +41,7 @@ const STORES = [
   'historyDirty',
   'historySynthetic',
   'historyUnfinished',
+  'historyDeleted',
   'bookmarkMap',
   'bookmarkProvisional',
   'bookmarkMirror',
@@ -55,7 +58,7 @@ export function openUbsDb(name = DEFAULT_NAME): Promise<IDBPDatabase<UbsDb>> {
   if (db) return db;
   // Pre-release, so there are no migrations: a change to what a store holds starts over from an
   // empty database (raise `OLDEST_KEPT`). A new store is simply added. The version only goes up.
-  db = openDB<UbsDb>(name, 6, {
+  db = openDB<UbsDb>(name, 7, {
     upgrade(database, oldVersion) {
       if (oldVersion < OLDEST_KEPT) {
         for (const store of [...database.objectStoreNames]) database.deleteObjectStore(store);

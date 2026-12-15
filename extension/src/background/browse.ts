@@ -329,7 +329,7 @@ async function loadHistoryPage(api: Api, key: AccountKey, previous: HistoryState
     const seen = new Set(previous?.seen);
     for (const r of decryptRecords(keys, page.records).incoming) {
       const record = r.deleted || r.schema !== HISTORY_SCHEMA ? null : parseHistoryRecord(r.data);
-      if (!record || record.deleted || seen.has(r.id)) continue;
+      if (!record || record.visits.length === 0 || seen.has(r.id)) continue;
       seen.add(r.id);
       entries.push({ id: r.id, item: historyItem(record, r.modified) });
     }
@@ -367,7 +367,7 @@ async function updateHistory(api: Api, key: AccountKey, state: HistoryState): Pr
   // Oldest change first, so each goes on top of the ones before it.
   for (const r of changes) {
     const record = r.deleted || r.schema !== HISTORY_SCHEMA ? null : parseHistoryRecord(r.data);
-    if (record && !record.deleted) entries.unshift({ id: r.id, item: historyItem(record, r.modified) });
+    if (record && record.visits.length > 0) entries.unshift({ id: r.id, item: historyItem(record, r.modified) });
   }
   return {
     entries,

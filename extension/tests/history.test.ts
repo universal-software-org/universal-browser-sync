@@ -326,7 +326,9 @@ describe('parseHistoryRecord', () => {
   });
 
   it('accepts deletions carrying the URL', () => {
-    expect(parseHistoryRecord({ url: 'https://a.example/', deleted: true })).toMatchObject({ deleted: true });
+    expect(parseHistoryRecord({ url: 'https://a.example/', visits: [], deletedAt: 1 })).toMatchObject({
+      deletedAt: 1,
+    });
   });
 });
 
@@ -481,5 +483,51 @@ describe('history deletions and interruptions', () => {
     for (const p of [b, a]) await p.sync();
 
     expect(a.history.visits.get(url)?.toSorted()).toEqual([before, clock + MIN]);
+  });
+
+  it('deletes on a device that syncs only after the page has been visited again', async () => {
+    const da = await signupDevice();
+    const [a, b, c] = [da, await addDevice(da), await addDevice(da)].map((d, i) => profile(d, 'firefox', `d${i}`));
+    await a!.visit(url, before);
+    for (const p of [a!, b!, c!]) await p.sync();
+
+    await a!.remove(url);
+    await a!.sync();
+    await b!.sync();
+    await b!.visit(url, later);
+    await b!.sync();
+    await c!.sync();
+
+    expect(c!.history.visits.get(url)).toEqual([later]);
+  });
+
+  it('sends a deletion made just before the page was visited again', async () => {
+    const { a, b } = await twoDevices('firefox', 'firefox');
+    await a.visit(url, before);
+    await a.sync();
+    await b.sync();
+
+    await a.remove(url);
+    await a.visit(url, later);
+    await a.sync();
+    await b.sync();
+
+    expect(b.history.visits.get(url)).toEqual([later]);
+  });
+
+  it("keeps another device's later visit on the server when the deletion is uploaded", async () => {
+    const da = await signupDevice();
+    const [a, b, c] = [da, await addDevice(da), await addDevice(da)].map((d, i) => profile(d, 'firefox', `d${i}`));
+    await a!.visit(url, before);
+    await a!.sync();
+    await b!.sync();
+
+    await a!.remove(url);
+    await b!.visit(url, later);
+    await b!.sync();
+    await a!.sync();
+    await c!.sync();
+
+    expect(c!.history.visits.get(url)).toEqual([later]);
   });
 });

@@ -1,15 +1,10 @@
 // Property tests for history sync: random devices visit and delete a few pages, sync in random order
 // and are stopped partway through syncs, against the real server. The test reads what crosses the
-// server, so it knows which deletions each device has received. It checks that:
+// server. It checks that:
 // - no device uploads a visit nobody made (such as Chrome's stand-ins);
-// - no device that has applied a deletion brings back what it covered;
-// - no visit that nobody deleted is lost;
+// - the server's record never forgets a deletion, nor drops a visit made after one;
+// - every device ends up without the deleted visits, and with all the others;
 // - syncing settles.
-//
-// One record per page has limits that the checks allow for. A visit made after a deletion replaces
-// the deletion on the server, so a device that never received it can bring old visits back
-// ("revived"). And a deletion uploaded over visits made after it leaves them only on the devices that
-// already had them ("stranded").
 //
 // UBS_PROPERTY_RUNS sets how many cases run (default 20). A failure prints a seed and path;
 // replay it with UBS_PROPERTY_SEED and UBS_PROPERTY_PATH.
@@ -106,55 +101,24 @@ interface Deletion {
 class Oracle {
   readonly made = new Map<string, Set<number>>(URLS.map((u) => [u, new Set()]));
   readonly deletions: Deletion[] = [];
-  /** Per device, the latest deletion of each URL it made or received. */
-  readonly knows: Array<Map<string, number>>;
-  /** Per device, deletions downloaded by the running sync, which may not have applied them yet. */
-  private readonly pending: Deletion[][];
   private readonly server = new Map<string, HistoryRecord>();
-  readonly revived = new Set<number>();
-  readonly stranded = new Set<number>();
 
-  constructor(devices: number) {
-    this.knows = Array.from({ length: devices }, () => new Map());
-    this.pending = Array.from({ length: devices }, () => []);
-  }
-
-  learn(d: number, url: string, at: number): void {
-    this.knows[d]!.set(url, Math.max(at, this.knows[d]!.get(url) ?? 0));
-  }
-
-  downloaded(d: number, url: string, at: number): void {
-    this.pending[d]!.push({ url, at });
-  }
-
-  /** The sync got as far as uploading or finishing, so it applied what it downloaded. */
-  applied(d: number): void {
-    for (const { url, at } of this.pending[d]!.splice(0)) this.learn(d, url, at);
-  }
-
-  /** The sync was stopped. If its deletions are replaced on the server before the next one, the
-   *  device never applies them: as good as not received. */
-  stopped(d: number): void {
-    this.pending[d] = [];
-  }
-
-  /** Whether a visit is one that a deletion this device knows of covers. */
-  covered(d: number, url: string, visit: number): boolean {
-    const at = this.knows[d]!.get(url);
-    return at !== undefined && visit <= at + SKEW && !this.revived.has(visit);
+  deleted(url: string, visit: number): boolean {
+    return this.deletions.some((x) => x.url === url && visit <= x.at + SKEW);
   }
 
   uploaded(d: number, record: HistoryRecord): void {
-    const before = this.server.get(record.url);
-    this.server.set(record.url, record);
-    if (record.deleted) {
-      for (const t of before?.visits ?? []) if (t > record.deletedAt! + SKEW) this.stranded.add(t);
-      return;
+    const { url, visits, deletedAt = 0 } = record;
+    const before = this.server.get(url);
+    this.server.set(url, record);
+    expect(deletedAt, `device ${d} forgot a deletion of ${url}`).toBeGreaterThanOrEqual(before?.deletedAt ?? 0);
+    const covered = (t: number) => deletedAt > 0 && t <= deletedAt + SKEW;
+    for (const t of visits) {
+      expect(this.made.get(url), `device ${d} uploaded a visit to ${url} nobody made`).toContain(t);
+      expect(covered(t), `device ${d} uploaded a deleted visit to ${url}`).toBe(false);
     }
-    for (const t of record.visits) {
-      expect(this.made.get(record.url), `device ${d} uploaded a visit to ${record.url} nobody made`).toContain(t);
-      expect(this.covered(d, record.url, t), `device ${d} uploaded a deleted visit to ${record.url}`).toBe(false);
-      if (this.deletions.some((x) => x.url === record.url && t <= x.at + SKEW)) this.revived.add(t);
+    for (const t of before?.visits ?? []) {
+      if (!covered(t)) expect(visits, `device ${d} dropped a visit to ${url} from the server`).toContain(t);
     }
   }
 }
@@ -170,23 +134,13 @@ function watched(device: TestDevice, d: number, oracle: Oracle, call: <T>(c: Cal
     }
   };
   const api: RecordApi = {
-    getRecords: (collection, query) =>
-      call('getRecords', async () => {
-        const page = await device.client.getRecords(collection, query);
-        for (const r of page.records) {
-          const record = read(r.id, r.schema, r.payload);
-          if (record.deleted) oracle.downloaded(d, record.url, record.deletedAt!);
-        }
-        return page;
-      }),
-    uploadRecords: (collection, records, since) => {
-      oracle.applied(d);
-      return call('uploadRecords', async () => {
+    getRecords: (collection, query) => call('getRecords', () => device.client.getRecords(collection, query)),
+    uploadRecords: (collection, records, since) =>
+      call('uploadRecords', async () => {
         const result = await device.client.uploadRecords(collection, records, since);
         for (const r of records) oracle.uploaded(d, read(r.id, r.schema, r.payload));
         return result;
-      });
-    },
+      }),
   };
   return api;
 }
@@ -215,20 +169,13 @@ function simulated(device: TestDevice, d: number, kind: Kind, oracle: Oracle) {
     history,
     /** The person deletes a page, not the extension. */
     delete: (url: string) => deleteUrl({ url }),
-    async sync() {
-      const result = await profile.sync();
-      oracle.applied(d);
-      return result;
-    },
+    sync: () => profile.sync(),
     async syncStoppedAt(at: Call, nth: number, performed: boolean): Promise<void> {
       let stop!: () => void;
       const stopped = new Promise<true>((resolve) => (stop = () => resolve(true)));
       plan = { call: at, left: nth, performed, stop };
       const sync = profile.sync().then(() => false);
-      if (await Promise.race([sync, stopped])) {
-        profile.restart();
-        oracle.stopped(d);
-      } else oracle.applied(d);
+      if (await Promise.race([sync, stopped])) profile.restart();
       plan = null;
     },
   };
@@ -242,7 +189,7 @@ async function run(s: Scenario): Promise<void> {
 
   const first = await signupDevice();
   const accounts = [first, ...(await Promise.all(s.kinds.slice(1).map(() => addDevice(first))))];
-  const oracle = new Oracle(accounts.length);
+  const oracle = new Oracle();
   const profiles = accounts.map((a, d) => simulated(a, d, s.kinds[d]!, oracle));
 
   for (const step of s.steps) {
@@ -257,7 +204,6 @@ async function run(s: Scenario): Promise<void> {
       // A browser only offers to delete pages it has.
       if (!p.history.visits.has(url)) continue;
       oracle.deletions.push({ url, at: clock });
-      oracle.learn(step.d, url, clock);
       await p.delete(url);
     } else if (step.k === 'sync') await p.sync();
     else await p.syncStoppedAt(step.call, step.nth, step.performed);
@@ -278,22 +224,19 @@ async function run(s: Scenario): Promise<void> {
   for (const [d, p] of profiles.entries()) {
     for (const url of URLS) {
       const held = p.history.visits.get(url) ?? [];
-      // Chrome also holds stand-ins, stamped when it was told of the page.
-      for (const t of held.filter((t) => oracle.made.get(url)!.has(t))) {
-        expect(oracle.covered(d, url, t), `device ${d} still holds a deleted visit to ${url}`).toBe(false);
-      }
-      const made = [...oracle.made.get(url)!];
-      // Once all its visits are deleted, a page is gone, stand-ins included.
-      if (made.every((t) => oracle.covered(d, url, t))) {
-        expect(held, `device ${d} still has ${url}, all of whose visits were deleted`).toEqual([]);
-      }
-      for (const t of made) {
-        if (oracle.stranded.has(t) || oracle.deletions.some((x) => x.url === url && t <= x.at + SKEW)) continue;
-        if (p.kind === 'firefox') {
-          expect(held, `device ${d} lost a visit to ${url}, which no deletion covers`).toContain(t);
-        } else {
-          expect(held.length, `device ${d} lost ${url}, which no deletion covers`).toBeGreaterThan(0);
-        }
+      const made = oracle.made.get(url)!;
+      const surviving = [...made].filter((t) => !oracle.deleted(url, t));
+      const message = `device ${d}, visits to ${url}`;
+      if (p.kind === 'firefox') expect(held.toSorted(), message).toEqual(surviving);
+      else {
+        // Chrome also holds stand-ins, and can't have others' visits at their times.
+        expect(
+          held.filter((t) => made.has(t) && oracle.deleted(url, t)),
+          message,
+        ).toEqual([]);
+        expect(held.length > 0, `device ${d} should ${surviving.length ? '' : 'not '}have ${url}`).toBe(
+          surviving.length > 0,
+        );
       }
     }
   }
