@@ -73,6 +73,55 @@ const anyJson = fc.oneof(
   fc.constant(undefined),
 );
 
+/** Text the fields would hold in a record that is mostly well formed, with hostile values mixed in. */
+const jsonString = (arb: fc.Arbitrary<string>) => arb.map((v) => JSON.stringify(v));
+const usualUrl = jsonString(
+  fc.oneof(
+    fc.constantFrom(
+      'https://example.com/',
+      'http://a.b/c?d=1',
+      'ftp://h/f',
+      'javascript:alert(1)',
+      'chrome://x',
+      'HTTP://A.B/',
+    ),
+    fc.string({ maxLength: 40 }).map((p) => `https://x.example/${p}`),
+    fc.string({ minLength: 4100, maxLength: 4200 }).map((p) => `https://x.example/${p}`),
+  ),
+);
+/** Usually `good`, now and then `bad`: a record that is wrong in every field is rejected at the first. */
+const mostly = (good: fc.Arbitrary<string>, bad: fc.Arbitrary<string> = hostileText) =>
+  fc.oneof({ weight: 9, arbitrary: good }, { weight: 1, arbitrary: bad });
+const shortId = mostly(jsonString(fc.string({ minLength: 1, maxLength: 60 })));
+const oneOf = (...parts: string[]) => mostly(fc.constantFrom(...parts.map((p) => JSON.stringify(p))));
+/** A JSON object built from fields that each come as JSON text; some fields may be left out. */
+const record = (fields: Record<string, fc.Arbitrary<string>>) =>
+  fc
+    .tuple(
+      ...Object.entries(fields).map(([key, arb]) =>
+        fc.option(arb, { nil: undefined, freq: 8 }).map((v) => [key, v] as const),
+      ),
+    )
+    .map(
+      (entries) =>
+        JSON.parse(
+          `{${entries
+            .filter(([, v]) => v !== undefined)
+            .map(([k, v]) => `${JSON.stringify(k)}:${v}`)
+            .join(',')}}`,
+        ) as unknown,
+    );
+
+/** How many generated cases each parser accepted: a rule that no accepted value ever reaches checks nothing. */
+const accepted: Record<string, number> = {};
+const reach = (name: string) => {
+  accepted[name] = (accepted[name] ?? 0) + 1;
+};
+const assertReached = (...names: string[]) => {
+  if (SEED === undefined)
+    for (const name of names) expect(accepted[name] ?? 0, `${name} was never accepted`).toBeGreaterThan(0);
+};
+
 const okUrl = (u: unknown, max: number) => typeof u === 'string' && /^https?:\/\//i.test(u) && u.length <= max;
 
 function noThrow(parse: (data: unknown) => unknown, inputs: fc.Arbitrary<unknown>) {
@@ -145,24 +194,47 @@ describe('parsers of server data', () => {
 
   it('bookmark records: never throw, never break their own rules', () => {
     fc.assert(
-      fc.property(fc.oneof(anyJson, objectOf(['type', 'parentId', 'title', 'url', 'children'])), (data) => {
-        const r = parseBookmarkRecord(data);
-        if (!r) return;
-        expect(r.parentId.length).toBeGreaterThan(0);
-        expect(r.parentId.length).toBeLessThanOrEqual(64);
-        if (r.type !== 'separator') expect(r.title.length).toBeLessThanOrEqual(1024);
-        if (r.type === 'bookmark') {
-          expect(/^(https?|ftp):/i.test(r.url) && r.url.length <= 8192).toBe(true);
-          expect(/^javascript:/i.test(r.url.trim())).toBe(false);
-        }
-        if (r.type === 'folder') {
-          expect(new Set(r.children).size).toBe(r.children.length);
-          for (const c of r.children) expect(c.length).toBeLessThanOrEqual(64);
-        }
-        expect(parseBookmarkRecord(JSON.parse(JSON.stringify(r)))).toEqual(r);
-      }),
+      fc.property(
+        fc.oneof(
+          anyJson,
+          objectOf(['type', 'parentId', 'title', 'url', 'children']),
+          record({
+            type: oneOf('folder', 'bookmark', 'separator'),
+            parentId: shortId,
+            title: fc.oneof(
+              jsonString(fc.string({ maxLength: 40 })),
+              jsonString(fc.string({ minLength: 1000, maxLength: 1100 })),
+              hostileText,
+            ),
+            url: usualUrl,
+            children: fc.oneof(
+              jsonString(fc.string()).map((v) => `[${v},${v}]`),
+              fc.constant('[]'),
+              hostileText,
+            ),
+          }),
+        ),
+        (data) => {
+          const r = parseBookmarkRecord(data);
+          if (!r) return;
+          reach(`bookmark ${r.type}`);
+          expect(r.parentId.length).toBeGreaterThan(0);
+          expect(r.parentId.length).toBeLessThanOrEqual(64);
+          if (r.type !== 'separator') expect(r.title.length).toBeLessThanOrEqual(1024);
+          if (r.type === 'bookmark') {
+            expect(/^(https?|ftp):/i.test(r.url) && r.url.length <= 8192).toBe(true);
+            expect(/^javascript:/i.test(r.url.trim())).toBe(false);
+          }
+          if (r.type === 'folder') {
+            expect(new Set(r.children).size).toBe(r.children.length);
+            for (const c of r.children) expect(c.length).toBeLessThanOrEqual(64);
+          }
+          expect(parseBookmarkRecord(JSON.parse(JSON.stringify(r)))).toEqual(r);
+        },
+      ),
       params,
     );
+    assertReached('bookmark folder', 'bookmark bookmark', 'bookmark separator');
   });
 
   it('commands: never throw, never break their own rules', () => {
@@ -183,23 +255,51 @@ describe('parsers of server data', () => {
       'status',
     ];
     fc.assert(
-      fc.property(fc.oneof(anyJson, objectOf(keys)), (data) => {
-        for (const c of [parseOpenTab(data, NOW), parseFile(data, NOW), parseReceipt(data, NOW)]) {
-          if (!c) continue;
-          expect(c.sent).toBeGreaterThanOrEqual(NOW - 15 * 24 * 3600 * 1000);
-          expect(c.sent).toBeLessThanOrEqual(NOW + 24 * 3600 * 1000);
-          expect(c.senderName.length).toBeLessThanOrEqual(64);
-          expect(c.id.length > 0 && c.id.length <= 64).toBe(true);
-          if (c.kind === 'openTab') expect(okUrl(c.url, 4096)).toBe(true);
-          if (c.kind === 'file') {
-            expect(Number.isSafeInteger(c.size) && c.size >= 0 && c.size <= 2 * 1024 ** 3).toBe(true);
-            expect(c.key.length).toBe(44);
-            expect(c.name.length > 0 && c.name.length <= 255).toBe(true);
+      fc.property(
+        fc.oneof(
+          anyJson,
+          objectOf(keys),
+          ...(['openTab', 'file', 'receipt'] as const).map((kind) =>
+            record({
+              kind: oneOf(kind),
+              id: shortId,
+              sent: mostly(
+                fc.integer({ min: NOW - 16 * 24 * 3600 * 1000, max: NOW + 2 * 24 * 3600 * 1000 }).map(String),
+              ),
+              senderDeviceId: shortId,
+              senderName: jsonString(fc.string({ maxLength: 100 })),
+              url: usualUrl,
+              title: hostileText,
+              blobId: shortId,
+              name: jsonString(fc.string({ minLength: 1, maxLength: 300 })),
+              size: mostly(fc.integer({ min: -2, max: 3 * 1024 ** 3 }).map(String)),
+              mime: hostileText,
+              key: oneOf('A'.repeat(44), 'A'.repeat(43)),
+              ref: shortId,
+              status: oneOf('opened', 'saved', 'refused', 'failed', 'received'),
+            }),
+          ),
+        ),
+        (data) => {
+          for (const c of [parseOpenTab(data, NOW), parseFile(data, NOW), parseReceipt(data, NOW)]) {
+            if (!c) continue;
+            reach(`command ${c.kind}`);
+            expect(c.sent).toBeGreaterThanOrEqual(NOW - 15 * 24 * 3600 * 1000);
+            expect(c.sent).toBeLessThanOrEqual(NOW + 24 * 3600 * 1000);
+            expect(c.senderName.length).toBeLessThanOrEqual(64);
+            expect(c.id.length > 0 && c.id.length <= 64).toBe(true);
+            if (c.kind === 'openTab') expect(okUrl(c.url, 4096)).toBe(true);
+            if (c.kind === 'file') {
+              expect(Number.isSafeInteger(c.size) && c.size >= 0 && c.size <= 2 * 1024 ** 3).toBe(true);
+              expect(c.key.length).toBe(44);
+              expect(c.name.length > 0 && c.name.length <= 255).toBe(true);
+            }
           }
-        }
-      }),
+        },
+      ),
       params,
     );
+    assertReached('command openTab', 'command file', 'command receipt');
   });
 
   it('a file name from another device always becomes a plain name', () => {
@@ -218,7 +318,28 @@ describe('parsers of server data', () => {
   });
 
   it('device details: only names and browsers we know', () => {
-    noThrow(isDeviceMeta, fc.oneof(anyJson, objectOf(['name', 'browser', 'files', 'login'])));
+    fc.assert(
+      fc.property(
+        fc.oneof(
+          anyJson,
+          objectOf(['name', 'browser', 'files', 'login']),
+          record({
+            name: mostly(jsonString(fc.string({ maxLength: 140 }))),
+            browser: oneOf('firefox', 'chrome', 'other', 'safari'),
+            files: mostly(fc.constantFrom('true', 'false'), hostileText),
+          }),
+        ),
+        (data) => {
+          if (!isDeviceMeta(data)) return;
+          reach('device details');
+          expect(['firefox', 'chrome', 'other']).toContain(data.browser);
+          expect(data.name.length > 0 && data.name.length <= 128).toBe(true);
+          expect(data.files === undefined || typeof data.files === 'boolean').toBe(true);
+        },
+      ),
+      params,
+    );
+    assertReached('device details');
   });
 
   it('decoding a payload: any bytes either decode or throw an Error the caller catches', () => {
