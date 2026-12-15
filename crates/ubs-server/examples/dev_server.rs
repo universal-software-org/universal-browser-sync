@@ -54,10 +54,16 @@ async fn main() -> anyhow::Result<()> {
     let store = Store::connect(&database, env("UBS_DB_READERS").unwrap_or(8)).await?;
     println!("UBS_DEV_DATABASE {}", database.display());
 
+    let server_secret = b"dev-only-secret-dev-only-secret-dev".to_vec();
     let settings = Settings {
         cell: std::env::var("UBS_DEV_CELL").unwrap_or_else(|_| ubs_proto::cell::DEFAULT.into()),
-        server_secret: b"dev-only-secret-dev-only-secret-dev".to_vec(),
-        registration: Registration::Open,
+        server_secret: server_secret.clone(),
+        // UBS_DEV_INVITE_CODE makes sign-up need that (reusable) code.
+        registration: if std::env::var("UBS_DEV_INVITE_CODE").is_ok() {
+            Registration::Invite
+        } else {
+            Registration::Open
+        },
         // Tests sign up many accounts quickly from one address.
         limits: Limits {
             rates: RateConfig {
@@ -80,7 +86,10 @@ async fn main() -> anyhow::Result<()> {
         },
         trust_proxy: false,
         metrics: env::<u16>("UBS_DEV_METRICS_PORT").is_some(),
-        invite_codes: vec![],
+        invite_codes: std::env::var("UBS_DEV_INVITE_CODE")
+            .into_iter()
+            .map(|code| ubs_server::admin::permanent_invite_hash(&server_secret, &code))
+            .collect::<anyhow::Result<_>>()?,
     };
     let state = AppState::new(store, settings);
     if let Some(port) = env::<u16>("UBS_DEV_METRICS_PORT") {

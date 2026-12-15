@@ -15,7 +15,7 @@ export interface DevServer {
   stop(): Promise<void>;
 }
 
-export async function startDevServer(): Promise<DevServer> {
+export async function startDevServer(extraEnv: Record<string, string> = {}): Promise<DevServer> {
   execFileSync(
     'cargo',
     ['build', '--release', '-q', '-p', 'ubs-server', '--example', 'dev_server', '-p', 'ubs-cli', '--bin', 'ubs'],
@@ -33,6 +33,7 @@ export async function startDevServer(): Promise<DevServer> {
       UBS_DEV_CELL: 'c7',
       UBS_DEV_ADMIN_PORT: '0',
       RUST_LOG: 'warn',
+      ...extraEnv,
     },
     stdio: ['ignore', 'pipe', 'inherit'],
   });

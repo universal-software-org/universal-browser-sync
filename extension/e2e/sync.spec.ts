@@ -12,7 +12,7 @@ import path from 'node:path';
 
 import qrcode from 'qrcode-generator';
 
-import { DEV_ADMIN_TOKEN, repoRoot } from '../tests/dev-server';
+import { DEV_ADMIN_TOKEN, repoRoot, startDevServer } from '../tests/dev-server';
 import { peakMemory, residentMiB, sha256 } from './measure';
 
 /** The extension API inside `page.evaluate` on an extension page. */
@@ -711,6 +711,38 @@ test('a tab sent from another device opens in the background and a notification 
   expect(activeUrls).toContain(popup.url());
   expect(activeUrls).not.toContain(sentUrl);
   await expect.poll(async () => (await notices()).length, { timeout: 10_000 }).toBeGreaterThan(0);
+});
+
+test('on a server that needs an invite, sign-up asks for the code and refuses a wrong one', async () => {
+  const invite = 'E2E-INVITE-CODE-0123456789';
+  const invited = await startDevServer({ UBS_DEV_INVITE_CODE: invite });
+  try {
+    const login = `e2e-invite-${Date.now()}@example.com`;
+    const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
+    const options = await context.newPage();
+    await options.goto(`chrome-extension://${new URL(worker.url()).host}/options.html`);
+    await options.getByRole('tab', { name: 'Create account' }).click();
+    await options.getByLabel('Server').fill(invited.url);
+    await options.getByLabel('Login (email or username)').fill(login);
+    await options.getByLabel('Passphrase', { exact: true }).fill(PASSPHRASE);
+    await options.getByLabel('Confirm passphrase').fill(PASSPHRASE);
+    await options.getByLabel('Name for this device').fill('E2E Chromium');
+    // The server says it needs one, so the field is required and says so.
+    const code = options.getByLabel('Invite code', { exact: true });
+    await expect(code).toBeVisible();
+    await code.fill('E2E-WRONG-CODE-0123456789');
+    await options.getByRole('button', { name: 'Create account' }).click();
+    await expect(options.getByRole('alert').filter({ hasText: /./ })).toBeVisible({ timeout: 15_000 });
+    await expect(options.locator('.recovery')).toHaveCount(0);
+
+    await code.fill(invite);
+    await options.getByRole('button', { name: 'Create account' }).click();
+    await expect(options.locator('.recovery')).toHaveText(/^([A-Z2-7]{4}-){13}[A-Z2-7]{4}$/, { timeout: 30_000 });
+    await options.getByRole('button', { name: 'I saved it' }).click();
+    await expect(options.getByText(`Signed in as ${login}`)).toBeVisible();
+  } finally {
+    await invited.stop();
+  }
 });
 
 test('files go both ways between Chromium and a CLI device, only to devices that accept them', async () => {
