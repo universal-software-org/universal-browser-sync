@@ -277,6 +277,7 @@ scenarios!(
     devices_match_a_model,
     passphrases_match_a_model,
     pushes_match_a_model,
+    pairing_channels_match_a_model,
     tokens_name_the_cell,
     accounts_move,
     servers_share_a_remote_store,
@@ -5322,4 +5323,184 @@ async fn pushes_match_a_model(dbs: &Databases) {
 async fn assert_silent_for(ws: &mut Ws, millis: u64) {
     let quiet = tokio::time::timeout(std::time::Duration::from_millis(millis), ws.next()).await;
     assert!(quiet.is_err(), "unexpected push message: {quiet:?}");
+}
+
+/// Pairing calls in any order, by the right and the wrong device, with the right and the wrong
+/// secrets and keys: each call works exactly when the channel is in a state that allows it, and
+/// the new device is only ever registered once the offering device approved a revealed key.
+async fn pairing_channels_match_a_model(dbs: &Databases) {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+    enum Phase {
+        Offered,
+        Joined,
+        Responded,
+        Revealed,
+        Completed,
+    }
+    let srv = TestServer::new(dbs).await;
+    let a = srv.signup("pairmodel@example.com").await;
+    let b = srv.login("pairmodel@example.com").await;
+    let cases: usize = std::env::var("UBS_FUZZ_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let seed = std::env::var("UBS_FUZZ_SEED").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
+    println!("UBS_FUZZ_SEED={seed}");
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::from_seed(RngAlgorithm::ChaCha, &sha2::Sha256::digest(seed.as_bytes())),
+    );
+    let step = (0u8..7, any_bool(), any_bool());
+    let meta = vec![2u8; ubs_crypto::ENVELOPE_OVERHEAD + 10];
+    let sealed = vec![9u8; 48];
+    let hash = |bytes: &[u8]| Sha256::digest(bytes).to_vec();
+    let anon = srv.client();
+    let mut devices = a.client.devices().await.unwrap().len();
+    let mut opened = 0u32;
+    let mut completed = 0u32;
+    let mut steps = 0usize;
+
+    // One channel at a time; when it is gone, the next is offered.
+    'channels: loop {
+        opened += 1;
+        let join_secret = format!("join-secret-{opened}");
+        let offered = a
+            .client
+            .pairing_offer(&ubs_proto::PairingOffer {
+                meta: meta.clone(),
+                join_hash: hash(join_secret.as_bytes()),
+            })
+            .await
+            .unwrap();
+        let channel = offered.channel_id;
+        let new_key = vec![opened as u8; 32];
+        let existing_key = vec![100 + opened as u8; 32];
+        let secret = format!("secret-{opened}");
+        let token = ubs_proto::cell::token(CELL, &secret);
+        let mut phase = Phase::Offered;
+        // The key the offering device answered with, whichever it was.
+        let mut answered: Option<Vec<u8>> = None;
+        let mut revealed = false;
+        loop {
+            steps += 1;
+            if steps > cases * 10 {
+                break 'channels;
+            }
+            let (what, v, w) = step.new_tree(&mut runner).unwrap().current();
+            match what {
+                0 => {
+                    let used = if v { "wrong" } else { join_secret.as_str() };
+                    let joined = anon
+                        .pairing_join(
+                            &channel,
+                            used,
+                            &ubs_proto::PairingJoin {
+                                public_key_hash: hash(&new_key),
+                                token_hash: hash(secret.as_bytes()),
+                                meta: meta.clone(),
+                            },
+                        )
+                        .await;
+                    if phase == Phase::Completed {
+                        // The token is a registered device's by now, which is refused before the code.
+                        assert_eq!(joined.err().unwrap().code(), Some("token_in_use"));
+                    } else if v {
+                        assert_eq!(status(&joined), Some(404));
+                    } else if phase == Phase::Offered {
+                        joined.unwrap();
+                        phase = Phase::Joined;
+                    } else {
+                        assert_eq!(joined.err().unwrap().code(), Some("already_joined"));
+                    }
+                }
+                1 => {
+                    let who = if v { &b } else { &a };
+                    let key = if w { &existing_key } else { &new_key };
+                    let got = who.client.pairing_respond(&channel, key.clone()).await;
+                    let fits =
+                        !v && phase >= Phase::Joined && answered.as_ref().is_none_or(|k| k == key);
+                    if fits {
+                        got.unwrap();
+                        answered = Some(key.clone());
+                        phase = phase.max(Phase::Responded);
+                    } else {
+                        assert_eq!(status(&got), Some(404), "respond out of turn: {got:?}");
+                    }
+                }
+                2 => {
+                    let used = if v { "c7.nope" } else { token.as_str() };
+                    let key = if w { &existing_key } else { &new_key };
+                    let got = anon.pairing_reveal(&channel, used, key.clone()).await;
+                    if !v && answered.is_some() && *key == new_key {
+                        got.unwrap();
+                        revealed = true;
+                        phase = phase.max(Phase::Revealed);
+                    } else {
+                        assert_eq!(status(&got), Some(404), "reveal out of turn");
+                    }
+                }
+                3 => {
+                    let who = if v { &b } else { &a };
+                    let got = who
+                        .client
+                        .pairing_complete(&channel, sealed.clone(), None)
+                        .await;
+                    if !v && phase == Phase::Revealed {
+                        got.unwrap();
+                        phase = Phase::Completed;
+                        completed += 1;
+                        devices += 1;
+                    } else {
+                        assert_eq!(status(&got), Some(404), "complete out of turn");
+                    }
+                    assert_eq!(a.client.devices().await.unwrap().len(), devices);
+                }
+                4 => {
+                    let who = if v { &b } else { &a };
+                    let got = who.client.pairing_cancel(&channel).await;
+                    if !v && phase < Phase::Completed {
+                        got.unwrap();
+                        continue 'channels;
+                    }
+                    assert_eq!(status(&got), Some(404), "cancel out of turn");
+                }
+                5 => {
+                    let used = if v { "c7.nope" } else { token.as_str() };
+                    let got = anon.pairing_result(&channel, used).await;
+                    if v || phase == Phase::Offered {
+                        assert_eq!(status(&got), Some(404));
+                    } else if phase < Phase::Completed {
+                        let r = got.unwrap();
+                        assert!(r.sealed.is_none() && r.session.is_none() && r.keys.is_none());
+                        assert_eq!(r.existing_public_key, answered);
+                    } else {
+                        let r = got.unwrap();
+                        assert_eq!(r.sealed.as_deref(), Some(&sealed[..]));
+                        assert!(r.session.is_some() && r.keys.is_some());
+                        // Handed out once; the channel is gone.
+                        assert_eq!(
+                            status(&anon.pairing_result(&channel, &token).await),
+                            Some(404)
+                        );
+                        continue 'channels;
+                    }
+                }
+                _ => {
+                    let who = if v { &b } else { &a };
+                    let got = who.client.pairing_status(&channel).await;
+                    if v {
+                        assert_eq!(status(&got), Some(404));
+                    } else {
+                        let st = got.unwrap();
+                        assert_eq!(st.new_public_key_hash.is_some(), phase >= Phase::Joined);
+                        assert_eq!(st.new_public_key.is_some(), revealed);
+                    }
+                }
+            }
+        }
+    }
+    assert!(completed > 0, "no pairing was ever approved");
 }
