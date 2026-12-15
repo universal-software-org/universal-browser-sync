@@ -179,6 +179,41 @@ test('the Firefox build signs up and syncs tabs and bookmarks with a CLI device'
   expect(ubs(session, 'get', 'tabs')).toContain('"browser":"firefox"');
 });
 
+test('Firefox history goes both ways with a CLI device, with the visit dates kept', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-firefox-history-${Date.now()}@example.com`;
+  const options = await signUpInBrowser(server, login);
+  await check(options, 'History');
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'login', '--server', server, '--login', login);
+
+  const remoteUrl = 'https://example.org/visited-on-the-cli';
+  const visit = Date.now() - 3 * 3600_000;
+  ubs(
+    session,
+    'put',
+    'history',
+    remoteUrl,
+    JSON.stringify({ url: remoteUrl, title: 'Visited on the CLI', visits: [visit] }),
+  );
+  const ownUrl = 'https://example.org/visited-in-firefox';
+  await options.evaluate((url) => chrome.history.addUrl({ url }), ownUrl);
+
+  await expect
+    .poll(
+      async () => {
+        await options.evaluate(() => chrome.runtime.sendMessage({ type: 'syncNow' }));
+        return options.evaluate(
+          async (url) => (await chrome.history.getVisits({ url })).map((v) => v.visitTime ?? 0),
+          remoteUrl,
+        );
+      },
+      { timeout: 20_000 },
+    )
+    .toContainEqual(expect.closeTo(visit, -3));
+  await expect.poll(() => ubs(session, 'get', 'history'), { timeout: 20_000 }).toContain(ownUrl);
+});
+
 // UBS_E2E_BIG_MIB=2048 sends a file that size instead, as the Chromium large-file test does.
 test('files go both ways between Firefox and a CLI device', async () => {
   const mib = Number(process.env.UBS_E2E_BIG_MIB ?? 0);
