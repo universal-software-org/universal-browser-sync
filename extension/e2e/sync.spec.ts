@@ -590,6 +590,23 @@ test('deleting the account in the browser needs the login and passphrase, signs 
   expect(() => ubs(other, 'login', '--server', server, '--login', login)).toThrow();
 });
 
+test('renaming this device in the browser shows in the page header and on the other devices', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-rename-${Date.now()}@example.com`;
+  const extensionUrl = await signUpInBrowser(server, login);
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'login', '--server', server, '--login', login);
+  expect(ubs(session, 'devices')).toContain('E2E Chromium');
+
+  const options = await context.newPage();
+  options.on('dialog', (d) => void d.accept('Renamed Chromium'));
+  await options.goto(`${extensionUrl}/options.html`);
+  await options.getByRole('button', { name: 'Rename' }).first().click();
+  await expect(options.getByText('Renamed Chromium (this device)')).toBeVisible();
+  await expect.poll(() => ubs(session, 'devices')).toContain('Renamed Chromium');
+  expect(ubs(session, 'devices')).not.toContain('E2E Chromium');
+});
+
 test('files go both ways between Chromium and a CLI device, only to devices that accept them', async () => {
   const server = process.env.UBS_E2E_SERVER!;
   const login = `e2e-files-${Date.now()}@example.com`;
