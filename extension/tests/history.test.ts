@@ -530,4 +530,23 @@ describe('history deletions and interruptions', () => {
 
     expect(c!.history.visits.get(url)).toEqual([later]);
   });
+
+  it('knows its stand-in for a page revisited elsewhere after being deleted here, despite a stop', async () => {
+    const da = await signupDevice();
+    let clock = NOW;
+    const a = profile(da, 'firefox', 'a');
+    const b = profile(await addDevice(da), 'chrome', 'b', { now: () => clock, stamp: () => clock });
+    await a.visit(url, before);
+    await a.sync();
+    await b.sync();
+    await b.remove(url);
+
+    await a.visit(url, later);
+    await a.sync();
+    clock = Date.now() + MIN;
+    await b.stopDuringSync('addUrl');
+    for (const p of [b, a]) await p.sync();
+
+    expect(a.history.visits.get(url)).toEqual([later]);
+  });
 });

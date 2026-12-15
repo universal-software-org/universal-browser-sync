@@ -204,8 +204,9 @@ export class HistoryCollection implements Collection {
   private async finishInterrupted(removals: Map<string, number>): Promise<void> {
     for (const [id, change] of await this.unfinished()) {
       if (change.uploadOnly) continue;
-      // The page was deleted since; there is nothing left to finish.
-      if (removals.has(change.url)) {
+      // The page was deleted since; there is nothing left to finish. A deletion from before the
+      // change was noted is not that: the change may be a later visit arriving.
+      if ((removals.get(change.url) ?? 0) >= change.at) {
         await this.deps.store.deleteUnfinished(id);
         continue;
       }
