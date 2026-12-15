@@ -23,6 +23,7 @@ type Step =
   | { do: 'sendFile'; id: number }
   | { do: 'receiveFile'; id: number }
   | { do: 'receipt'; id: number; from: 'phone' | 'other'; status: ReceiptStatus }
+  | { do: 'flood'; from: number }
   | { do: 'wait'; days: number }
   | { do: 'restart' };
 
@@ -41,12 +42,16 @@ const step: fc.Arbitrary<Step> = fc.oneof(
     }),
     weight: 4,
   },
+  // Many entries at once, so the list limit is reached.
+  fc.record({ do: fc.constant('flood' as const), from: fc.nat({ max: 150 }) }),
   fc.record({ do: fc.constant('wait' as const), days: fc.nat({ max: 20 }) }),
   fc.constant({ do: 'restart' as const }),
 );
 
 describe('share history, property tests', () => {
   it('only moves entries on, keeps its limits, and loses no file waiting to be saved', async () => {
+    // Across all runs, so a generator that never reaches the hard cases can't pass.
+    const reached = { advanced: 0, ignored: 0, restoredFiles: 0, trimmed: 0 };
     await fc.assert(
       fc.asyncProperty(fc.array(step, { maxLength: 400 }), async (plan) => {
         const clock = { t: 10_000 * DAY };
@@ -73,6 +78,7 @@ describe('share history, property tests', () => {
           else if (s.do === 'sendFile') await h.add(entry(s.id, { kind: 'file', status: 'sending' }));
           else if (s.do === 'receiveFile')
             await h.add(entry(s.id, { direction: 'received', kind: 'file', status: 'received', chunks: 1 }));
+          else if (s.do === 'flood') for (let k = 0; k < HISTORY_MAX_ITEMS + 5; k++) await h.add(entry(s.from + k, {}));
           else if (s.do === 'receipt') {
             const before = await h.list();
             await h.applyReceipt(`c${s.id}`, s.from, s.status);
@@ -82,7 +88,9 @@ describe('share history, property tests', () => {
               if (!was) continue;
               expect(isAtLeast(e.status, was.status)).toBe(true);
               // Only the entry it was addressed to, from the device it went to, changes.
+              if (e.status === was.status) reached.ignored++;
               if (e.status !== was.status) {
+                reached.advanced++;
                 expect(was.direction).toBe('sent');
                 expect(was.commandId).toBe(`c${s.id}`);
                 expect(was.deviceId).toBe(s.from);
@@ -95,6 +103,7 @@ describe('share history, property tests', () => {
             store = memoryItem<ShareEntry[]>([]);
             h = new ShareHistory(store, waiting, () => clock.t);
             await h.restore();
+            reached.restoredFiles += kept.length;
             expect(
               (await h.list())
                 .filter((e) => e.chunks !== undefined)
@@ -104,6 +113,7 @@ describe('share history, property tests', () => {
           }
           const list = await h.list();
           expect(new Set(list.map((e) => e.id)).size).toBe(list.length);
+          if (list.filter((e) => !isActive(e)).length >= HISTORY_MAX_ITEMS) reached.trimmed++;
           expect(list.filter((e) => !isActive(e)).length).toBeLessThanOrEqual(HISTORY_MAX_ITEMS);
           // What waits on disk is exactly the received files still in the list.
           expect((await waiting.getValue()).map((e) => e.id).sort()).toEqual(
@@ -116,5 +126,11 @@ describe('share history, property tests', () => {
       }),
       { numRuns: RUNS, seed: SEED ? Number(SEED) : undefined },
     );
+    if (!SEED) {
+      expect(reached.advanced).toBeGreaterThan(0);
+      expect(reached.ignored).toBeGreaterThan(0);
+      expect(reached.restoredFiles).toBeGreaterThan(0);
+      expect(reached.trimmed).toBeGreaterThan(0);
+    }
   }, 300_000);
 });
