@@ -524,6 +524,42 @@ test('a browser signed out of its account gets back in with the recovery key and
   });
 });
 
+test('after the browser restarts, sync is locked until the passphrase is typed, then carries on', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-restart-${Date.now()}@example.com`;
+  await context.close();
+  const profile = mkdtempSync(path.join(tmpdir(), 'ubs-e2e-profile-'));
+  const launch = () =>
+    chromium.launchPersistentContext(profile, {
+      channel: 'chromium',
+      args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
+    });
+  context = await launch();
+  const extensionUrl = await signUpInBrowser(server, login);
+  await context.close();
+
+  // The same profile, started again: the account is still there, but its key is not unlocked.
+  context = await launch();
+  const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
+  const reopened = `chrome-extension://${new URL(worker.url()).host}`;
+  expect(reopened).toBe(extensionUrl);
+  const popup = await context.newPage();
+  await popup.goto(`${reopened}/popup.html`);
+  await expect(popup.getByRole('heading', { name: 'Sync is locked' })).toBeVisible();
+  await expect(popup.getByText(login)).toBeVisible();
+
+  await popup.getByLabel('Passphrase').fill('not the passphrase at all');
+  await popup.getByRole('button', { name: 'Unlock' }).click();
+  await expect(popup.getByRole('alert').filter({ hasText: /./ })).toBeVisible();
+  await expect(popup.getByRole('heading', { name: 'Sync is locked' })).toBeVisible();
+
+  await popup.getByLabel('Passphrase').fill(PASSPHRASE);
+  await popup.getByRole('button', { name: 'Unlock' }).click();
+  await expect(popup.getByRole('button', { name: 'Sync now' })).toBeVisible({ timeout: 30_000 });
+  await popup.getByRole('button', { name: 'Sync now' }).click();
+  await expect(popup.getByText('Synced just now')).toBeVisible();
+});
+
 test('files go both ways between Chromium and a CLI device, only to devices that accept them', async () => {
   const server = process.env.UBS_E2E_SERVER!;
   const login = `e2e-files-${Date.now()}@example.com`;
