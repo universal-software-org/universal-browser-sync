@@ -607,6 +607,48 @@ test('renaming this device in the browser shows in the page header and on the ot
   expect(ubs(session, 'devices')).not.toContain('E2E Chromium');
 });
 
+test('turning Open tabs off in the browser stops uploading them, turning it back on uploads again', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-toggle-${Date.now()}@example.com`;
+  const extensionUrl = await signUpInBrowser(server, login);
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'login', '--server', server, '--login', login);
+
+  const options = await context.newPage();
+  await options.goto(`${extensionUrl}/options.html`);
+  const openTabs = options.getByRole('checkbox', { name: 'Open tabs' });
+  await expect(openTabs).toBeChecked();
+  await openTabs.uncheck();
+  await expect(openTabs).not.toBeChecked();
+
+  const offUrl = `${server}/v1/collections?opened-while-off`;
+  await (await context.newPage()).goto(offUrl);
+  const popup = await context.newPage();
+  await popup.goto(`${extensionUrl}/popup.html`);
+  await popup.getByRole('button', { name: 'Sync now' }).click();
+  await expect(popup.getByText('Synced just now')).toBeVisible();
+  const pulled = () => {
+    try {
+      return ubs(session, 'get', 'tabs');
+    } catch {
+      return '';
+    }
+  };
+  expect(pulled()).not.toContain(offUrl);
+
+  await openTabs.check();
+  await expect(openTabs).toBeChecked();
+  await expect
+    .poll(
+      async () => {
+        await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'syncNow' }));
+        return pulled();
+      },
+      { timeout: 20_000 },
+    )
+    .toContain(offUrl);
+});
+
 test('files go both ways between Chromium and a CLI device, only to devices that accept them', async () => {
   const server = process.env.UBS_E2E_SERVER!;
   const login = `e2e-files-${Date.now()}@example.com`;
