@@ -441,6 +441,39 @@ test('open pages follow along when another device removes this one', async () =>
   await expect(popup.getByRole('button', { name: 'Sign in or create account' })).toBeVisible();
 });
 
+test('changing the passphrase in the browser: the old one stops working, the new one signs in, and sync carries on', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-passphrase-${Date.now()}@example.com`;
+  const extensionUrl = await signUpInBrowser(server, login);
+  const NEW_PASSPHRASE = 'violet harbour tangerine quiet 87';
+
+  const options = await context.newPage();
+  await options.goto(`${extensionUrl}/options.html`);
+  await expect(options.getByText(`Signed in as ${login}`)).toBeVisible();
+  await options.getByText('Change passphrase', { exact: true }).first().click();
+  await options.getByLabel('Current passphrase').fill(PASSPHRASE);
+  await options.getByLabel('New passphrase', { exact: true }).fill(NEW_PASSPHRASE);
+  await expect(options.getByText('Strong enough.')).toBeVisible();
+  await options.getByLabel('Confirm new passphrase').fill(NEW_PASSPHRASE);
+  await options.getByRole('button', { name: 'Change passphrase' }).click();
+  await expect(options.getByText(/^Passphrase changed\./)).toBeVisible({ timeout: 30_000 });
+
+  // Another device: the old passphrase no longer opens the account, the new one does.
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  expect(() => ubs(session, 'login', '--server', server, '--login', login)).toThrow();
+  execFileSync(path.join(repoRoot, 'target/release/ubs'), ['login', '--server', server, '--login', login], {
+    env: { ...process.env, UBS_SESSION_FILE: session, UBS_PASSPHRASE: NEW_PASSPHRASE },
+    encoding: 'utf8',
+  });
+
+  // This browser stays signed in and keeps syncing.
+  await expect(options.getByText(`Signed in as ${login}`)).toBeVisible();
+  const popup = await context.newPage();
+  await popup.goto(`${extensionUrl}/popup.html`);
+  await popup.getByRole('button', { name: 'Sync now' }).click();
+  await expect(popup.getByText('Synced just now')).toBeVisible();
+});
+
 test('files go both ways between Chromium and a CLI device, only to devices that accept them', async () => {
   const server = process.env.UBS_E2E_SERVER!;
   const login = `e2e-files-${Date.now()}@example.com`;
