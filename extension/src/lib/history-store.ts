@@ -21,6 +21,13 @@ function nextSeq(): number {
   return lastSeq;
 }
 
+/** A change to one page's history that sync has begun. */
+export interface UnfinishedHistory {
+  url: string;
+  /** The visits the page is to have when done. */
+  visits: number[];
+}
+
 /** History persistence used by the history collection; swappable in tests. */
 export interface HistoryStore {
   getMirror(id: string): Promise<number[] | undefined>;
@@ -37,6 +44,10 @@ export interface HistoryStore {
   countDirty(): Promise<number>;
   getSynthetic(id: string): Promise<number[]>;
   addSynthetic(id: string, times: number[]): Promise<void>;
+  /** Noted before a change that would lose visits if the extension stopped partway. */
+  putUnfinished(id: string, change: UnfinishedHistory): Promise<void>;
+  unfinished(opener: QueueOpener): Promise<Array<[id: string, change: UnfinishedHistory]>>;
+  deleteUnfinished(id: string): Promise<void>;
 }
 
 /** A history store in the named database (tests use one per simulated device). */
@@ -105,6 +116,7 @@ export function createHistoryStore(dbName = DEFAULT_NAME, sealer: QueueSealer = 
     },
     async clearQueue() {
       await (await db()).clear('historyDirty');
+      await (await db()).clear('historyUnfinished');
     },
     async countDirty() {
       return (await db()).count('historyDirty');
@@ -117,6 +129,27 @@ export function createHistoryStore(dbName = DEFAULT_NAME, sealer: QueueSealer = 
       const existing = (await tx.store.get(id)) ?? [];
       await tx.store.put([...new Set([...existing, ...times])].slice(-20), id);
       await tx.done;
+    },
+    async putUnfinished(id, change) {
+      const sealed = await sealer.seal(encodeJson(change));
+      if (sealed) await (await db()).put('historyUnfinished', sealed, id);
+    },
+    async unfinished(opener) {
+      const tx = (await db()).transaction('historyUnfinished');
+      const [ids, values] = await Promise.all([tx.store.getAllKeys(), tx.store.getAll()]);
+      const changes: Array<[string, UnfinishedHistory]> = [];
+      for (const [i, id] of ids.entries()) {
+        try {
+          changes.push([id, decodeJson<UnfinishedHistory>(await opener.open(values[i]!))]);
+        } catch {
+          // Sealed to a key this device no longer has, as in `dirty`.
+          await (await db()).delete('historyUnfinished', id);
+        }
+      }
+      return changes;
+    },
+    async deleteUnfinished(id) {
+      await (await db()).delete('historyUnfinished', id);
     },
   };
 }

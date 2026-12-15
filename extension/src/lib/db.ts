@@ -6,7 +6,8 @@
 // derived from the account key, since it is only touched while syncing. The history queue is
 // written on every visit, locked or not, so its entries are sealed to a public key (see
 // `history-queue-key.ts`). The history mirror and the list of synthetic visits are keyed by record
-// ID, an HMAC of the URL, and hold only visit times.
+// ID, an HMAC of the URL, and hold only visit times. Unfinished history writes name their page, so
+// they are sealed like the queue.
 import { type DBSchema, type IDBPDatabase, openDB } from 'idb';
 
 import type { SealedEntry } from './history-queue-key';
@@ -20,6 +21,9 @@ export interface UbsDb extends DBSchema {
   /** Visit times (ms) that exist locally only because sync added them at sync
    *  time (Chrome cannot backdate visits); never uploaded. Keyed by record ID. */
   historySynthetic: { key: string; value: number[] };
+  /** Changes to the browser's history that sync has begun and not finished (a sealed
+   *  `UnfinishedHistory`). Keyed by record ID. */
+  historyUnfinished: { key: string; value: SealedEntry };
   /** Sync GUID -> this browser's bookmark ID. */
   bookmarkMap: { key: string; value: string };
   /** GUIDs given to local items whose first upload has not succeeded; value unused. */
@@ -34,6 +38,7 @@ const STORES = [
   'historyMirror',
   'historyDirty',
   'historySynthetic',
+  'historyUnfinished',
   'bookmarkMap',
   'bookmarkProvisional',
   'bookmarkMirror',
@@ -41,17 +46,23 @@ const STORES = [
 ] as const satisfies readonly (keyof UbsDb)[];
 
 export const DEFAULT_NAME = 'ubs';
+/** Databases older than this hold data in shapes no longer read. */
+const OLDEST_KEPT = 5;
 const open = new Map<string, Promise<IDBPDatabase<UbsDb>>>();
 
 export function openUbsDb(name = DEFAULT_NAME): Promise<IDBPDatabase<UbsDb>> {
   let db = open.get(name);
   if (db) return db;
-  // Pre-release, so there are no upgrades: a schema change starts over from an
-  // empty database. The version only goes up.
-  db = openDB<UbsDb>(name, 5, {
-    upgrade(database) {
-      for (const store of [...database.objectStoreNames]) database.deleteObjectStore(store);
-      for (const store of STORES) database.createObjectStore(store);
+  // Pre-release, so there are no migrations: a change to what a store holds starts over from an
+  // empty database (raise `OLDEST_KEPT`). A new store is simply added. The version only goes up.
+  db = openDB<UbsDb>(name, 6, {
+    upgrade(database, oldVersion) {
+      if (oldVersion < OLDEST_KEPT) {
+        for (const store of [...database.objectStoreNames]) database.deleteObjectStore(store);
+      }
+      for (const store of STORES) {
+        if (!database.objectStoreNames.contains(store)) database.createObjectStore(store);
+      }
     },
   });
   open.set(name, db);

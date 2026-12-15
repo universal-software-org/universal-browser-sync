@@ -11,7 +11,7 @@
 // Deletions travel as encrypted records with `deleted: true` (not server
 // tombstones), so receivers learn which URL to delete.
 import { HISTORY_TITLE_MAX } from '@/lib/limits';
-import type { DirtyHistoryEntry, HistoryStore } from '@/lib/history-store';
+import type { DirtyHistoryEntry, HistoryStore, UnfinishedHistory } from '@/lib/history-store';
 import type { QueueOpener } from '@/lib/history-queue-key';
 import type { Collection, Incoming, Outgoing } from '@/sync/engine';
 
@@ -115,6 +115,7 @@ export class HistoryCollection implements Collection {
 
   async applyIncoming(records: Incoming[]): Promise<void> {
     const cutoff = this.now() - this.windowMs;
+    await this.finishInterrupted();
     for (const r of records) {
       const rec = r.deleted || r.schema !== HISTORY_SCHEMA ? null : parseHistoryRecord(r.data);
       // The ID must match the URL, or another client is confused (or hostile).
@@ -144,18 +145,39 @@ export class HistoryCollection implements Collection {
     const newer = (await localVisits(this.deps.history, rec.url)).filter(
       (t) => !synthetic.has(t) && t > (rec.deletedAt ?? 0) + DELETION_SKEW_MS,
     );
+    const putBack = newer.length > 0 && this.deps.canSetVisitTime ? { url: rec.url, visits: newer } : null;
+    if (putBack) await this.deps.store.putUnfinished(id, putBack);
     this.deps.guard.expect(rec.url);
     await this.deps.history.deleteUrl({ url: rec.url });
-    if (newer.length > 0 && this.deps.canSetVisitTime) {
-      for (const visitTime of newer) {
-        this.deps.guard.expect(rec.url);
-        await this.deps.history.addUrl({ url: rec.url, visitTime });
-      }
+    if (putBack) {
+      await this.finish(id, putBack);
     } else if (newer.length > 0) {
       // Chrome can't backdate: keep the page known with one visit stamped now, never uploaded.
       this.deps.guard.expect(rec.url);
       await this.deps.history.addUrl({ url: rec.url });
       await this.deps.store.addSynthetic(id, await localVisits(this.deps.history, rec.url));
+    }
+  }
+
+  /** Adds the visits an unfinished change is still missing, then forgets the change. */
+  private async finish(id: string, { url, visits }: UnfinishedHistory): Promise<void> {
+    const local = await localVisits(this.deps.history, url);
+    for (const visitTime of visits.filter((t) => !local.includes(t))) {
+      this.deps.guard.expect(url);
+      await this.deps.history.addUrl({ url, visitTime });
+    }
+    await this.deps.store.deleteUnfinished(id);
+  }
+
+  /** Completes changes the extension was stopped in the middle of, before anything reads the pages. */
+  private async finishInterrupted(): Promise<void> {
+    for (const [id, change] of await this.deps.store.unfinished(this.deps.opener)) {
+      try {
+        await this.finish(id, change);
+      } catch (err) {
+        console.warn('[ubs] could not finish a history change', id, err);
+        await this.deps.store.deleteUnfinished(id);
+      }
     }
   }
 
@@ -179,6 +201,7 @@ export class HistoryCollection implements Collection {
 
   async collectOutgoing(): Promise<Outgoing[]> {
     this.pending.clear();
+    await this.finishInterrupted();
     const cutoff = this.now() - this.windowMs;
     const out: Outgoing[] = [];
     const nothingToSend: DirtyHistoryEntry[] = [];
