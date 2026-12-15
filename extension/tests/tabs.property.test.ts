@@ -68,6 +68,8 @@ describe('tab snapshots, property tests', () => {
   );
 
   it('show another device what this one has open, however uploads fail', async () => {
+    // Across all runs, so a generator that never reaches the hard cases can't pass.
+    const reached = { shown: 0, hidden: 0, lost: 0 };
     await fc.assert(
       fc.asyncProperty(fc.array(step, { maxLength: 14 }), async (plan) => {
         const a = await signupDevice();
@@ -99,6 +101,7 @@ describe('tab snapshots, property tests', () => {
           else if (s.do === 'share') state.shared = s.on;
           else {
             fate = s.fate;
+            if (fate === 'lost') reached.lost++;
             await engine.sync(collection).catch(() => {});
           }
         }
@@ -107,6 +110,8 @@ describe('tab snapshots, property tests', () => {
 
         const seen = (await loadTabs(b.client, b.key)).devices.filter((d) => d.deviceId === a.deviceId);
         const open = state.tabs.filter((t) => !t.incognito);
+        if (!state.shared) reached.hidden++;
+        else if (open.length > 0) reached.shown++;
         if (!state.shared) expect(seen).toEqual([]);
         else if (open.length > 0) {
           expect(seen).toHaveLength(1);
@@ -119,5 +124,10 @@ describe('tab snapshots, property tests', () => {
       }),
       { numRuns: RUNS, seed: SEED ? Number(SEED) : undefined },
     );
+    if (!SEED) {
+      expect(reached.shown).toBeGreaterThan(0);
+      expect(reached.hidden).toBeGreaterThan(0);
+      expect(reached.lost).toBeGreaterThan(0);
+    }
   }, 600_000);
 });
