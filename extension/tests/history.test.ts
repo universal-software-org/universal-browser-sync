@@ -352,6 +352,11 @@ describe('EchoGuard', () => {
 describe('history deletions and interruptions', () => {
   const url = 'https://again.example/';
   const before = NOW - 60 * MIN;
+  /** Firefox and a Chrome that stamps the visits it adds with the extension's own time. */
+  async function sameClock() {
+    const da = await signupDevice();
+    return { a: profile(da, 'firefox', 'a'), b: profile(await addDevice(da), 'chrome', 'b', { stamp: () => NOW }) };
+  }
   /** Well after any deletion made while the test runs. */
   const later = NOW + 20 * MIN;
 
@@ -410,7 +415,7 @@ describe('history deletions and interruptions', () => {
   });
 
   it("never uploads Chrome's stand-in visit, even when the extension stops right after adding it", async () => {
-    const { a, b } = await twoDevices('firefox', 'chrome');
+    const { a, b } = await sameClock();
     await a.visit(url, before);
     await a.sync();
     await b.stopDuringSync('addUrl');
@@ -446,5 +451,18 @@ describe('history deletions and interruptions', () => {
     await b.sync();
 
     expect(b.history.visits.get(url)).toEqual([later]);
+  });
+
+  it('uploads a visit made after the extension stopped just before adding a page', async () => {
+    const { a, b } = await sameClock();
+    await a.visit(url, before);
+    await a.sync();
+    await b.stopDuringSync('addUrl', false);
+
+    const real = NOW + 20 * MIN;
+    await b.visit(url, real);
+    for (const p of [b, a]) await p.sync();
+
+    expect(a.history.visits.get(url)?.toSorted()).toEqual([before, real]);
   });
 });

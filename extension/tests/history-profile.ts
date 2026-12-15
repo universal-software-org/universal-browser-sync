@@ -79,13 +79,14 @@ export function browserDevice(
     /** The person deletes a page from the browser's history. */
     remove: (url: string) => history.deleteUrl({ url }),
     sync: () => running.engine.sync(running.collection),
-    /** Syncs, and stops the extension for good once the browser has carried out its next `call`. */
-    async stopDuringSync(call: 'addUrl' | 'deleteUrl') {
+    /** Syncs, and stops the extension for good at its next `call` to the
+     *  browser, after the browser has carried it out or (`performed` false) before. */
+    async stopDuringSync(call: 'addUrl' | 'deleteUrl', performed = true) {
       const real = history[call].bind(history) as (details: { url: string }) => Promise<void>;
       let stopped!: () => void;
       const reached = new Promise<void>((resolve) => (stopped = resolve));
       history[call] = async (details: { url: string }) => {
-        await real(details);
+        if (performed) await real(details);
         stopped();
         await new Promise<never>(() => undefined);
       };

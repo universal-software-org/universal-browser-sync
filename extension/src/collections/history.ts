@@ -31,6 +31,8 @@ export function historyWindowMs(retentionDays: number, canSetVisitTime: boolean)
 const MAX_VISITS = 20;
 /** Visits this soon after a deletion are taken to be part of it, for devices whose clocks differ. */
 const DELETION_SKEW_MS = 5 * 60 * 1000;
+/** How soon after a change is noted Chrome stamps the stand-in visit it makes. */
+const STAND_IN_SLACK_MS = 10_000;
 /** Bounds one sync's work; the rest goes in the next sync. */
 const MAX_OUTGOING = 2000;
 
@@ -147,7 +149,7 @@ export class HistoryCollection implements Collection {
     const newer = mergeVisits(await localVisits(this.deps.history, rec.url), held).filter(
       (t) => !synthetic.has(t) && t > (rec.deletedAt ?? 0) + DELETION_SKEW_MS,
     );
-    const putBack = newer.length > 0 ? { url: rec.url, visits: newer } : null;
+    const putBack = newer.length > 0 ? { url: rec.url, visits: newer, at: this.now() } : null;
     if (putBack) await this.deps.store.putUnfinished(id, putBack);
     else await this.deps.store.deleteUnfinished(id);
     this.deps.guard.expect(rec.url);
@@ -161,7 +163,7 @@ export class HistoryCollection implements Collection {
 
   /** Adds to the browser what an unfinished change is still missing. */
   private async finish(id: string, change: UnfinishedHistory): Promise<void> {
-    const { url, visits, title } = change;
+    const { url, visits, title, at } = change;
     let local = await localVisits(this.deps.history, url);
     if (this.deps.canSetVisitTime) {
       for (const visitTime of visits.filter((t) => !local.includes(t))) {
@@ -170,13 +172,18 @@ export class HistoryCollection implements Collection {
       }
     } else {
       // Chrome can't backdate: one visit stamped now makes the page known.
-      if (local.length === 0) {
+      const adding = local.length === 0;
+      if (adding) {
         this.deps.guard.expect(url);
         await this.deps.history.addUrl({ url, title });
         local = await localVisits(this.deps.history, url);
       }
-      // That stand-in is the earliest visit there, and is never uploaded as real.
-      if (local.length > 0) await this.deps.store.addSynthetic(id, [Math.min(...local)]);
+      // That stand-in is never uploaded as real. If it was there already, the extension stopped
+      // after adding it, unless the earliest visit is from another time: then it is the person's.
+      const first = Math.min(...local);
+      if (local.length > 0 && (adding || Math.abs(first - at) <= STAND_IN_SLACK_MS)) {
+        await this.deps.store.addSynthetic(id, [first]);
+      }
       // The real times are now held nowhere else, so they stay until uploaded.
       if (visits.length > 0) return this.deps.store.putUnfinished(id, { ...change, uploadOnly: true });
     }
@@ -214,7 +221,7 @@ export class HistoryCollection implements Collection {
         await this.deps.history.addUrl({ url: rec.url, title: rec.title, visitTime });
       }
     } else if (local.length === 0 && visits.some((t) => t >= cutoff)) {
-      const standIn = { url: rec.url, title: rec.title, visits: [] };
+      const standIn = { url: rec.url, title: rec.title, visits: [], at: this.now() };
       await this.deps.store.putUnfinished(id, standIn);
       await this.finish(id, standIn);
     }

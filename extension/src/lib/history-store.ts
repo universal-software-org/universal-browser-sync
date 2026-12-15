@@ -28,6 +28,8 @@ export interface UnfinishedHistory {
   /** The visits the page is to have when done. None: just be known to the browser. */
   visits: number[];
   title?: string;
+  /** When this was noted (ms): a Chrome stand-in is stamped moments later. */
+  at: number;
   /** The browser is done with; its visits (ones Chrome can't hold) are only waiting to be uploaded. */
   uploadOnly?: true;
 }
