@@ -64,6 +64,8 @@ describe('sending files, property tests', () => {
         maxLength: 60,
       });
 
+      // Across all runs, so a generator that never reaches the hard cases can't pass.
+      const reached = { saved: 0, cutOff: 0, resumed: 0 };
       await fc.assert(
         fc.asyncProperty(steps, sizes, fates, async (plan, fileSizes, fateList) => {
           const a = await signupDevice();
@@ -151,6 +153,7 @@ describe('sending files, property tests', () => {
           // Each file: its bytes, how far its upload got, and whether it was sent.
           const outgoing: { name: string; data: Uint8Array; state?: UploadState; done: boolean }[] = [];
           const attempt = async (file: (typeof outgoing)[number]) => {
+            if (file.state) reached.resumed++;
             try {
               await sendFile(
                 net(a),
@@ -167,6 +170,7 @@ describe('sending files, property tests', () => {
               file.done = true;
             } catch {
               // Cut off; it can be carried on from where it got to.
+              reached.cutOff++;
             }
           };
           const receive = async () => {
@@ -201,6 +205,7 @@ describe('sending files, property tests', () => {
           await receive();
           await receive();
 
+          reached.saved += saved.length;
           expect(saved.map((s) => s.command.name).sort()).toEqual(outgoing.map((f) => f.name).sort());
           for (const { command, data } of saved) {
             const sent = outgoing.find((f) => f.name === command.name)!;
@@ -218,6 +223,11 @@ describe('sending files, property tests', () => {
         }),
         { numRuns: RUNS, seed: SEED ? Number(SEED) : undefined, path: PATH, endOnFailure: true },
       );
+      if (!SEED && !PATH) {
+        expect(reached.saved).toBeGreaterThan(0);
+        expect(reached.cutOff).toBeGreaterThan(0);
+        expect(reached.resumed).toBeGreaterThan(0);
+      }
     },
     Math.max(900_000, RUNS * 3000),
   );
