@@ -353,6 +353,37 @@ describe('SyncEngine uploading first after a local change', () => {
     expect(c.forgets).toBe(0);
   });
 
+  it('forgets the tombstones it read when a purge makes it start over, so a purged one is not taken as deleted', async () => {
+    const a = await signupDevice();
+    const tombstone = { id: 'r0', modified: 10, schema: 1, deleted: true, payload: new Uint8Array() };
+    const page = (p: Partial<RecordPage>): RecordPage => ({
+      records: [],
+      last_modified: 40,
+      tombstones_purged_until: 0,
+      epoch: 'e',
+      restored_until: 0,
+      next: null,
+      ...p,
+    });
+    // Between the first page and the second, the server purges old tombstones, r0's among them.
+    const server: RecordApi = {
+      getRecords: async (_, { since = 0, after_id }) => {
+        if (since === 5) return page({ records: [tombstone], next: { since: 10, after_id: 'r0' } });
+        if (after_id === 'r0') return page({ tombstones_purged_until: 12 });
+        return page({ tombstones_purged_until: 12 });
+      },
+      uploadRecords: async () => ({ modified: 40 }),
+    };
+    const cursors = memoryCursors();
+    await cursors.set('bookmarks', { since: 5, lastModified: 5, complete: true, epoch: 'e' });
+    const c = new MemoryCollection('bookmarks');
+    await new SyncEngine(server, a.key, cursors, {}, 'purged').sync(c);
+    // The full read that follows lists no r0 at all: the device must treat it as missing, not as
+    // a deletion it already handled (that deletion was staged on the read that was thrown away).
+    expect(c.reconciled).toEqual([[]]);
+    expect(c.reconciledDeleted).toEqual([[]]);
+  });
+
   it('starts an interrupted re-read over, so no live ID is missed', async () => {
     const a = await signupDevice();
     const ca = new MemoryCollection('bookmarks');

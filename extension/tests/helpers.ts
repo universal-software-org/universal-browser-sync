@@ -172,6 +172,8 @@ export class MemoryCollection implements Collection {
   pending: Outgoing[] = [];
   /** The live IDs passed to each `reconcile`, sorted. */
   reconciled: string[][] = [];
+  /** The deleted IDs passed to each `reconcile`, sorted. */
+  reconciledDeleted: string[][] = [];
   /** Runs just before outgoing records are collected, i.e. between pull and push. */
   beforeCollect?: () => Promise<void>;
   /** How often the server was found restored; `onForget` re-queues what was lost. */
@@ -194,8 +196,9 @@ export class MemoryCollection implements Collection {
     this.pending = this.pending.filter((r) => !done.has(r.id));
   }
 
-  async reconcile(live: Set<string>): Promise<void> {
+  async reconcile(live: Set<string>, deleted: Set<string>): Promise<void> {
     this.reconciled.push([...live].sort());
+    this.reconciledDeleted.push([...deleted].sort());
   }
 
   async forgetRemote(): Promise<void> {

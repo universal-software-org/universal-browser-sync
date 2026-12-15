@@ -233,6 +233,10 @@ export class SyncEngine {
         if (restart.forgetRemote) await collection.forgetRemote?.();
         cursor = restart.cursor;
         await this.cursors.set(collection.name, cursor);
+        // The read starts over and drops what it staged, so what it saw so far no longer counts:
+        // a tombstone purged since would still be taken for a deletion already handled.
+        live.clear();
+        deleted.clear();
         continue;
       }
 
