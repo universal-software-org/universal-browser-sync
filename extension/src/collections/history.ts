@@ -195,7 +195,7 @@ export class HistoryCollection implements Collection {
         this.deps.guard.expect(rec.url);
         await this.deps.history.addUrl({ url: rec.url, title: rec.title, visitTime });
       }
-    } else if (local.length === 0) {
+    } else if (local.length === 0 && rec.visits.some((t) => t >= cutoff)) {
       const standIn = { url: rec.url, title: rec.title, visits: [] };
       await this.deps.store.putUnfinished(id, standIn);
       await this.finish(id, standIn);

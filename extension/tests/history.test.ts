@@ -480,6 +480,17 @@ describe('history deletions and interruptions', () => {
   /** Well after any deletion made while the test runs. */
   const later = NOW + 20 * MIN;
 
+  it('does not add a page to Chrome whose visits are older than its window', async () => {
+    const da = await signupDevice();
+    const a = browserDevice(da, 'firefox', 'a', da.client, 365 * DAY);
+    const b = browserDevice(await addDevice(da), 'chrome', 'b');
+    await a.visit(url, NOW - 200 * DAY);
+    await a.sync();
+    await b.sync();
+
+    expect(b.history.visits.has(url)).toBe(false);
+  });
+
   it('keeps a later visit when the extension stops while applying a deletion', async () => {
     const { a, b } = await twoDevices('firefox', 'firefox');
     await a.visit(url, before);
