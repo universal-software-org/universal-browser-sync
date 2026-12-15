@@ -274,6 +274,7 @@ scenarios!(
     command_queues_match_a_model,
     records_match_a_model,
     blobs_match_a_model,
+    devices_match_a_model,
     tokens_name_the_cell,
     accounts_move,
     servers_share_a_remote_store,
@@ -4983,4 +4984,128 @@ fn status<T>(r: &ubs_client::Result<T>) -> Option<u16> {
 
 fn any_u8() -> impl proptest::strategy::Strategy<Value = u8> {
     0u8..=255
+}
+
+/// Devices joining, being named and being revoked, by any device: every live device sees the same
+/// list, with the names it was given and itself marked; a revoked device is locked out at once,
+/// and what was waiting for it or sent by it is gone, with the storage given back.
+async fn devices_match_a_model(dbs: &Databases) {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    let srv = TestServer::new(dbs).await;
+    let login = "devmodel@example.com";
+    let first = srv.signup(login).await;
+    let cases: usize = std::env::var("UBS_FUZZ_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let seed = std::env::var("UBS_FUZZ_SEED").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
+    println!("UBS_FUZZ_SEED={seed}");
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::from_seed(RngAlgorithm::ChaCha, &sha2::Sha256::digest(seed.as_bytes())),
+    );
+    let step = (0u8..6, 0usize..8, 0usize..8, 0u32..1000);
+    // Live devices with the name each was last given.
+    let mut live: Vec<(Session, Option<String>)> = vec![(first, None)];
+    let mut revoked: Vec<Session> = Vec::new();
+    // Logging in is slow by design, so fewer steps than the other models.
+    for _ in 0..cases {
+        let (what, x, y, n) = step.new_tree(&mut runner).unwrap().current();
+        let (x, y) = (x % live.len(), y % live.len());
+        match what {
+            0 if live.len() < 6 => {
+                let d = srv.login(login).await;
+                live.push((d, None));
+            }
+            1 | 2 => {
+                let name = format!("Device {n}");
+                let target = live[y].0.device_id.clone();
+                live[x]
+                    .0
+                    .set_device_meta(&target, &device(&name))
+                    .await
+                    .unwrap();
+                live[y].1 = Some(name);
+            }
+            3 if live.len() > 1 => {
+                // Something waiting for it, something it sent, and a file it was to get.
+                let gone = live[y].0.device_id.clone();
+                let other = (y + 1) % live.len();
+                let _ = live[other]
+                    .0
+                    .client
+                    .send_command(&gone, b"waiting".to_vec())
+                    .await;
+                let _ = live[y]
+                    .0
+                    .client
+                    .send_command(&live[other].0.device_id, b"sent".to_vec())
+                    .await;
+                let _ = live[other]
+                    .0
+                    .send_file(
+                        &gone,
+                        "f.bin",
+                        "application/octet-stream",
+                        10,
+                        &[1u8; 10][..],
+                        "x",
+                    )
+                    .await;
+                live[x].0.client.revoke_device(&gone).await.unwrap();
+                let (dead, _) = live.remove(y);
+                let again = live
+                    .first()
+                    .unwrap()
+                    .0
+                    .client
+                    .revoke_device(&dead.device_id)
+                    .await;
+                assert_eq!(again.err().unwrap().code(), Some("not_found"));
+                revoked.push(dead);
+                let id = uuid::Uuid::parse_str(&revoked.last().unwrap().device_id).unwrap();
+                let left: i64 = sqlx::query_scalar(
+                    "SELECT (SELECT count(*) FROM commands WHERE target_device = $1)
+                          + (SELECT count(*) FROM blobs WHERE target_device = $1 OR sender_device = $1)",
+                )
+                .bind(id)
+                .fetch_one(&srv.db)
+                .await
+                .unwrap();
+                assert_eq!(left, 0, "nothing is kept for a revoked device");
+            }
+            _ => {}
+        }
+        for (i, (d, _)) in live.iter().enumerate() {
+            let list = d.devices().await.unwrap();
+            let mut ids: Vec<&str> = list.iter().map(|l| l.id.as_str()).collect();
+            ids.sort();
+            let mut want: Vec<&str> = live.iter().map(|l| l.0.device_id.as_str()).collect();
+            want.sort();
+            assert_eq!(ids, want, "device {i} sees the live devices");
+            let current: Vec<&str> = list
+                .iter()
+                .filter(|l| l.current)
+                .map(|l| l.id.as_str())
+                .collect();
+            assert_eq!(current, vec![d.device_id.as_str()]);
+            for (other, name) in &live {
+                let seen = list.iter().find(|l| l.id == other.device_id).unwrap();
+                if let Some(name) = name {
+                    assert_eq!(seen.meta.as_ref().unwrap().name, *name);
+                }
+            }
+        }
+        for dead in &revoked {
+            let err = dead.client.collections().await.err().unwrap();
+            assert_eq!(
+                err.code(),
+                Some("unauthorized"),
+                "a revoked device is locked out"
+            );
+        }
+    }
+    assert_usage_is_stored(&srv.db, login).await;
 }
