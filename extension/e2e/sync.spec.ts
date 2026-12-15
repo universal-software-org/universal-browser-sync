@@ -6,7 +6,7 @@ import { type BrowserContext, chromium, expect, test } from '@playwright/test';
 import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { type AddressInfo, type Socket, createConnection, createServer as createTcpServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -773,6 +773,71 @@ test('pairing: when the other device gives up, Chromium says so and starts over'
   // Back at the first step, with the stale code gone.
   await expect(options.getByLabel('Pairing code')).toBeVisible();
   await expect(options.locator('.sas')).toHaveCount(0);
+});
+
+/** A TCP forwarder in front of `target`, which can be cut and restored on the same port. */
+async function flakyProxy(target: URL) {
+  const sockets = new Set<Socket>();
+  const make = () =>
+    createTcpServer((client) => {
+      const upstream = createConnection({ host: target.hostname, port: Number(target.port) });
+      for (const s of [client, upstream]) {
+        sockets.add(s);
+        s.on('close', () => sockets.delete(s));
+        s.on('error', () => s.destroy());
+      }
+      client.pipe(upstream).pipe(client);
+    });
+  let listener = make();
+  await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', resolve));
+  const port = (listener.address() as AddressInfo).port;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    async cut() {
+      for (const s of sockets) s.destroy();
+      await new Promise((resolve) => listener.close(resolve));
+    },
+    async restore() {
+      listener = make();
+      await new Promise<void>((resolve) => listener.listen(port, '127.0.0.1', resolve));
+    },
+    async stop() {
+      // close() waits for open connections, and the browser keeps some alive.
+      for (const s of sockets) s.destroy();
+      await new Promise((resolve) => listener.close(resolve));
+    },
+  };
+}
+
+test('a sync with no connection reports the failure, and the next one after it returns carries on', async () => {
+  const real = process.env.UBS_E2E_SERVER!;
+  const proxy = await flakyProxy(new URL(real));
+  try {
+    const login = `e2e-offline-${Date.now()}@example.com`;
+    const extensionUrl = await signUpInBrowser(proxy.url, login);
+    const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+    ubs(session, 'login', '--server', real, '--login', login);
+
+    // A new device syncs nothing until opted in, so nothing would need the connection.
+    const options = await context.newPage();
+    await options.goto(`${extensionUrl}/options.html`);
+    await options.getByRole('checkbox', { name: 'Open tabs' }).check();
+    const popup = await context.newPage();
+    await popup.goto(`${extensionUrl}/popup.html`);
+    await popup.getByRole('button', { name: 'Sync now' }).click();
+    await expect(popup.getByText('Synced just now')).toBeVisible();
+
+    await proxy.cut();
+    await popup.getByRole('button', { name: 'Sync now' }).click();
+    await expect(popup.getByText(/^(Offline, will retry|Sync failed)/)).toBeVisible({ timeout: 30_000 });
+
+    await proxy.restore();
+    await popup.getByRole('button', { name: 'Sync now' }).click();
+    await expect(popup.getByText('Synced just now')).toBeVisible({ timeout: 30_000 });
+    await expect(popup.getByText(/^(Offline, will retry|Sync failed)/)).toHaveCount(0);
+  } finally {
+    await proxy.stop().catch(() => undefined);
+  }
 });
 
 test('files go both ways between Chromium and a CLI device, only to devices that accept them', async () => {
