@@ -3,7 +3,7 @@
 // drives Firefox with Puppeteer over WebDriver BiDi, still under Playwright's runner
 // and dev server. Install the browser with `npx puppeteer browsers install firefox`.
 import { expect, test } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
+import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createReadStream, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -37,6 +37,30 @@ function ubs(sessionFile: string, ...args: string[]): string {
     env: { ...process.env, UBS_SESSION_FILE: sessionFile, UBS_PASSPHRASE: PASSPHRASE },
     encoding: 'utf8',
   });
+}
+
+/** Runs `ubs` in the background, collecting its output so tests can wait for lines. */
+function ubsLive(sessionFile: string, ...args: string[]) {
+  const child: ChildProcessWithoutNullStreams = spawn(path.join(repoRoot, 'target/release/ubs'), args, {
+    env: { ...process.env, UBS_SESSION_FILE: sessionFile, UBS_PASSPHRASE: PASSPHRASE },
+  });
+  let out = '';
+  child.stdout.on('data', (d: Buffer) => (out += d.toString()));
+  child.stderr.on('data', (d: Buffer) => (out += d.toString()));
+  const exited = new Promise<number | null>((resolve) => child.on('exit', resolve));
+  return {
+    child,
+    exited,
+    async waitFor(pattern: RegExp, timeout = 20_000): Promise<string> {
+      const deadline = Date.now() + timeout;
+      for (;;) {
+        const m = pattern.exec(out);
+        if (m) return m[1] ?? m[0];
+        if (Date.now() > deadline) throw new Error(`timed out waiting for ${pattern}; output:\n${out}`);
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    },
+  };
 }
 
 /**
@@ -230,6 +254,50 @@ test('Firefox follows along when another device removes it', async () => {
   // The push channel tells the background at once; the open page switches without a reload.
   await options.waitForSelector('::-p-text(removed from the account on another device)', { timeout: 20_000 });
   await options.waitForSelector('::-p-text(Set up sync)');
+});
+
+test('pairing: the CLI shows a code, Firefox joins with it', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-firefox-pair-${Date.now()}@example.com`;
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'signup', '--server', server, '--login', login);
+
+  const offer = ubsLive(session, 'pair-offer');
+  const code = await offer.waitFor(/Pairing code: (\S+)/);
+  const options = await openExtensionPage(browser, 'options.html');
+  await click(options, 'button', 'Pair with a device');
+  await fill(options, 'Pairing code', code);
+  await fill(options, 'Server', server);
+  await click(options, 'button', 'Continue to');
+  await options.waitForSelector(`::-p-text(${login})`);
+  await click(options, 'button', 'Join');
+  await options.waitForSelector('.sas', { timeout: 20_000 });
+  await expect.poll(() => options.$eval('.sas', (el) => /\d/.test(el.textContent ?? ''))).toBe(true);
+  const shown = (await options.$eval('.sas', (el) => el.textContent ?? '')).replace(/\s/g, '');
+  await offer.waitFor(/wants to join/);
+  offer.child.stdin.write(`${shown}\n`);
+  expect(await offer.exited).toBe(0);
+  await options.waitForSelector(`::-p-text(Signed in as ${login})`, { timeout: 20_000 });
+});
+
+test('pairing: Firefox shows a code, the CLI joins with its link', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-firefox-offer-${Date.now()}@example.com`;
+  const options = await signUpInBrowser(server, login);
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+
+  await click(options, 'button', 'Show a code for a new device');
+  await options.waitForSelector('.pairing-code');
+  const code = ((await options.$eval('.pairing-code', (el) => el.textContent)) ?? '').trim();
+  const joining = ubsLive(session, 'pair-join', `${server}/pair#${code}`);
+  expect(await joining.waitFor(/Joining (\S+)'s account/)).toBe(login);
+  const sas = await joining.waitFor(/Enter this number on the other device: (\d{6})/);
+  await options.waitForSelector('::-p-text(wants to join your account)');
+  await fill(options, 'Enter the 6-digit number it shows', sas);
+  await click(options, 'button', 'Add device');
+  await options.waitForSelector('::-p-text(Added )');
+  expect(await joining.exited).toBe(0);
+  expect(ubs(session, 'devices')).toContain('E2E Firefox');
 });
 
 // UBS_E2E_BIG_MIB=2048 sends a file that size instead, as the Chromium large-file test does.
