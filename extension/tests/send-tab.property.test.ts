@@ -71,6 +71,8 @@ describe('send tab, property tests', () => {
       maxLength: 40,
     });
 
+    // Across all runs, so a generator that never reaches the hard cases can't pass.
+    const reached = { sent: 0, queued: 0, refused: 0, replayed: 0 };
     await fc.assert(
       fc.asyncProperty(steps, fates, async (plan, fateList) => {
         const a = await signupDevice();
@@ -129,6 +131,7 @@ describe('send tab, property tests', () => {
               // The server answered with an error: the person was told, and nothing was queued.
             }
             if (outcome !== 'refused') sent.add(tab.id);
+            reached[outcome === 'sent' ? 'sent' : outcome]++;
           } else if (step.do === 'flush') {
             await attempt(() => queue.flush(net(a)));
           } else if (step.do === 'process') {
@@ -151,6 +154,7 @@ describe('send tab, property tests', () => {
         await onB.process();
         await onA.process();
 
+        reached.replayed += heard.length;
         expect([...opened].sort()).toEqual([...sent].sort());
         expect(await a.client.commands()).toEqual([]);
         expect(await b.client.commands()).toEqual([]);
@@ -159,5 +163,11 @@ describe('send tab, property tests', () => {
       }),
       { numRuns: RUNS, seed: SEED ? Number(SEED) : undefined, path: PATH, endOnFailure: true },
     );
+    if (!SEED && !PATH) {
+      expect(reached.sent).toBeGreaterThan(0);
+      expect(reached.queued).toBeGreaterThan(0);
+      expect(reached.refused).toBeGreaterThan(0);
+      expect(reached.replayed).toBeGreaterThan(0);
+    }
   }, 600_000);
 });
