@@ -33,6 +33,8 @@ declare const chrome: {
   downloads: {
     search(query: { state?: string }): Promise<Array<{ filename: string; fileSize: number }>>;
   };
+  tabs: { query(query: { active: boolean }): Promise<Array<{ url?: string }>> };
+  notifications: { getAll(callback: (all: Record<string, unknown>) => void): void };
 };
 
 const extensionPath = path.resolve(import.meta.dirname, '../.output/chrome-mv3-e2e');
@@ -701,16 +703,13 @@ test('a tab sent from another device opens in the background and a notification 
 
   const notices = () =>
     popup.evaluate(
-      () =>
-        new Promise<Array<{ title: string; message: string }>>((resolve) =>
-          chrome.notifications.getAll((all) => resolve(Object.values(all) as never)),
-        ),
+      () => new Promise<number>((resolve) => chrome.notifications.getAll((all) => resolve(Object.keys(all).length))),
     );
   // The tab opened behind the one in front: the popup page stays the active tab.
   const activeUrls = await popup.evaluate(async () => (await chrome.tabs.query({ active: true })).map((t) => t.url));
   expect(activeUrls).toContain(popup.url());
   expect(activeUrls).not.toContain(sentUrl);
-  await expect.poll(async () => (await notices()).length, { timeout: 10_000 }).toBeGreaterThan(0);
+  await expect.poll(notices, { timeout: 10_000 }).toBeGreaterThan(0);
 });
 
 test('on a server that needs an invite, sign-up asks for the code and refuses a wrong one', async () => {
