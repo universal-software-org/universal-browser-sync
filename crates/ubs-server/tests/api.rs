@@ -272,6 +272,7 @@ scenarios!(
     hostile_bodies,
     usage_matches_what_is_stored,
     command_queues_match_a_model,
+    records_match_a_model,
     tokens_name_the_cell,
     accounts_move,
     servers_share_a_remote_store,
@@ -4697,6 +4698,128 @@ async fn command_queues_match_a_model(dbs: &Databases) {
                 .map(|c| (c.id, c.payload))
                 .collect();
             assert_eq!(inbox, model[i], "device {i}'s inbox");
+        }
+    }
+}
+
+/// Random batches of uploads and tombstones from two devices, some with a baseline that is stale,
+/// and pulls from any point in any page size: a pull returns exactly the records changed after
+/// that point, once each, in order, as the last upload of each left them.
+async fn records_match_a_model(dbs: &Databases) {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+    use std::collections::BTreeMap;
+
+    let srv = TestServer::new(dbs).await;
+    let a = srv.signup("recmodel@example.com").await;
+    let b = srv.login("recmodel@example.com").await;
+    let devices = [&a, &b];
+    let cases: usize = std::env::var("UBS_FUZZ_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let seed = std::env::var("UBS_FUZZ_SEED").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
+    println!("UBS_FUZZ_SEED={seed}");
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::from_seed(RngAlgorithm::ChaCha, &sha2::Sha256::digest(seed.as_bytes())),
+    );
+    let step = (
+        0usize..2,
+        0u8..3,
+        proptest::collection::vec((0usize..6, 0u8..4, 0usize..50), 1..4),
+        0u8..4,
+        0usize..4,
+        1u32..5,
+    );
+    // collection -> id -> (modified, data or None for a tombstone)
+    type Stored = BTreeMap<String, (i64, Option<Vec<u8>>)>;
+    let mut model: BTreeMap<&str, Stored> = BTreeMap::new();
+    // What each device last heard of each collection's time.
+    let mut heard = [[0i64; 2]; 2];
+    let mut times: Vec<i64> = vec![0];
+    for _ in 0..cases * 5 {
+        let (who, what, batch, baseline, back, page) =
+            step.new_tree(&mut runner).unwrap().current();
+        let c = ["history", "tabs"][what as usize % 2];
+        let ci = what as usize % 2;
+        if what < 2 {
+            let records: Vec<(String, Option<Vec<u8>>)> = {
+                // Ids within a batch are distinct.
+                let mut seen = std::collections::BTreeSet::new();
+                batch
+                    .iter()
+                    .filter(|(id, _, _)| seen.insert(*id))
+                    .map(|(id, kind, size)| {
+                        (format!("r{id}"), (*kind != 0).then(|| vec![*kind; *size]))
+                    })
+                    .collect()
+            };
+            let truth = model
+                .get(c)
+                .map_or(0, |m| m.values().map(|v| v.0).max().unwrap_or(0));
+            let since = match baseline {
+                0 => None,
+                1 => Some(heard[who][ci]),
+                // A time the server never reached: it was restored from a backup, so refuse.
+                3 => Some(truth + 1 + back as i64),
+                _ => Some(truth),
+            };
+            match devices[who].push(c, &records, since).await {
+                Ok(done) => {
+                    // Accepted: the baseline was the collection's own time.
+                    if let Some(since) = since {
+                        assert_eq!(since, truth, "accepted a baseline that was not current");
+                    }
+                    assert!(done.modified > truth, "time moved on");
+                    heard[who][ci] = done.modified;
+                    // Each record has its own time, between the old time and the new one.
+                    let learned = devices[who].pull(c, truth, Some(page)).await.unwrap();
+                    let mut ids: Vec<&String> = records.iter().map(|r| &r.0).collect();
+                    ids.sort();
+                    let mut got: Vec<&String> = learned.records.iter().map(|r| &r.id).collect();
+                    got.sort();
+                    assert_eq!(got, ids, "a push changes just the records in it");
+                    let m = model.entry(c).or_default();
+                    for r in &learned.records {
+                        assert!(r.modified > truth && r.modified <= done.modified);
+                        let data = records.iter().find(|x| x.0 == r.id).unwrap().1.clone();
+                        m.insert(r.id.clone(), (r.modified, data));
+                        times.push(r.modified);
+                    }
+                }
+                Err(e) => {
+                    assert_eq!(e.code(), Some("modified_since"));
+                    assert!(
+                        since.unwrap() < truth || since.unwrap() > truth,
+                        "refused a good baseline"
+                    );
+                }
+            }
+        } else {
+            let from = times[times.len().saturating_sub(1 + back) % times.len()];
+            let got = devices[who].pull(c, from, Some(page)).await.unwrap();
+            let mut want: Vec<(i64, String, Option<Vec<u8>>)> = model
+                .get(c)
+                .into_iter()
+                .flatten()
+                .filter(|(_, v)| v.0 > from)
+                .map(|(id, v)| (v.0, id.clone(), v.1.clone()))
+                .collect();
+            want.sort();
+            let have: Vec<(i64, String, Option<Vec<u8>>)> = got
+                .records
+                .iter()
+                .map(|r| {
+                    (
+                        r.modified,
+                        r.id.clone(),
+                        (!r.deleted).then(|| r.data.clone()),
+                    )
+                })
+                .collect();
+            assert_eq!(have, want, "pull since {from} in pages of {page}");
+            heard[who][ci] = heard[who][ci].max(got.last_modified);
         }
     }
 }
