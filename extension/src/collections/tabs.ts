@@ -55,6 +55,8 @@ export interface TabsDeps {
 export const TABS_SCHEMA = 1;
 /** Snapshots from devices that stop syncing expire after three weeks. */
 const TTL_SECS = 21 * 24 * 3600;
+/** Stands in for a digest while the server's copy is uncertain, as when an answer is lost; no snapshot has this digest. */
+const UNCONFIRMED = 'deleting';
 /** Stays well under the server's 256 KiB record limit after encryption. */
 const MAX_SNAPSHOT_BYTES = 200 * 1024;
 
@@ -76,6 +78,9 @@ export class TabsCollection implements Collection {
     if (!this.deps.shared) {
       // Nothing to delete unless a snapshot was uploaded since the last deletion.
       if ((await this.deps.lastUpload.getValue()) === null) return [];
+      // If the deletion's answer is lost, the snapshot may be gone while the old digest still stands:
+      // sharing again must not take the unchanged snapshot for one the server already has.
+      await this.deps.lastUpload.setValue(UNCONFIRMED);
       return [{ id: this.deps.deviceId, data: null }];
     }
     const tabs = await this.deps.readTabs();
@@ -83,7 +88,11 @@ export class TabsCollection implements Collection {
     // snapshot instead of replacing it with an empty one.
     if (!tabs.some((t) => !t.incognito)) return [];
     const windows = snapshotWindows(tabs);
-    if ((await snapshotDigest(this.deps.deviceName, windows)) === (await this.deps.lastUpload.getValue())) return [];
+    const last = await this.deps.lastUpload.getValue();
+    if ((await snapshotDigest(this.deps.deviceName, windows)) === last) return [];
+    // If the answer is lost the server may have a snapshot this device never heard of; stopping
+    // sharing must still delete it.
+    if (last === null) await this.deps.lastUpload.setValue(UNCONFIRMED);
     const record: TabsRecord = {
       deviceId: this.deps.deviceId,
       deviceName: this.deps.deviceName,

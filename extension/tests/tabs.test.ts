@@ -165,6 +165,25 @@ describe('TabsCollection', () => {
     expect(await c.collectOutgoing()).toHaveLength(1);
   });
 
+  it('uploads again after sharing resumes, when the answer to its deletion was lost', async () => {
+    const { c, state } = collection([tab({ url: 'https://a.example/' })]);
+    await c.onUploaded(await c.collectOutgoing());
+    state.shared = false;
+    // The deletion reached the server; the device never heard, so it never called onUploaded.
+    expect(await c.collectOutgoing()).toEqual([{ id: 'me', data: null }]);
+    // It tries again while not shared.
+    expect(await c.collectOutgoing()).toEqual([{ id: 'me', data: null }]);
+    state.shared = true;
+    expect(await c.collectOutgoing()).toHaveLength(1);
+  });
+
+  it('deletes its snapshot when sharing stops after an upload whose answer was lost', async () => {
+    const { c, state } = collection([tab({ url: 'https://a.example/' })]);
+    expect(await c.collectOutgoing()).toHaveLength(1); // reached the server; onUploaded never ran
+    state.shared = false;
+    expect(await c.collectOutgoing()).toEqual([{ id: 'me', data: null }]);
+  });
+
   it('shows one device’s tabs on another through the real server', async () => {
     const a = await signupDevice();
     const b = await addDevice(a);
