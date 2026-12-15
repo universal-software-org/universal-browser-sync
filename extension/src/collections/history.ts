@@ -143,18 +143,25 @@ export class HistoryCollection implements Collection {
   private async applyDeletion(id: string, rec: HistoryRecord): Promise<void> {
     await this.deps.store.deleteMirror(id);
     const synthetic = new Set(await this.deps.store.getSynthetic(id));
-    const newer = (await localVisits(this.deps.history, rec.url)).filter(
+    const held = (await this.unfinished()).get(id)?.visits ?? [];
+    const newer = mergeVisits(await localVisits(this.deps.history, rec.url), held).filter(
       (t) => !synthetic.has(t) && t > (rec.deletedAt ?? 0) + DELETION_SKEW_MS,
     );
-    const putBack = newer.length > 0 ? { url: rec.url, visits: this.deps.canSetVisitTime ? newer : [] } : null;
+    const putBack = newer.length > 0 ? { url: rec.url, visits: newer } : null;
     if (putBack) await this.deps.store.putUnfinished(id, putBack);
+    else await this.deps.store.deleteUnfinished(id);
     this.deps.guard.expect(rec.url);
     await this.deps.history.deleteUrl({ url: rec.url });
     if (putBack) await this.finish(id, putBack);
   }
 
-  /** Adds what an unfinished change is still missing, then forgets the change. */
-  private async finish(id: string, { url, visits, title }: UnfinishedHistory): Promise<void> {
+  private async unfinished(): Promise<Map<string, UnfinishedHistory>> {
+    return new Map(await this.deps.store.unfinished(this.deps.opener));
+  }
+
+  /** Adds to the browser what an unfinished change is still missing. */
+  private async finish(id: string, change: UnfinishedHistory): Promise<void> {
+    const { url, visits, title } = change;
     let local = await localVisits(this.deps.history, url);
     if (this.deps.canSetVisitTime) {
       for (const visitTime of visits.filter((t) => !local.includes(t))) {
@@ -170,13 +177,16 @@ export class HistoryCollection implements Collection {
       }
       // That stand-in is the earliest visit there, and is never uploaded as real.
       if (local.length > 0) await this.deps.store.addSynthetic(id, [Math.min(...local)]);
+      // The real times are now held nowhere else, so they stay until uploaded.
+      if (visits.length > 0) return this.deps.store.putUnfinished(id, { ...change, uploadOnly: true });
     }
     await this.deps.store.deleteUnfinished(id);
   }
 
   /** Completes changes the extension was stopped in the middle of, before anything reads the pages. */
   private async finishInterrupted(): Promise<void> {
-    for (const [id, change] of await this.deps.store.unfinished(this.deps.opener)) {
+    for (const [id, change] of await this.unfinished()) {
+      if (change.uploadOnly) continue;
       try {
         await this.finish(id, change);
       } catch (err) {
@@ -211,6 +221,7 @@ export class HistoryCollection implements Collection {
     const cutoff = this.now() - this.windowMs;
     const out: Outgoing[] = [];
     const nothingToSend: DirtyHistoryEntry[] = [];
+    const unfinished = await this.unfinished();
     for (const entry of await this.deps.store.dirty(MAX_OUTGOING, this.deps.opener)) {
       const id = this.deps.recordId(entry.url);
       if (entry.removed) {
@@ -228,8 +239,10 @@ export class HistoryCollection implements Collection {
       const remote = (await this.deps.store.getMirror(id)) ?? [];
       const synthetic = new Set(await this.deps.store.getSynthetic(id));
       const local = (await localVisits(this.deps.history, entry.url)).filter((t) => !synthetic.has(t));
-      const visits = mergeVisits(local, remote).filter((t) => t >= cutoff);
+      const held = unfinished.get(id)?.visits ?? [];
+      const visits = mergeVisits(mergeVisits(local, held), remote).filter((t) => t >= cutoff);
       if (visits.length === 0 || sameVisits(visits, remote)) {
+        await this.deps.store.deleteUnfinished(id);
         nothingToSend.push(entry);
         continue;
       }
@@ -259,6 +272,7 @@ export class HistoryCollection implements Collection {
       if (!p) continue;
       if (p.visits.length > 0) await this.deps.store.putMirror(r.id, p.visits);
       else await this.deps.store.deleteMirror(r.id);
+      await this.deps.store.deleteUnfinished(r.id);
       done.push(p.entry);
     }
     await this.deps.store.clearDirty(done);

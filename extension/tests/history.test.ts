@@ -494,6 +494,20 @@ describe('history deletions and interruptions', () => {
     for (const p of [a, b]) expect(p.history.visits.get(url)).toEqual([later]);
   });
 
+  it('syncs a visit made on Chrome after another device deleted the page', async () => {
+    const { a, b } = await twoDevices('firefox', 'chrome');
+    await a.visit(url, before);
+    await a.sync();
+    await b.sync();
+
+    await a.remove(url);
+    await a.sync();
+    await b.visit(url, later);
+    for (const p of [b, a, b]) await p.sync();
+
+    expect(a.history.visits.get(url)).toEqual([later]);
+  });
+
   it('does not add a page to Chrome whose visits are older than its window', async () => {
     const da = await signupDevice();
     const a = browserDevice(da, 'firefox', 'a', da.client, 365 * DAY);

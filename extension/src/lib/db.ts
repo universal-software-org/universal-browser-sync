@@ -21,8 +21,8 @@ export interface UbsDb extends DBSchema {
   /** Visit times (ms) that exist locally only because sync added them at sync
    *  time (Chrome cannot backdate visits); never uploaded. Keyed by record ID. */
   historySynthetic: { key: string; value: number[] };
-  /** Changes to the browser's history that sync has begun and not finished (a sealed
-   *  `UnfinishedHistory`). Keyed by record ID. */
+  /** Changes to the browser's history that sync has begun and not finished, and visits Chrome can't
+   *  hold that are still to be uploaded (a sealed `UnfinishedHistory`). Keyed by record ID. */
   historyUnfinished: { key: string; value: SealedEntry };
   /** Sync GUID -> this browser's bookmark ID. */
   bookmarkMap: { key: string; value: string };
