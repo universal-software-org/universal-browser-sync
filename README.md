@@ -161,6 +161,22 @@ npm run api:check         # fails if the TypeScript API types are stale
 npm run build             # .output/chrome-mv3 and .output/firefox-mv3
 ```
 
+The property and model tests run a small number of random cases by default. To search harder
+(a failure prints its seed, which replays it):
+
+```sh
+# Server: hostile bodies, and models of usage, commands, records, files, devices and passphrases
+UBS_FUZZ_CASES=2000 cargo test --release -p ubs-server --test api
+UBS_FUZZ_SEED=<seed> cargo test --release -p ubs-server --test api <scenario>
+UBS_TEST_STORE=remote cargo test --release -p ubs-server --test api   # through a remote store
+PROPTEST_CASES=20000 cargo test --release -p ubs-proto -p ubs-store-proto -p ubs-crypto
+
+# Extension: history, bookmarks, tabs, send tab, files, share history and the parsers
+cd extension
+UBS_PROPERTY_RUNS=1000 npx vitest run tests/*.property.test.ts
+UBS_PROPERTY_SEED=<seed> UBS_PROPERTY_PATH=<path> npx vitest run tests/<file>.property.test.ts
+```
+
 The `ubs` CLI (`cargo run -p ubs-cli -- --help`) is a second client used by the
 end-to-end tests; it is handy for poking at a server too.
 
