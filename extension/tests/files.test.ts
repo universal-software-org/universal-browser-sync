@@ -4,7 +4,7 @@ import { ApiError } from '@/api/client';
 import { addToOutbox, inboxFile, outboxEntry, pruneOutbox } from '@/lib/file-store';
 import type { PendingFile } from '@/lib/storage';
 import { CommandProcessor, type FileCommand } from '@/sync/commands';
-import { FILE_CHUNK_LEN, type FileApi, chunkRetry } from '@/sync/chunk-transfer';
+import { FILE_CHUNK_LEN, type FileApi, chunkRetry, dropBlob } from '@/sync/chunk-transfer';
 import { sanitizeFilename } from '@/sync/filename';
 import { FileReceiver, MAX_SAVE_ATTEMPTS, type UploadState, sendFile } from '@/sync/files';
 
@@ -53,6 +53,9 @@ function receiver(
     seen: memoryItem<string[]>([]),
     openTab: async () => {},
     receiveFile: (_, sealed) => files.add(sealed),
+    dropReplayedFile: async (command) => {
+      if (!(await files.holds(command.blobId))) await dropBlob(device.client, command.blobId);
+    },
     sendReceipt: async () => {},
     onReceipt: async () => {},
   });
@@ -352,6 +355,65 @@ describe('sending files through the real server', () => {
     await r.commands.process();
     expect(await r.files.process()).toEqual({ saved: 1, dropped: 0, waiting: 0 });
     expect(r.saved[0]!.data).toEqual(data);
+  });
+
+  it('sends the same command again when only its answer was lost, so the file is saved once', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    let saved: UploadState | undefined;
+    const saveState = async (state: UploadState) => void (saved = state);
+    const data = bytes(10);
+    const { api } = watched(a);
+    const sendCommand = api.sendCommand;
+    // The command reaches the server, the answer doesn't reach this device.
+    api.sendCommand = async (t, payload) => {
+      await sendCommand(t, payload);
+      throw new TypeError('Failed to fetch');
+    };
+    await expect(sendFile(api, a.key, sender(a), b.deviceId, outgoing(data), { saveState })).rejects.toThrow();
+    api.sendCommand = sendCommand;
+    await sendFile(api, a.key, sender(a), b.deviceId, outgoing(data), { resume: saved, saveState });
+    const r = receiver(b);
+    await r.commands.process();
+    expect(await r.files.process()).toEqual({ saved: 1, dropped: 0, waiting: 0 });
+    expect(r.saved).toHaveLength(1);
+  });
+
+  it('does not send a file twice when its command arrived, was acted on, and only the answer was lost', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    let saved: UploadState | undefined;
+    const saveState = async (state: UploadState) => void (saved = state);
+    const data = bytes(10);
+    const { api } = watched(a);
+    const blobs: string[] = [];
+    const createBlob = api.createBlob;
+    api.createBlob = async (t, size) => {
+      const blob = await createBlob(t, size);
+      blobs.push(blob.id);
+      return blob;
+    };
+    const sendCommand = api.sendCommand;
+    api.sendCommand = async (t, payload) => {
+      await sendCommand(t, payload);
+      throw new TypeError('Failed to fetch');
+    };
+    await expect(sendFile(api, a.key, sender(a), b.deviceId, outgoing(data), { saveState })).rejects.toThrow();
+    api.sendCommand = sendCommand;
+    // The target saves the file and deletes it from the server before the sender tries again.
+    const r = receiver(b);
+    await r.commands.process();
+    expect(await r.files.process()).toEqual({ saved: 1, dropped: 0, waiting: 0 });
+    // The blob is gone, so the sender starts the upload again; its command repeats the first's ID.
+    await sendFile(api, a.key, sender(a), b.deviceId, outgoing(data), { resume: saved, saveState });
+    await r.commands.process();
+    await r.files.process();
+    expect(r.saved).toHaveLength(1);
+    // The upload made again is deleted too, though nobody will download it.
+    expect(blobs).toHaveLength(2);
+    for (const id of blobs) {
+      expect(await b.client.getBlobChunk(id, 0).catch((e: unknown) => (e as ApiError).status)).toBe(404);
+    }
   });
 
   it('deletes the blob when sending the command fails', async () => {

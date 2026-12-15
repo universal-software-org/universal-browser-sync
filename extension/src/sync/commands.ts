@@ -243,6 +243,11 @@ export class CommandProcessor {
       openTab(command: OpenTabCommand): Promise<void>;
       /** Takes the command as it arrived, still sealed, as well as opened. */
       receiveFile(command: FileCommand, sealed: Uint8Array): Promise<void>;
+      /**
+       * A file command seen before, dropped as a replay. Its blob may be one the sender uploaded again
+       * after the first command's answer was lost: nobody will download it, so delete it. Best effort.
+       */
+      dropReplayedFile?(command: FileCommand): Promise<void>;
       /** Tells the sender of an opened tab. Failing doesn't stop the run: the tab is open. */
       sendReceipt(command: OpenTabCommand, status: 'opened'): Promise<void>;
       /** Another device says what became of a command this one sent. */
@@ -310,6 +315,7 @@ export class CommandProcessor {
           ) => Promise<void>;
           await handle(command, result);
         } else {
+          if (command?.kind === 'file') await this.deps.dropReplayedFile?.(command).catch(() => {});
           result.rejected += 1;
         }
         // Acknowledge everything handled, including rejects, so nothing loops forever.

@@ -828,6 +828,10 @@ export class Controller {
         seen: seenCommandsItem,
         openTab: (c) => this.openReceivedTab(c),
         receiveFile: async (_, sealed) => (await this.fileReceiver()).add(sealed),
+        dropReplayedFile: async (c) => {
+          // The same blob can be the one the first copy of this command is still waiting to save.
+          if (!(await (await this.fileReceiver()).holds(c.blobId))) await dropBlob(client, c.blobId);
+        },
         sendReceipt: (c, status) => this.sendReceipt(c.senderDeviceId, c.id, status),
         onReceipt: (r) => this.history.applyReceipt(r.ref, r.senderDeviceId, r.status),
       }).process();

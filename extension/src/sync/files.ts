@@ -44,6 +44,12 @@ export interface UploadState {
   blobId: string;
   /** The file's key, base64. */
   key: string;
+  /**
+   * The ID of the command that will name this file. It is made once, so that sending the command
+   * again after only its answer was lost repeats the ID, which the target drops as a replay
+   * instead of saving the file twice.
+   */
+  commandId: string;
   /** Chunks the server has, from the first. */
   sent: number;
 }
@@ -80,7 +86,8 @@ export async function sendFile(
   const size = file.blob.size;
   const chunks = chunkCount(size);
 
-  const begin = async (): Promise<UploadState> => {
+  // `commandId` carries over a restart: the blob may be gone because the first command arrived and was acted on.
+  const begin = async (commandId: string = crypto.randomUUID()): Promise<UploadState> => {
     const blob = await api.createBlob(targetDevice, size);
     if (blob.chunks !== chunks) {
       await dropBlob(api, blob.id);
@@ -88,7 +95,13 @@ export async function sendFile(
     }
     const fileKey = FileKey.generate();
     try {
-      return { deviceId: targetDevice, blobId: blob.id, key: toBase64(fileKey.toBytes()), sent: 0 };
+      return {
+        deviceId: targetDevice,
+        blobId: blob.id,
+        key: toBase64(fileKey.toBytes()),
+        commandId,
+        sent: 0,
+      };
     } finally {
       fileKey.free();
     }
@@ -137,12 +150,12 @@ export async function sendFile(
     } catch (err) {
       // Gone since: no chunk for an hour (or a day since it began), so the server deleted it. Start again.
       if (!(resume && err instanceof ApiError && err.status === 404)) throw err;
-      state = await begin();
+      state = await begin(state.commandId);
       await upload(state);
     }
     const command: FileCommand = {
       kind: 'file',
-      id: crypto.randomUUID(),
+      id: state.commandId,
       blobId: state.blobId,
       name: file.name.slice(0, 255) || 'file',
       size,
@@ -209,6 +222,12 @@ export class FileReceiver {
   async add(sealed: Uint8Array, now = Date.now()): Promise<void> {
     const pending = await this.deps.pending.getValue();
     await this.deps.pending.setValue([...pending, { payload: toBase64(sealed), receivedAt: now, attempts: 0 }]);
+  }
+
+  /** Whether a file waiting to be saved reads from this blob. */
+  async holds(blobId: string): Promise<boolean> {
+    const pending = await this.deps.pending.getValue();
+    return pending.some((entry) => this.open(entry)?.blobId === blobId);
   }
 
   /** Saves what it can. Concurrent calls share one run. */
