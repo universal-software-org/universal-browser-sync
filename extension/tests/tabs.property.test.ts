@@ -59,6 +59,42 @@ describe('tab snapshots, property tests', () => {
     );
   });
 
+  it('a snapshot over the size limit drops the tabs used longest ago and nothing else', () => {
+    // Long addresses and titles, so that a few dozen tabs do not fit.
+    const bigTab: fc.Arbitrary<RawTab> = fc.record({
+      windowId: fc.integer({ min: 1, max: 3 }),
+      index: fc.nat({ max: 80 }),
+      url: fc
+        .tuple(fc.uuid(), fc.integer({ min: 1500, max: 3900 }))
+        .map(([id, n]) => `https://big.example/${id}/${'a'.repeat(n)}`),
+      title: fc.string({ minLength: 250, maxLength: 500 }),
+      pinned: fc.boolean(),
+      incognito: fc.constant(false),
+      lastAccessed: fc.nat({ max: 1000 }),
+    });
+    let evicted = 0;
+    fc.assert(
+      fc.property(fc.array(bigTab, { minLength: 40, maxLength: 90 }), (tabs) => {
+        const kept = snapshotWindows(tabs).flat();
+        expect(JSON.stringify(snapshotWindows(tabs)).length).toBeLessThanOrEqual(200 * 1024);
+        const eligible = tabs.filter((t) => t.url && isSyncableUrl(t.url));
+        expect(kept.length).toBeLessThanOrEqual(eligible.length);
+        if (kept.length < eligible.length) evicted++;
+        // What stayed is the more recently used: no dropped tab was used after a kept one.
+        const keptUrls = new Set(kept.map((e) => e.url));
+        const dropped = eligible.filter((t) => !keptUrls.has(t.url!));
+        const keptTabs = eligible.filter((t) => keptUrls.has(t.url!));
+        if (dropped.length > 0 && keptTabs.length > 0) {
+          expect(Math.max(...dropped.map((t) => t.lastAccessed ?? 0))).toBeLessThanOrEqual(
+            Math.min(...keptTabs.map((t) => t.lastAccessed ?? 0)),
+          );
+        }
+      }),
+      { numRuns: RUNS * 5, endOnFailure: true, seed: SEED ? Number(SEED) : undefined },
+    );
+    if (!SEED) expect(evicted, 'no case was over the size limit').toBeGreaterThan(0);
+  });
+
   type Fate = 'pass' | 'down' | 'lost';
   type Step = { do: 'tabs'; tabs: RawTab[] } | { do: 'share'; on: boolean } | { do: 'sync'; fate: Fate };
   const step: fc.Arbitrary<Step> = fc.oneof(
