@@ -174,6 +174,8 @@ export class HistoryCollection implements Collection {
       // Chrome can't backdate: one visit stamped now makes the page known.
       const adding = local.length === 0;
       if (adding) {
+        // Noted again: this may be finishing a change made long ago, and be stopped too.
+        await this.deps.store.putUnfinished(id, { ...change, at: this.now() });
         this.deps.guard.expect(url);
         await this.deps.history.addUrl({ url, title });
         local = await localVisits(this.deps.history, url);
@@ -221,9 +223,7 @@ export class HistoryCollection implements Collection {
         await this.deps.history.addUrl({ url: rec.url, title: rec.title, visitTime });
       }
     } else if (local.length === 0 && visits.some((t) => t >= cutoff)) {
-      const standIn = { url: rec.url, title: rec.title, visits: [], at: this.now() };
-      await this.deps.store.putUnfinished(id, standIn);
-      await this.finish(id, standIn);
+      await this.finish(id, { url: rec.url, title: rec.title, visits: [], at: this.now() });
     }
   }
 

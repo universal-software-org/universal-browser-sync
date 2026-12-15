@@ -465,4 +465,21 @@ describe('history deletions and interruptions', () => {
 
     expect(a.history.visits.get(url)?.toSorted()).toEqual([before, real]);
   });
+
+  it('knows its stand-in when it is added only after a stop, and the extension stops again', async () => {
+    const da = await signupDevice();
+    let clock = NOW;
+    const a = profile(da, 'firefox', 'a');
+    const b = profile(await addDevice(da), 'chrome', 'b', { now: () => clock, stamp: () => clock });
+    await a.visit(url, before);
+    await a.sync();
+    await b.stopDuringSync('addUrl', false);
+    clock += 10 * MIN;
+    await b.stopDuringSync('addUrl');
+
+    await b.visit(url, clock + MIN);
+    for (const p of [b, a]) await p.sync();
+
+    expect(a.history.visits.get(url)?.toSorted()).toEqual([before, clock + MIN]);
+  });
 });
