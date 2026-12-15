@@ -4729,7 +4729,7 @@ async fn records_match_a_model(dbs: &Databases) {
     );
     let step = (
         0usize..2,
-        0u8..3,
+        0u8..4,
         proptest::collection::vec((0usize..6, 0u8..4, 0usize..50), 1..4),
         0u8..4,
         0usize..4,
@@ -4740,6 +4740,8 @@ async fn records_match_a_model(dbs: &Databases) {
     let mut model: BTreeMap<&str, Stored> = BTreeMap::new();
     // What each device last heard of each collection's time.
     let mut heard = [[0i64; 2]; 2];
+    // The newest time each collection reached, which an expired record doesn't take back.
+    let mut last: BTreeMap<&str, i64> = BTreeMap::new();
     let mut times: Vec<i64> = vec![0];
     for _ in 0..cases * 5 {
         let (who, what, batch, baseline, back, page) =
@@ -4758,9 +4760,7 @@ async fn records_match_a_model(dbs: &Databases) {
                     })
                     .collect()
             };
-            let truth = model
-                .get(c)
-                .map_or(0, |m| m.values().map(|v| v.0).max().unwrap_or(0));
+            let truth = last.get(c).copied().unwrap_or(0);
             let since = match baseline {
                 0 => None,
                 1 => Some(heard[who][ci]),
@@ -4776,6 +4776,7 @@ async fn records_match_a_model(dbs: &Databases) {
                     }
                     assert!(done.modified > truth, "time moved on");
                     heard[who][ci] = done.modified;
+                    last.insert(c, done.modified);
                     // Each record has its own time, between the old time and the new one.
                     let learned = devices[who].pull(c, truth, Some(page)).await.unwrap();
                     let mut ids: Vec<&String> = records.iter().map(|r| &r.0).collect();
@@ -4793,11 +4794,24 @@ async fn records_match_a_model(dbs: &Databases) {
                 }
                 Err(e) => {
                     assert_eq!(e.code(), Some("modified_since"));
-                    assert!(
-                        since.unwrap() < truth || since.unwrap() > truth,
-                        "refused a good baseline"
-                    );
+                    assert_ne!(since.unwrap(), truth, "refused a good baseline");
                 }
+            }
+        } else if what == 3 {
+            // A record whose time to live ran out is gone for everyone, but the collection's time stays.
+            let coll = ["history", "tabs"][back % 2];
+            let m = model.entry(coll).or_default();
+            if let Some(id) = m.keys().nth(who + back).cloned() {
+                m.remove(&id);
+                sqlx::query(
+                    "UPDATE records SET ttl_expires = $1 WHERE id = $2 AND collection = $3",
+                )
+                .bind(past())
+                .bind(&id)
+                .bind(coll)
+                .execute(&srv.db)
+                .await
+                .unwrap();
             }
         } else {
             let from = times[times.len().saturating_sub(1 + back) % times.len()];
