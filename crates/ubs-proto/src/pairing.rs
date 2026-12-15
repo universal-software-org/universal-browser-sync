@@ -226,4 +226,29 @@ mod link_tests {
         }
         assert_eq!(pairing_link("https://h/", "A.B"), "https://h/pair#A.B");
     }
+
+    proptest::proptest! {
+        /// Whatever is scanned or pasted, parsing answers, and what it returns is
+        /// cut from the input: a server that is an `http(s)` URL and a code that
+        /// isn't empty.
+        #[test]
+        fn any_text_parses_or_is_refused(input in "\\PC{0,200}|[a-z+.:/#@ ]{0,60}") {
+            if let Ok((server, code)) = parse_pairing_link(&input) {
+                proptest::prop_assert!(input.contains(code));
+                if let Some(server) = server {
+                    proptest::prop_assert!(!code.is_empty());
+                    proptest::prop_assert!(server.starts_with("http://") || server.starts_with("https://"));
+                    proptest::prop_assert!(input.contains(server));
+                }
+            }
+        }
+
+        /// A link made by `pairing_link` parses back to its parts.
+        #[test]
+        fn made_links_parse_back(host in "[a-z0-9.-]{1,30}", code in "[A-Za-z0-9.-]{1,40}") {
+            let server = format!("https://{host}");
+            let link = pairing_link(&server, &code);
+            proptest::prop_assert_eq!(parse_pairing_link(&link), Ok((Some(server.as_str()), code.as_str())));
+        }
+    }
 }

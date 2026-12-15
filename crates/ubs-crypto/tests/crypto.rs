@@ -383,7 +383,10 @@ fn known_answer_vectors() {
     let id = ak
         .collection_keys("history")
         .record_id("https://example.com/");
-    assert_eq!(data_encoding::HEXLOWER.encode(&*keys.auth_key), vectors::AUTH_KEY_HEX);
+    assert_eq!(
+        data_encoding::HEXLOWER.encode(&*keys.auth_key),
+        vectors::AUTH_KEY_HEX
+    );
     assert_eq!(id, vectors::HISTORY_RECORD_ID);
 }
 
@@ -491,4 +494,53 @@ fn pairing_codes_survive_being_typed_from_a_screen() {
         .replace('i', "1")
         .replace('b', "8");
     assert_eq!(PairingCode::parse(&typed).unwrap().to_string(), shown);
+}
+
+mod hostile_envelopes {
+    use proptest::prelude::*;
+    use ubs_crypto::{AccountKey, FileKey};
+
+    proptest! {
+        /// Whatever a server (or someone in between) hands back, opening it answers
+        /// rather than panics; it opens only an envelope we sealed, unchanged; and
+        /// what we seal opens to what we put in.
+        #[test]
+        fn records_open_only_what_was_sealed(
+            noise in proptest::collection::vec(any::<u8>(), 0..3000),
+            plain in proptest::collection::vec(any::<u8>(), 0..3000),
+            at in any::<prop::sample::Index>(),
+            flip in 1u8..,
+            cut in any::<prop::sample::Index>(),
+        ) {
+            let keys = AccountKey::generate().collection_keys("history");
+            prop_assert!(keys.decrypt("id", 1, &noise).is_err());
+            let sealed = keys.encrypt("id", 1, &plain);
+            prop_assert_eq!(keys.decrypt("id", 1, &sealed).unwrap(), plain);
+            let mut changed = sealed.clone();
+            let i = at.index(changed.len());
+            changed[i] ^= flip;
+            prop_assert!(keys.decrypt("id", 1, &changed).is_err());
+            prop_assert!(keys.decrypt("id", 1, &sealed[..cut.index(sealed.len())]).is_err());
+        }
+
+        #[test]
+        fn file_chunks_open_only_what_was_sealed(
+            noise in proptest::collection::vec(any::<u8>(), 0..3000),
+            plain in proptest::collection::vec(any::<u8>(), 0..3000),
+            index in any::<u32>(),
+            last in any::<bool>(),
+            at in any::<prop::sample::Index>(),
+            flip in 1u8..,
+        ) {
+            let key = FileKey::generate();
+            prop_assert!(key.open_chunk("blob", index, last, &noise).is_err());
+            let sealed = key.seal_chunk("blob", index, last, &plain);
+            prop_assert_eq!(key.open_chunk("blob", index, last, &sealed).unwrap(), plain);
+            prop_assert!(key.open_chunk("blob", index, !last, &sealed).is_err());
+            let mut changed = sealed;
+            let i = at.index(changed.len());
+            changed[i] ^= flip;
+            prop_assert!(key.open_chunk("blob", index, last, &changed).is_err());
+        }
+    }
 }

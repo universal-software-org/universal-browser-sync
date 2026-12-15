@@ -21,3 +21,6 @@ uuid.workspace = true
 futures-util = { workspace = true, optional = true }
 reqwest = { workspace = true, features = ["stream"], optional = true }
 tokio = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest = "1.12.0"

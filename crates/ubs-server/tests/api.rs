@@ -269,6 +269,7 @@ macro_rules! scenarios {
 
 scenarios!(
     signup_login_and_unlock,
+    hostile_bodies,
     tokens_name_the_cell,
     accounts_move,
     servers_share_a_remote_store,
@@ -4176,4 +4177,302 @@ async fn unauthenticated_push_cap(dbs: &Databases) {
     .await;
     assert_eq!(next_push(&mut first).await, Some(PushMessage::Ready));
     let _third = ws_raw(&a).await;
+}
+
+/// Bodies a client could send that no client of ours would: random bytes, a
+/// valid-looking CBOR value cut or corrupted, nesting thousands deep, lengths
+/// claiming gigabytes, JSON of the wrong shape. Whatever they are, the server
+/// answers (a 4xx, or 2xx when it happens to be valid) and does not fall over.
+/// `UBS_FUZZ_CASES` sets how many it sends to each endpoint (default 40).
+async fn hostile_bodies(dbs: &Databases) {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    let srv = TestServer::new(dbs).await;
+    let a = srv.signup("hostile").await;
+    let cases: usize = std::env::var("UBS_FUZZ_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let seed = std::env::var("UBS_FUZZ_SEED").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
+    println!("UBS_FUZZ_SEED={seed}");
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::from_seed(RngAlgorithm::ChaCha, &sha2::Sha256::digest(seed.as_bytes())),
+    );
+
+    let bytes = proptest::collection::vec(proptest::prelude::any::<u8>(), 0..512);
+    // A CBOR array/map/bytes header claiming `n` items, followed by little or nothing.
+    let claims = (
+        proptest::sample::select(vec![
+            0x80u8, 0x98, 0x99, 0x9a, 0x9b, 0xa0, 0xb9, 0xba, 0xbb, 0x58, 0x59, 0x5a, 0x5b, 0x78,
+            0x79, 0x7a, 0x7b,
+        ]),
+        proptest::collection::vec(proptest::prelude::any::<u8>(), 0..16),
+    )
+        .prop_map(|(head, rest)| [vec![head], rest].concat());
+    let nested = (
+        1usize..20_000,
+        proptest::sample::select(vec![0x81u8, 0xa1, 0x9f, 0xbf, 0xc1]),
+    )
+        .prop_map(|(depth, open)| {
+            let mut v = vec![open; depth];
+            v.push(0x00);
+            v
+        });
+    let json = proptest::sample::select(vec![
+        "{}",
+        "[]",
+        "null",
+        "\"x\"",
+        "1e999",
+        "{\"a\":{\"a\":{\"a\":1}}}",
+        "{\"login\":1}",
+        "{\"id\":\"not a uuid\"}",
+        "\u{0}",
+        "",
+    ])
+    .prop_map(|s| s.as_bytes().to_vec());
+    let deep_json =
+        (1usize..20_000).prop_map(|d| format!("{}{}", "[".repeat(d), "]".repeat(d)).into_bytes());
+    // Well-formed uploads with hostile field values, and the same cut or flipped.
+    let upload = (
+        proptest::string::string_regex("\\PC{0,80}").unwrap(),
+        proptest::prelude::any::<u16>(),
+        proptest::prelude::any::<bool>(),
+        proptest::collection::vec(proptest::prelude::any::<u8>(), 0..3000),
+        proptest::option::of(proptest::prelude::any::<u32>()),
+    )
+        .prop_map(|(id, schema, deleted, payload, ttl_secs)| RecordUpload {
+            id,
+            schema,
+            deleted,
+            payload,
+            ttl_secs,
+        });
+    let batch = proptest::collection::vec(upload, 0..6)
+        .prop_map(|b| {
+            let mut out = Vec::new();
+            ciborium::into_writer(&b, &mut out).unwrap();
+            out
+        })
+        .boxed();
+    let mangled = (
+        batch.clone(),
+        proptest::collection::vec(
+            (
+                proptest::prelude::any::<proptest::sample::Index>(),
+                proptest::prelude::any::<u8>(),
+            ),
+            0..4,
+        ),
+        proptest::option::of(proptest::prelude::any::<proptest::sample::Index>()),
+    )
+        .prop_map(|(mut b, flips, cut)| {
+            for (at, byte) in flips {
+                if !b.is_empty() {
+                    let i = at.index(b.len());
+                    b[i] = byte;
+                }
+            }
+            if let Some(c) = cut {
+                b.truncate(c.index(b.len() + 1));
+            }
+            b
+        });
+    let body = proptest::prop_oneof![bytes, claims, nested, json, deep_json, batch, mangled];
+
+    let id = uuid::Uuid::new_v4();
+    let targets: Vec<(reqwest::Method, String, &str, bool)> = vec![
+        (
+            reqwest::Method::POST,
+            "/v1/collections/tabs".into(),
+            "application/cbor",
+            true,
+        ),
+        (
+            reqwest::Method::POST,
+            "/v1/collections/history".into(),
+            "application/cbor",
+            true,
+        ),
+        (
+            reqwest::Method::POST,
+            "/v1/collections/%00..%2F%E2%80%AE".into(),
+            "application/cbor",
+            true,
+        ),
+        (
+            reqwest::Method::POST,
+            format!("/v1/devices/{id}/commands"),
+            "application/cbor",
+            true,
+        ),
+        (
+            reqwest::Method::POST,
+            "/v1/auth/prelogin".into(),
+            "application/json",
+            false,
+        ),
+        (
+            reqwest::Method::POST,
+            "/v1/auth/login".into(),
+            "application/json",
+            false,
+        ),
+        (
+            reqwest::Method::POST,
+            "/v1/accounts".into(),
+            "application/json",
+            false,
+        ),
+        (
+            reqwest::Method::POST,
+            "/v1/auth/recover/start".into(),
+            "application/json",
+            false,
+        ),
+        (
+            reqwest::Method::POST,
+            "/v1/auth/recover/finish".into(),
+            "application/json",
+            false,
+        ),
+        (
+            reqwest::Method::POST,
+            "/v1/accounts/passphrase".into(),
+            "application/json",
+            true,
+        ),
+        (
+            reqwest::Method::POST,
+            "/v1/pairing".into(),
+            "application/json",
+            true,
+        ),
+        (
+            reqwest::Method::POST,
+            format!("/v1/pairing/{id}/join"),
+            "application/json",
+            false,
+        ),
+        (
+            reqwest::Method::POST,
+            format!("/v1/pairing/{id}/respond"),
+            "application/json",
+            true,
+        ),
+        (
+            reqwest::Method::POST,
+            format!("/v1/pairing/{id}/reveal"),
+            "application/json",
+            false,
+        ),
+        (
+            reqwest::Method::POST,
+            format!("/v1/pairing/{id}/complete"),
+            "application/json",
+            true,
+        ),
+        (
+            reqwest::Method::PATCH,
+            format!("/v1/devices/{id}"),
+            "application/json",
+            true,
+        ),
+        (
+            reqwest::Method::POST,
+            format!("/v1/devices/{id}/blobs"),
+            "application/json",
+            true,
+        ),
+        (
+            reqwest::Method::PUT,
+            format!("/v1/blobs/{id}/chunks/0"),
+            "application/octet-stream",
+            true,
+        ),
+    ];
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .unwrap();
+    for (method, path, content_type, authed) in targets {
+        for _ in 0..cases {
+            let data = body.new_tree(&mut runner).unwrap().current();
+            let mut req = http
+                .request(method.clone(), format!("{}{path}", srv.url))
+                .header("Content-Type", content_type)
+                .body(data.clone());
+            if authed {
+                req = req.bearer_auth(a.device_token());
+            }
+            let resp = req.send().await.unwrap_or_else(|e| {
+                panic!(
+                    "{method} {path} with {} bytes {:02x?}: {e}",
+                    data.len(),
+                    &data[..data.len().min(24)]
+                )
+            });
+            assert!(
+                resp.status().as_u16() < 500,
+                "{method} {path} answered {} to {} bytes {:02x?}",
+                resp.status(),
+                data.len(),
+                &data[..data.len().min(24)]
+            );
+        }
+    }
+    // The push channel: garbage before and after authenticating.
+    let junk = proptest::prop_oneof![
+        proptest::collection::vec(proptest::prelude::any::<u8>(), 0..200).prop_map(Message::binary),
+        proptest::string::string_regex("\\PC{0,300}")
+            .unwrap()
+            .prop_map(Message::text),
+        (1usize..5000).prop_map(|d| Message::text("[".repeat(d))),
+        (1usize..9000).prop_map(|d| Message::text("x".repeat(d))),
+        proptest::sample::select(vec![
+            r#"{"type":"auth"}"#,
+            r#"{"type":"auth","token":5}"#,
+            r#"{"type":"nope"}"#,
+            "null"
+        ])
+        .prop_map(Message::text),
+    ];
+    for authed in [false, true] {
+        for _ in 0..cases.min(200) {
+            let mut ws = if authed {
+                push_channel(&a).await
+            } else {
+                ws_raw(&a).await
+            };
+            for _ in 0..3 {
+                let m = junk.new_tree(&mut runner).unwrap().current();
+                if ws.send(m).await.is_err() {
+                    break;
+                }
+            }
+            if authed {
+                // Whatever it said, the channel still answers a ping or was closed cleanly.
+                let _ = ws
+                    .send(Message::text(
+                        serde_json::to_string(&ClientMessage::Ping).unwrap(),
+                    ))
+                    .await;
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    while let Some(Ok(m)) = ws.next().await {
+                        if let Message::Text(t) = m
+                            && t.contains("pong")
+                        {
+                            return;
+                        }
+                    }
+                })
+                .await
+                .expect("push channel hung");
+            }
+        }
+    }
+    // Still serving.
+    a.client.usage().await.unwrap();
 }

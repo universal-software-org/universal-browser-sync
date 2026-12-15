@@ -51,3 +51,4 @@ uuid.workspace = true
 ubs-cli.workspace = true
 ubs-store-conformance.workspace = true
 tokio.workspace = true
+proptest = "1.12.0"

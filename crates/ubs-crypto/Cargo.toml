@@ -22,3 +22,6 @@ thiserror.workspace = true
 unicode-normalization.workspace = true
 x25519-dalek.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+proptest = "1.12.0"

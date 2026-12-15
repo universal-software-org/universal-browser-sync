@@ -642,4 +642,30 @@ mod tests {
             ciborium::from_reader(bytes.as_slice()).unwrap();
         assert_eq!(back.unwrap_err(), StoreError::AccountMoved("c4".into()));
     }
+
+    proptest::proptest! {
+        /// Bytes from the stream in any chunking never panic or loop, and each call
+        /// either takes a frame off the front or leaves the buffer alone.
+        #[test]
+        fn stream_garbage_never_panics(bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..400)) {
+            let mut buf = bytes;
+            for _ in 0..500 {
+                let before = buf.len();
+                match decode_frame(&mut buf) {
+                    None => { proptest::prop_assert_eq!(buf.len(), before); break; }
+                    Some(_) => proptest::prop_assert!(buf.len() < before),
+                }
+            }
+        }
+
+        /// A frame claiming a huge length waits for its bytes without allocating them.
+        #[test]
+        fn claimed_lengths_are_not_allocated(len in 1u32.., tail in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..32)) {
+            let mut buf = len.to_be_bytes().to_vec();
+            buf.extend(&tail);
+            if (tail.len() as u64) < u64::from(len) {
+                proptest::prop_assert!(decode_frame(&mut buf).is_none());
+            }
+        }
+    }
 }
