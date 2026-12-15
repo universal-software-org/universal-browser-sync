@@ -18,6 +18,10 @@ import { peakMemory, residentMiB, sha256 } from './measure';
 /** The extension API inside `page.evaluate` on an extension page. */
 declare const chrome: {
   runtime: { sendMessage(message: unknown): Promise<unknown> };
+  history: {
+    addUrl(details: { url: string }): Promise<void>;
+    getVisits(details: { url: string }): Promise<Array<{ visitTime?: number }>>;
+  };
   bookmarks: {
     search(query: { url: string }): Promise<Array<{ id: string; parentId?: string }>>;
     create(details: { parentId: string; title: string; url: string }): Promise<{ id: string }>;
