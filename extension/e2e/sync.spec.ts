@@ -474,6 +474,56 @@ test('changing the passphrase in the browser: the old one stops working, the new
   await expect(popup.getByText('Synced just now')).toBeVisible();
 });
 
+test('a browser signed out of its account gets back in with the recovery key and a new passphrase', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-recover-${Date.now()}@example.com`;
+  const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
+  const extensionUrl = `chrome-extension://${new URL(worker.url()).host}`;
+  const options = await context.newPage();
+  await options.goto(`${extensionUrl}/options.html`);
+  await options.getByRole('tab', { name: 'Create account' }).click();
+  await options.getByLabel('Server').fill(server);
+  await options.getByLabel('Login (email or username)').fill(login);
+  await options.getByLabel('Passphrase', { exact: true }).fill(PASSPHRASE);
+  await options.getByLabel('Confirm passphrase').fill(PASSPHRASE);
+  await options.getByLabel('Name for this device').fill('E2E Chromium');
+  await options.getByRole('button', { name: 'Create account' }).click();
+  await expect(options.locator('.recovery')).toHaveText(/^([A-Z2-7]{4}-){13}[A-Z2-7]{4}$/, { timeout: 30_000 });
+  const recoveryKey = (await options.locator('.recovery').textContent())!.trim();
+  await options.getByRole('button', { name: 'I saved it' }).click();
+  await expect(options.getByText(`Signed in as ${login}`)).toBeVisible();
+
+  // Another device removes this browser, so it is signed out and has only the recovery key left.
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'login', '--server', server, '--login', login);
+  const browserDevice = ubs(session, 'devices')
+    .split('\n')
+    .find((line) => line.includes('E2E Chromium'))!
+    .trim()
+    .split(/\s+/)[0]!;
+  ubs(session, 'revoke', browserDevice);
+  await expect(options.getByRole('heading', { name: 'Set up sync' })).toBeVisible({ timeout: 15_000 });
+
+  const NEW_PASSPHRASE = 'amber lantern ocean seven 42';
+  await options.getByRole('button', { name: 'Use recovery key' }).click();
+  await options.getByLabel('Server').fill(server);
+  await options.getByLabel('Login (email or username)').fill(login);
+  await options.getByLabel('Recovery key').fill(recoveryKey);
+  await options.getByLabel('New passphrase', { exact: true }).fill(NEW_PASSPHRASE);
+  await options.getByLabel('Confirm new passphrase').fill(NEW_PASSPHRASE);
+  await options.getByLabel('Name for this device').fill('E2E Recovered');
+  await options.getByRole('button', { name: 'Recover account' }).click();
+  await expect(options.getByText(`Signed in as ${login}`)).toBeVisible({ timeout: 30_000 });
+
+  // The new passphrase now opens the account from another device; the old one does not.
+  const other = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  expect(() => ubs(other, 'login', '--server', server, '--login', login)).toThrow();
+  execFileSync(path.join(repoRoot, 'target/release/ubs'), ['login', '--server', server, '--login', login], {
+    env: { ...process.env, UBS_SESSION_FILE: other, UBS_PASSPHRASE: NEW_PASSPHRASE },
+    encoding: 'utf8',
+  });
+});
+
 test('files go both ways between Chromium and a CLI device, only to devices that accept them', async () => {
   const server = process.env.UBS_E2E_SERVER!;
   const login = `e2e-files-${Date.now()}@example.com`;
