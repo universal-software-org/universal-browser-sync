@@ -8,7 +8,8 @@ export interface DirtyHistoryEntry {
   title?: string;
   /** The URL was deleted locally; upload a deletion. */
   removed?: boolean;
-  /** When the deletion was made (ms); visits after it are not part of it. */
+  /** When the latest queued deletion was made (ms), even if a later visit cancelled it; visits
+   *  after it are not part of it. */
   removedAt?: number;
   /** The queue keys this entry stands for, in the order marked. Clearing after an upload removes
    *  exactly these, so a mark made meanwhile stays queued. */
@@ -42,7 +43,7 @@ export interface HistoryStore {
   /** Up to `limit` queued marks, merged per URL, in the order last marked. */
   dirty(limit: number, opener: QueueOpener): Promise<DirtyHistoryEntry[]>;
   clearDirty(entries: DirtyHistoryEntry[]): Promise<void>;
-  /** When each URL with a deletion still queued was deleted (ms). */
+  /** When each URL with a deletion still queued, or cancelled by a later visit, was deleted (ms). */
   removals(opener: QueueOpener): Promise<Map<string, number>>;
   /** Empties the queue, for when history sync is switched off. */
   clearQueue(): Promise<void>;
@@ -106,7 +107,7 @@ export function createHistoryStore(dbName = DEFAULT_NAME, sealer: QueueSealer = 
           // A later visit cancels an earlier removal; keep the newest known title.
           title: mark.title ?? earlier?.title,
           removed: mark.removed || undefined,
-          removedAt: mark.removed ? mark.removedAt : undefined,
+          removedAt: mark.removedAt ?? earlier?.removedAt,
           seqs: [...(earlier?.seqs ?? []), seq],
         });
       }

@@ -434,4 +434,17 @@ describe('history deletions and interruptions', () => {
 
     for (const p of [a, b]) expect(p.history.visits.has(url)).toBe(false);
   });
+
+  it('does not upload deleted visits again when the page is visited before the next sync', async () => {
+    const { a, b } = await twoDevices('firefox', 'firefox');
+    await a.visit(url, before);
+    await a.sync();
+
+    await a.remove(url);
+    await a.visit(url, later);
+    await a.sync();
+    await b.sync();
+
+    expect(b.history.visits.get(url)).toEqual([later]);
+  });
 });

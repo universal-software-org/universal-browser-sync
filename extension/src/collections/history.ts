@@ -244,8 +244,12 @@ export class HistoryCollection implements Collection {
       const remote = (await this.deps.store.getMirror(id)) ?? [];
       const synthetic = new Set(await this.deps.store.getSynthetic(id));
       const local = (await localVisits(this.deps.history, entry.url)).filter((t) => !synthetic.has(t));
-      const held = unfinished.get(id)?.visits ?? [];
-      const visits = mergeVisits(mergeVisits(local, held), remote).filter((t) => t >= cutoff);
+      // Deleted and then visited again: what was known from before the deletion stays deleted.
+      const { removedAt } = entry;
+      const known = mergeVisits(unfinished.get(id)?.visits ?? [], remote).filter(
+        (t) => removedAt === undefined || t > removedAt + DELETION_SKEW_MS,
+      );
+      const visits = mergeVisits(local, known).filter((t) => t >= cutoff);
       if (visits.length === 0 || sameVisits(visits, remote)) {
         await this.deps.store.deleteUnfinished(id);
         nothingToSend.push(entry);
