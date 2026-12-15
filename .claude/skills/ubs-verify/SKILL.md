@@ -13,11 +13,15 @@ description: Check a change to universal-browser-sync's sync code against its ve
 
 | You changed | Run |
 |---|---|
-| `extension/src/sync/engine.ts`, cursors, restore or purge handling | A, B, C |
-| `extension/src/collections/{bookmarks,history,tabs}.ts` | B (that collection), C |
-| `extension/src/sync/{commands,files,send-queue,share-history,chunk-transfer}.ts` | B (send-tab, files, share-history), C |
-| Server records, blobs, commands, devices, passphrases, push, pairing, moves (`crates/ubs-server/src`) | D |
-| Playwright-visible behaviour (options, popup, background wiring) | E |
+| `extension/src/sync/engine.ts`, cursors, restore or purge handling | A, B, C, D |
+| `extension/src/collections/bookmarks.ts`, `extension/src/lib/bookmark-store.ts` | A, B (bookmarks), C |
+| `extension/src/collections/{history,tabs}.ts`, `extension/src/lib/history-*.ts` | B (that collection), C |
+| `extension/src/background/sync.ts` (`checkFirst`, `uploadFirst`, forgetting, move and revocation handling) | B, C, E |
+| `extension/src/sync/{commands,files,send-queue,share-history,chunk-transfer,filename}.ts`, `extension/src/lib/{file-store,share-status,device-meta}.ts` | B (send-tab, files, share-history, parsers), C |
+| `extension/src/api/client.ts`, `extension/src/crypto`, `crates/ubs-wasm` | C (run `npm test` so the wasm rebuilds), D |
+| Server code: `crates/ubs-server/src`, `crates/ubs-store-proto/src` (`rules.rs`, `wire.rs`, `export.rs`), `crates/ubs-proto` | A (if records, restore or purge), C, D |
+| Options, popup, background wiring you can see in a browser | E |
+| Any change at all | F |
 
 ## 2. The checks
 
@@ -26,14 +30,14 @@ description: Check a change to universal-browser-sync's sync code against its ve
 It models `SyncEngine.pull`/`push` in `extension/src/sync/engine.ts` and the merge steps of `extension/src/collections/bookmarks.ts` (`applyStaged`, `reconcile`, `forgetRemote`, `collectOutgoing`, `onUploaded`) against the server's record storage. It checks `converged` and `no-loss`. It does **not** read the TypeScript: if you change how the engine behaves, the model must be changed to match, or the pass means nothing. Each `--without-…` flag removes one safeguard and must make the run fail (`--without-discard`, `--without-read-before`, `--without-restart-unfinished` with `--edits 3`, `--without-restore-detection`, `--without-purge-detection`); run the one for any safeguard you touched. Bigger bound: `--edits 4 --max-states 20000000` (about 7 minutes).
 
 **B. Property tests on the real extension code** (from `extension/`, `export PATH="$HOME/.cargo/bin:$PATH"` first because the server builds with cargo):
-`npx vitest run property` (default 20 runs per property, about a minute).
-The default is a smoke check: with the first-sync bookmark bug put back (`setFirstSync(false)` at the end of `applyStaged`), the default run passes and only `tests/bookmarks.test.ts` (check C) fails. Properties found three real extension bugs only at about 1500 runs, so after a change to the engine or a collection soak that file (about 10 minutes for 1500). More runs: `UBS_PROPERTY_RUNS=1500 npx vitest run tests/<name>.property.test.ts`. Files: bookmarks, files, history, parsers, send-tab, share-history, tabs. A failure prints a seed and path: replay with `UBS_PROPERTY_SEED=… UBS_PROPERTY_PATH=… npx vitest run tests/<file> -t "<test name>"` (the `-t` matters, the seed applies to one test).
+`npx vitest run property` (the default run count differs per file: 20 for most, 300 for parsers, 1000 for share-history; about a minute).
+The default is a smoke check: with the first-sync bookmark bug put back (`setFirstSync(false)` at the end of `applyStaged`), the default run passes and only `tests/bookmarks.test.ts` (check C) fails. Properties found three real extension bugs only at about 1500 runs, so after a change to the engine or a collection soak that file (about 10 minutes for 1500). More runs: `UBS_PROPERTY_RUNS=1500 npx vitest run tests/<name>.property.test.ts`. Files: bookmarks, files, history, parsers, send-tab, share-history, tabs. A failure prints a seed: replay with `UBS_PROPERTY_SEED=… npx vitest run tests/<file> -t "<test name>"` (the `-t` matters, the seed applies to one test). Bookmarks, files, history, parsers and send-tab also take `UBS_PROPERTY_PATH=…` to replay just the failing path; tabs and share-history do not read it.
 
-**C. Whole extension suite:** `npx vitest run` in `extension/`, plus `npx tsc --noEmit` and `npx biome check .`.
+**C. Whole extension suite:** `npm test` in `extension/` (it rebuilds the wasm first; bare `npx vitest run` can test a stale one), plus `npx tsc --noEmit`, `npx biome check .` (formatting only: its linter is off) and `npm run lint` (oxlint).
 
 **D. Server model tests** (random walks against a plain model; from the repo root with the same PATH):
-`cargo test -p ubs-server --release --test api -- model`
-The seven are `records_match_a_model`, `blobs_…`, `command_queues_…`, `devices_…`, `passphrases_…`, `pushes_…`, `pairing_channels_…`, plus `a_moved_account_keeps_everything`. `UBS_FUZZ_CASES` (default 40) and `UBS_FUZZ_SEED` change the walk; `UBS_TEST_STORE=remote` runs through the remote store. Passphrase walks are slow (argon2): keep them under 400 cases. Then `cargo clippy --workspace --all-targets --release -- -D warnings`.
+`cargo test -p ubs-server --release --test api -- model a_moved_account`
+The name filter matches the seven `*_match_a_model` tests (`records`, `blobs`, `command_queues`, `devices`, `passphrases`, `pushes`, `pairing_channels`) and `a_moved_account_keeps_everything` (the filter must name it, `model` alone skips it). For storage code also run `cargo test --workspace --release` (it includes `usage_matches_what_is_stored` and the store conformance tests). `UBS_FUZZ_CASES` (default 40) and `UBS_FUZZ_SEED` change the walk; `UBS_TEST_STORE=remote` runs through the remote store. Passphrase walks are slow (argon2): keep them under 400 cases. Then `cargo clippy --workspace --all-targets --release -- -D warnings`.
 
 **E. Browser:** `npm run test:e2e` in `extension/` (about a minute; one test is skipped unless `UBS_E2E_BIG_MIB` is set).
 
