@@ -4634,6 +4634,8 @@ async fn command_queues_match_a_model(dbs: &Databases) {
     // What each device should have waiting: (id, payload), oldest first.
     let mut model: [Vec<(String, Vec<u8>)>; 3] = [vec![], vec![], vec![]];
     let mut sent = 0u32;
+    // What the run got to, so a model that never reaches the interesting calls can't pass.
+    let (mut acked, mut expired, mut refused) = (0, 0, 0);
     for _ in 0..cases * 5 {
         let (what, from, to, which) = step.new_tree(&mut runner).unwrap().current();
         match what {
@@ -4650,6 +4652,7 @@ async fn command_queues_match_a_model(dbs: &Databases) {
                         model[to].push((made.id, payload));
                     }
                     Err(e) => {
+                        refused += 1;
                         assert_eq!(e.code(), Some("too_many_commands"));
                         assert_eq!(model[to].len(), 4, "refused with room in the queue");
                     }
@@ -4670,6 +4673,7 @@ async fn command_queues_match_a_model(dbs: &Databases) {
                     Some("not_found")
                 );
                 devices[to].client.ack_command(&id).await.unwrap();
+                acked += 1;
                 model[to].retain(|(i, _)| *i != id);
                 assert_eq!(
                     devices[to]
@@ -4683,6 +4687,7 @@ async fn command_queues_match_a_model(dbs: &Databases) {
                 );
             }
             3 if !model[to].is_empty() => {
+                expired += 1;
                 let (id, _) = model[to].remove(which % model[to].len());
                 sqlx::query("UPDATE commands SET expires_at = $2 WHERE id = $1")
                     .bind(uuid::Uuid::parse_str(&id).unwrap())
@@ -4705,6 +4710,10 @@ async fn command_queues_match_a_model(dbs: &Databases) {
             assert_eq!(inbox, model[i], "device {i}'s inbox");
         }
     }
+    assert!(
+        acked > 0 && expired > 0 && refused > 0,
+        "{acked} {expired} {refused}"
+    );
 }
 
 /// Random batches of uploads and tombstones from two devices, some with a baseline that is stale,
@@ -4745,6 +4754,8 @@ async fn records_match_a_model(dbs: &Databases) {
     // The newest time each collection reached, which an expired record doesn't take back.
     let mut last: BTreeMap<&str, i64> = BTreeMap::new();
     let mut times: Vec<i64> = vec![0];
+    // What the run got to, so a model that never reaches the interesting calls can't pass.
+    let (mut accepted, mut refused, mut pulled, mut expired) = (0, 0, 0, 0);
     for _ in 0..cases * 5 {
         let (who, what, batch, baseline, back, page) =
             step.new_tree(&mut runner).unwrap().current();
@@ -4779,6 +4790,7 @@ async fn records_match_a_model(dbs: &Databases) {
                     assert!(done.modified > truth, "time moved on");
                     heard[who][ci] = done.modified;
                     last.insert(c, done.modified);
+                    accepted += 1;
                     // Each record has its own time, between the old time and the new one.
                     let learned = devices[who].pull(c, truth, Some(page)).await.unwrap();
                     let mut ids: Vec<&String> = records.iter().map(|r| &r.0).collect();
@@ -4795,6 +4807,7 @@ async fn records_match_a_model(dbs: &Databases) {
                     }
                 }
                 Err(e) => {
+                    refused += 1;
                     assert_eq!(e.code(), Some("modified_since"));
                     assert_ne!(since.unwrap(), truth, "refused a good baseline");
                 }
@@ -4805,6 +4818,7 @@ async fn records_match_a_model(dbs: &Databases) {
             let m = model.entry(coll).or_default();
             if let Some(id) = m.keys().nth(who + back).cloned() {
                 m.remove(&id);
+                expired += 1;
                 sqlx::query(
                     "UPDATE records SET ttl_expires = $1 WHERE id = $2 AND collection = $3",
                 )
@@ -4837,10 +4851,15 @@ async fn records_match_a_model(dbs: &Databases) {
                     )
                 })
                 .collect();
+            pulled += have.len();
             assert_eq!(have, want, "pull since {from} in pages of {page}");
             heard[who][ci] = heard[who][ci].max(got.last_modified);
         }
     }
+    assert!(
+        accepted > 0 && refused > 0 && pulled > 0 && expired > 0,
+        "{accepted} {refused} {pulled} {expired}"
+    );
 }
 
 /// Random creating, uploading (in any order, twice, wrongly), reading and deleting of files by
@@ -4885,11 +4904,36 @@ async fn blobs_match_a_model(dbs: &Databases) {
         0u64..4,
         0usize..8,
         any_u8(),
+        0u8..2,
     );
     let mut blobs: Vec<Blob> = Vec::new();
+    // What the run got to, so a model that never reaches the interesting calls can't pass.
+    let (mut finished, mut read, mut deleted) = (0, 0, 0);
     for _ in 0..cases * 5 {
-        let (what, who, other, size, index, which, fill) =
+        let (mut what, mut who, other, size, mut index, which, mut fill, honest) =
             step.new_tree(&mut runner).unwrap().current();
+        // Half the steps do the right next thing to some file: send its next chunk, read it, or
+        // delete it, so that files get all the way through.
+        if honest == 0 && !blobs.is_empty() {
+            let blob = &blobs[which % blobs.len()];
+            let whole = ubs_proto::file_chunk_count(blob.size);
+            if !blob.complete {
+                (what, who) = (1, blob.sender);
+                index = (0..whole).find(|i| !blob.chunks.contains_key(i)).unwrap();
+                fill = fill.max(1) | 1;
+            } else if fill % 5 == 0 {
+                (what, who) = (
+                    3,
+                    if fill % 2 == 0 {
+                        blob.sender
+                    } else {
+                        blob.target
+                    },
+                );
+            } else {
+                (what, who, index) = (2, blob.target, u64::from(fill) % whole);
+            }
+        }
         match what {
             0 => {
                 if blobs.len() > 6 {
@@ -4934,6 +4978,7 @@ async fn blobs_match_a_model(dbs: &Databases) {
                     let whole = blob.chunks.len() as u64 == ubs_proto::file_chunk_count(blob.size);
                     assert_eq!(got.unwrap(), whole, "true once the last chunk is in");
                     blob.complete = whole;
+                    finished += whole as i32;
                 }
             }
             2 if !blobs.is_empty() => {
@@ -4944,7 +4989,8 @@ async fn blobs_match_a_model(dbs: &Databases) {
                     .await;
                 match blob.chunks.get(&index) {
                     Some(data) if who == blob.target && blob.complete => {
-                        assert_eq!(&got.unwrap(), data)
+                        assert_eq!(&got.unwrap(), data);
+                        read += 1;
                     }
                     _ => assert_eq!(
                         status(&got),
@@ -4959,6 +5005,7 @@ async fn blobs_match_a_model(dbs: &Databases) {
                 let got = devices[who].client.delete_blob(&blobs[n].id).await;
                 if allowed {
                     got.unwrap();
+                    deleted += 1;
                     let gone = blobs.remove(n);
                     assert_eq!(
                         status(
@@ -4990,6 +5037,10 @@ async fn blobs_match_a_model(dbs: &Databases) {
             .unwrap();
         assert_eq!(rows, blobs.len() as i64);
     }
+    assert!(
+        finished > 0 && read > 0 && deleted > 0,
+        "{finished} {read} {deleted}"
+    );
 }
 
 fn status<T>(r: &ubs_client::Result<T>) -> Option<u16> {
@@ -5027,6 +5078,7 @@ async fn devices_match_a_model(dbs: &Databases) {
     // Live devices with the name each was last given.
     let mut live: Vec<(Session, Option<String>)> = vec![(first, None)];
     let mut revoked: Vec<Session> = Vec::new();
+    let mut named = 0;
     // Logging in is slow by design, so fewer steps than the other models.
     for _ in 0..cases {
         let (what, x, y, n) = step.new_tree(&mut runner).unwrap().current();
@@ -5045,6 +5097,7 @@ async fn devices_match_a_model(dbs: &Databases) {
                     .await
                     .unwrap();
                 live[y].1 = Some(name);
+                named += 1;
             }
             3 if live.len() > 1 => {
                 // Something waiting for it, something it sent, and a file it was to get.
@@ -5125,6 +5178,11 @@ async fn devices_match_a_model(dbs: &Databases) {
         }
     }
     assert_usage_is_stored(&srv.db, login).await;
+    assert!(
+        !revoked.is_empty() && named > 0,
+        "{} {named}",
+        revoked.len()
+    );
 }
 
 /// Random passphrase changes (some signing the other devices out), logins with current and old
@@ -5163,6 +5221,7 @@ async fn passphrases_match_a_model(dbs: &Databases) {
     let mut passphrases = vec![PASS.to_owned()];
     let mut live: Vec<Session> = vec![first];
     let mut signed_out: Vec<Session> = Vec::new();
+    let (mut changes, mut old_tried) = (0, 0);
     for i in 0..cases {
         let (what, who, others) = step.new_tree(&mut runner).unwrap().current();
         let current = passphrases.last().unwrap().clone();
@@ -5181,6 +5240,7 @@ async fn passphrases_match_a_model(dbs: &Databases) {
                     .await
                     .unwrap();
                 passphrases.push(next);
+                changes += 1;
                 if others {
                     let keep = live.swap_remove(who);
                     signed_out.append(&mut live);
@@ -5194,6 +5254,7 @@ async fn passphrases_match_a_model(dbs: &Databases) {
                 live.push(d);
             }
             2 if passphrases.len() > 1 => {
+                old_tried += 1;
                 let old = &passphrases[passphrases.len() - 2];
                 assert!(
                     Session::login(srv.client(), login, old, device("old"))
@@ -5216,6 +5277,10 @@ async fn passphrases_match_a_model(dbs: &Databases) {
             );
         }
     }
+    assert!(
+        changes > 0 && old_tried > 0 && !signed_out.is_empty(),
+        "{changes} {old_tried}"
+    );
 }
 
 fn any_bool() -> impl proptest::strategy::Strategy<Value = bool> {
