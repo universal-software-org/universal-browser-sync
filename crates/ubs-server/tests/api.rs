@@ -280,6 +280,7 @@ scenarios!(
     pairing_channels_match_a_model,
     tokens_name_the_cell,
     accounts_move,
+    a_moved_account_keeps_everything,
     servers_share_a_remote_store,
     servers_share_throttles,
     prelogin_hides_account_existence,
@@ -5598,4 +5599,189 @@ async fn pairing_channels_match_a_model(dbs: &Databases) {
         }
     }
     assert!(completed > 0, "no pairing was ever approved");
+}
+
+/// Whatever an account holds, a move to another cell carries all of it over: every record and
+/// tombstone with its time, each collection's epoch, the devices, the commands waiting and the
+/// files, so that devices carry on with their old secrets and upload nothing again.
+async fn a_moved_account_keeps_everything(dbs: &Databases) {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+    use reqwest::Method;
+
+    let from = TestServer::new(dbs).await;
+    let to = TestServer::serve_with(
+        dbs.fresh_db().await,
+        Settings {
+            cell: "c8".into(),
+            ..test_settings(test_limits())
+        },
+    )
+    .await;
+    let login = "movemodel@example.com";
+    let a = from.signup(login).await;
+    let b = from.login(login).await;
+    let c = from.login(login).await;
+    let devices = [&a, &b, &c];
+    let cases: usize = std::env::var("UBS_FUZZ_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let seed = std::env::var("UBS_FUZZ_SEED").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
+    println!("UBS_FUZZ_SEED={seed}");
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::from_seed(RngAlgorithm::ChaCha, &sha2::Sha256::digest(seed.as_bytes())),
+    );
+    let step = (0u8..6, 0usize..3, 0usize..3, 0usize..3, 0usize..4, any_u8());
+    let mut blobs: Vec<(String, usize)> = Vec::new();
+    let (mut records, mut commands, mut files) = (0, 0, 0);
+    for _ in 0..cases {
+        let (what, who, other, coll, id, fill) = step.new_tree(&mut runner).unwrap().current();
+        let collection = ["history", "tabs", "bookmarks"][coll];
+        let device = devices[who];
+        match what {
+            0..=2 => {
+                let id = format!("r{id}");
+                let item = if fill % 4 == 0 {
+                    (id, None)
+                } else {
+                    rec(&id, &format!("v{fill}"))
+                };
+                device.push(collection, &[item], None).await.unwrap();
+                records += 1;
+            }
+            3 => {
+                device.client.delete_collection(collection).await.unwrap();
+            }
+            4 => {
+                device
+                    .client
+                    .send_command(&devices[other].device_id, vec![fill; 5])
+                    .await
+                    .unwrap();
+                commands += 1;
+            }
+            _ if blobs.len() < 3 => {
+                let made = device
+                    .client
+                    .create_blob(&devices[other].device_id, 10)
+                    .await
+                    .unwrap();
+                // Some are finished, some are not.
+                if fill % 3 != 0 {
+                    let len = ubs_proto::sealed_chunk_len(10, 0).unwrap() as usize;
+                    device
+                        .client
+                        .put_blob_chunk(&made.id, 0, vec![fill; len])
+                        .await
+                        .unwrap();
+                    files += 1;
+                }
+                blobs.push((made.id, other));
+            }
+            _ => {}
+        }
+    }
+
+    // What a device sees of the account.
+    #[derive(Debug, PartialEq, Clone)]
+    struct Seen {
+        collections: Vec<(Vec<ubs_proto::Record>, String, i64)>,
+        devices: Vec<String>,
+        commands: Vec<Vec<ubs_proto::Command>>,
+        files: Vec<Option<Vec<u8>>>,
+    }
+    let look = |clients: [ubs_client::Client; 3]| {
+        let blobs = blobs.clone();
+        async move {
+            let mut collections = Vec::new();
+            for name in ["history", "tabs", "bookmarks"] {
+                let page = clients[0]
+                    .get_records(name, &RecordQuery::default())
+                    .await
+                    .unwrap();
+                collections.push((
+                    page.records,
+                    page.epoch.to_string(),
+                    page.restored_until as i64,
+                ));
+            }
+            let mut devices: Vec<String> = clients[0]
+                .devices()
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|d| d.id)
+                .collect();
+            devices.sort();
+            let mut commands = Vec::new();
+            for client in &clients {
+                commands.push(client.commands().await.unwrap());
+            }
+            let mut files = Vec::new();
+            for (id, target) in &blobs {
+                files.push(clients[*target].get_blob_chunk(id, 0).await.ok());
+            }
+            Seen {
+                collections,
+                devices,
+                commands,
+                files,
+            }
+        }
+    };
+    let before = look([a.client.clone(), b.client.clone(), c.client.clone()]).await;
+
+    let put = |srv: &TestServer, method: Method, path: &str| admin(srv, method, path);
+    let frozen = put(&from, Method::PUT, &format!("/accounts/{login}/frozen"))
+        .json(&serde_json::json!({"frozen": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(frozen.status(), 204);
+    let export = put(&from, Method::GET, &format!("/accounts/{login}/export"))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let imported = put(&to, Method::POST, "/accounts/import")
+        .header("content-type", "application/cbor")
+        .body(export)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(imported.status(), 201);
+    let moved = put(&from, Method::POST, &format!("/accounts/{login}/moved"))
+        .json(&serde_json::json!({"cell": "c8"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(moved.status(), 204);
+
+    let carried = |s: &Session| {
+        let (_, secret) = ubs_proto::cell::split_token(s.device_token()).unwrap();
+        to.client().with_token(ubs_proto::cell::token("c8", secret))
+    };
+    let after = look([carried(&a), carried(&b), carried(&c)]).await;
+    // Files waiting on the server don't move (documented): a device that asks gets a 404.
+    assert_eq!(
+        before.files.iter().flatten().count(),
+        files,
+        "the files were there before the move"
+    );
+    assert!(after.files.iter().all(Option::is_none), "files stay behind");
+    let (mut before, mut after) = (before, after);
+    before.files.clear();
+    after.files.clear();
+    assert_eq!(
+        before, after,
+        "records {records}, commands {commands}, files {files}"
+    );
+    assert!(
+        records > 0 && commands > 0 || cases < 20,
+        "{records} {commands}"
+    );
 }
