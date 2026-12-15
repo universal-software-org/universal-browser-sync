@@ -679,6 +679,40 @@ test('the popup button sends the page in front to another device, and the label 
   await expect.poll(() => ubs(session, 'commands'), { timeout: 15_000 }).toContain(sentUrl);
 });
 
+test('a tab sent from another device opens in the background and a notification points at it', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-notify-${Date.now()}@example.com`;
+  const extensionUrl = await signUpInBrowser(server, login);
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'login', '--server', server, '--login', login);
+  const browserDevice = ubs(session, 'devices')
+    .split('\n')
+    .find((line) => line.includes('E2E Chromium'))!
+    .trim()
+    .split(/\s+/)[0]!;
+
+  const popup = await context.newPage();
+  await popup.goto(`${extensionUrl}/popup.html`);
+  await popup.bringToFront();
+  const sentUrl = `${server}/v1/collections?sent-with-notification`;
+  const opened = context.waitForEvent('page', { predicate: (p) => p.url() === sentUrl, timeout: 15_000 });
+  ubs(session, 'send-tab', browserDevice, sentUrl, '--title', 'Sent with a notification');
+  await opened;
+
+  const notices = () =>
+    popup.evaluate(
+      () =>
+        new Promise<Array<{ title: string; message: string }>>((resolve) =>
+          chrome.notifications.getAll((all) => resolve(Object.values(all) as never)),
+        ),
+    );
+  // The tab opened behind the one in front: the popup page stays the active tab.
+  const activeUrls = await popup.evaluate(async () => (await chrome.tabs.query({ active: true })).map((t) => t.url));
+  expect(activeUrls).toContain(popup.url());
+  expect(activeUrls).not.toContain(sentUrl);
+  await expect.poll(async () => (await notices()).length, { timeout: 10_000 }).toBeGreaterThan(0);
+});
+
 test('files go both ways between Chromium and a CLI device, only to devices that accept them', async () => {
   const server = process.env.UBS_E2E_SERVER!;
   const login = `e2e-files-${Date.now()}@example.com`;
