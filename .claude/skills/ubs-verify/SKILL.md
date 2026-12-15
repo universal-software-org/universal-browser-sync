@@ -37,6 +37,8 @@ The seven are `records_match_a_model`, `blobs_…`, `command_queues_…`, `devic
 
 **E. Browser:** `npm run test:e2e` in `extension/` (about a minute; one test is skipped unless `UBS_E2E_BIG_MIB` is set).
 
+**F. Spec lock** (always, instant): `python3 scripts/check-spec-lock.py`. `docs/models/sync_model.py` is a locked spec: it fails if the file differs from the version recorded in `docs/models/spec.lock`. Never edit the model to get a pass and never run `--update` yourself; report the change and let the user review it, then they run `python3 scripts/check-spec-lock.py --update` and commit the lock with the spec.
+
 ## 3. Reading a failure
 
 - **Model A fails:** it prints the shortest sequence of steps (for example "A restarts its pull, B reads a page, A uploads r0=1 …"). Replay those steps by hand against `engine.ts`. If the real code can do them, it is a real bug: fix the code first, with a failing test (see `tests/bookmarks.test.ts` for how the first-sync bugs were pinned). If the code cannot, the model is wrong: fix the model and say why.
