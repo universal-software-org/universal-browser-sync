@@ -8,6 +8,7 @@ import { ApiError, isMoved, isMoving, isNetworkError } from '@/api/client';
 import { fromBase64, toBase64 } from '@/lib/bytes';
 import type { QueuedCommand } from '@/lib/storage';
 
+import { isPassing } from './chunk-transfer';
 import type { CommandApi } from './commands';
 
 /** Older than this and a tab is probably not wanted any more. */
@@ -68,8 +69,8 @@ export class SendQueue {
       } catch (err) {
         // Still offline, signed out (the sign-out path clears the queue), or the account is
         // moving to another cell: try again later.
-        if (isNetworkError(err) || (err instanceof ApiError && err.status === 401) || isMoved(err) || isMoving(err))
-          break;
+        // A busy or failing server (429, 5xx) is no refusal either: the item stays for the next try.
+        if (isPassing(err) || (err instanceof ApiError && err.status === 401) || isMoved(err) || isMoving(err)) break;
         // The server said no (device removed, its queue is full): retrying cannot help.
         if (!(err instanceof ApiError)) throw err;
         result.dropped += 1;

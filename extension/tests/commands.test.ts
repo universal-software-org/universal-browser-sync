@@ -284,6 +284,18 @@ describe('send tab queue', () => {
     expect(a).toBeDefined();
   });
 
+  it('keeps items when the server is busy or failing, and drops one it refuses for good', async () => {
+    const queue = new SendQueue(memoryItem<QueuedCommand[]>([]));
+    await queue.add('d', new Uint8Array([1]));
+    for (const status of [429, 500, 502, 503]) {
+      const busy = { sendCommand: async () => Promise.reject(new ApiError(status, 'busy', 'later')) };
+      expect(await queue.flush(busy)).toMatchObject({ sent: 0, dropped: 0, remaining: 1 });
+    }
+    // The target's queue is full: waiting won't change that.
+    const full = { sendCommand: async () => Promise.reject(new ApiError(409, 'too_many_commands', 'full')) };
+    expect(await queue.flush(full)).toEqual({ sent: 0, dropped: 1, remaining: 0 });
+  });
+
   it('keeps items when signed out (401) so they are not lost', async () => {
     const queue = new SendQueue(memoryItem<QueuedCommand[]>([]));
     await queue.add('d', new Uint8Array([1]));
