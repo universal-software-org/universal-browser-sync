@@ -43,7 +43,10 @@ ciphertext.
    connection; the five-minute background sync then catches up.
 5. The Chrome build, on Chromium browsers for Android that run extensions.
    Tested on Vivaldi for Android (8.2 and later), which installs it from the
-   Chrome Web Store.
+   Chrome Web Store, and on Brave Beta for Android (1.102), where the extension
+   is loaded unpacked after turning on "Brave extension support" in
+   `brave://flags`. What was tested is in
+   [mobile browser tests](docs/mobile-browser-tests.md).
 
 ## Repository
 
