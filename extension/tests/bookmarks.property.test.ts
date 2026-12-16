@@ -3,7 +3,9 @@
 // - all devices hold the same bookmarks, in the same order;
 // - another round changes nothing;
 // - no bookmark is on a device twice, including one several devices had before they joined;
-// - every bookmark that no device deleted is still on every device.
+// - a bookmark that a device deleted and no device changed is gone from every device;
+// - every bookmark that no device deleted is still on every device (a device that starts reading
+//   from the beginning again included).
 //
 // UBS_PROPERTY_RUNS sets how many cases run (default 20). A failure prints a seed and path;
 // replay it with UBS_PROPERTY_SEED and UBS_PROPERTY_PATH.
@@ -33,7 +35,7 @@ type Edit =
   | { k: 'rename'; target: number; title: string }
   | { k: 'move'; target: number; parent: number; index: number }
   | { k: 'remove'; target: number };
-type Step = { d: number } & (Edit | { k: 'sync' } | { k: 'stopped'; after: number });
+type Step = { d: number } & (Edit | { k: 'sync' } | { k: 'stopped'; after: number } | { k: 'reread' });
 
 const title = fc.constantFrom(...TITLES);
 const edit: fc.Arbitrary<Edit> = fc.oneof(
@@ -54,6 +56,8 @@ function scenario(devices: number) {
     { arbitrary: fc.tuple(d, edit).map(([d, e]) => ({ d, ...e })), weight: 3 },
     { arbitrary: d.map((d) => ({ d, k: 'sync' as const })), weight: 3 },
     { arbitrary: fc.record({ d, k: fc.constant('stopped' as const), after: fc.nat({ max: 8 }) }), weight: 1 },
+    // The device's next pull starts from the beginning, as after the server purged old records.
+    { arbitrary: d.map((d) => ({ d, k: 'reread' as const })), weight: 1 },
   );
   return fc.record({
     flavors: fc.array(fc.constantFrom<Flavor>('chrome', 'firefox'), { minLength: devices, maxLength: devices }),
@@ -86,6 +90,8 @@ class Ledger {
   /** Shared bookmarks that some device edited: where they end up is the merge's call. */
   readonly touched = new Set<string>();
   readonly shared = new Set<string>();
+  /** Bookmarks that a rename or a move gave another reason to stay than not being deleted. */
+  readonly edited = new Set<string>();
 
   url(): string {
     const url = `https://b${this.next++}.example/`;
@@ -143,7 +149,10 @@ async function applyEdit(p: Profile, e: Edit, ledger: Ledger): Promise<void> {
         e.target,
       );
       if (!target) return;
-      for (const url of urlsUnder(target)) ledger.touched.add(url);
+      for (const url of urlsUnder(target)) {
+        ledger.touched.add(url);
+        ledger.edited.add(url);
+      }
       await p.bookmarks.update(target.id, { title: e.title });
       return;
     }
@@ -156,7 +165,10 @@ async function applyEdit(p: Profile, e: Edit, ledger: Ledger): Promise<void> {
         folders.filter((f) => !inside.has(f.id)),
         e.parent,
       )!;
-      for (const url of urlsUnder(target)) ledger.touched.add(url);
+      for (const url of urlsUnder(target)) {
+        ledger.touched.add(url);
+        ledger.edited.add(url);
+      }
       await p.bookmarks.move(target.id, { parentId: parent.id, index: e.index % ((parent.children?.length ?? 0) + 1) });
       return;
     }
@@ -182,6 +194,9 @@ function portable(shape: unknown[]): unknown[] {
     );
 }
 
+/** Across all runs, so a generator that never reaches the hard cases can't pass. */
+const reached = { stopped: 0, rereadAfterRemoval: 0, removed: 0, moved: 0, sharedMatched: 0, kept: 0 };
+
 async function run(s: Scenario): Promise<void> {
   const first = await signupDevice();
   const accounts = [first, ...(await Promise.all(s.flavors.slice(1).map(() => addDevice(first))))];
@@ -199,11 +214,22 @@ async function run(s: Scenario): Promise<void> {
   for (const step of s.steps) {
     const p = profiles[step.d]!;
     if (step.k === 'sync') await p.sync();
-    else if (step.k === 'stopped') {
+    else if (step.k === 'reread') {
+      if (ledger.deleted.size > 0) reached.rereadAfterRemoval++;
+      p.rereadAll();
+    } else if (step.k === 'stopped') {
       p.stopAfter(step.after);
-      await p.sync().catch(() => undefined);
+      let stopped = false;
+      await p.sync().catch(() => void (stopped = true));
+      if (stopped) reached.stopped++;
       p.stopAfter(Number.POSITIVE_INFINITY);
-    } else await applyEdit(p, step, ledger);
+    } else {
+      if (step.k === 'remove' || step.k === 'move') {
+        const before = ledger.deleted.size + ledger.touched.size;
+        await applyEdit(p, step, ledger);
+        if (ledger.deleted.size + ledger.touched.size > before) reached[step.k === 'remove' ? 'removed' : 'moved']++;
+      } else await applyEdit(p, step, ledger);
+    }
   }
 
   // Sync round after round until one changes nothing.
@@ -224,6 +250,9 @@ async function run(s: Scenario): Promise<void> {
   const firefox = profiles.filter((p) => p.bookmarks.flavor === 'firefox');
   for (const p of firefox.slice(1)) expect(describeRoots(p, (x) => x)).toEqual(describeRoots(firefox[0]!, (x) => x));
 
+  for (const url of ledger.shared) if (!ledger.touched.has(url)) reached.sharedMatched++;
+  for (const url of ledger.created) if (!ledger.deleted.has(url)) reached.kept++;
+
   for (const [i, p] of profiles.entries()) {
     const counts = new Map<string, number>();
     const [top] = await p.bookmarks.getTree();
@@ -232,6 +261,11 @@ async function run(s: Scenario): Promise<void> {
       // A shared bookmark one device edited before joining may stay apart from the others' copy.
       if (ledger.shared.has(url) && ledger.touched.has(url)) continue;
       expect(n, `device ${i} holds ${url} ${n} times`).toBe(1);
+    }
+    // A deletion stands unless someone else changed the bookmark meanwhile.
+    for (const url of ledger.deleted) {
+      if (ledger.edited.has(url) || ledger.shared.has(url)) continue;
+      expect(counts.has(url), `device ${i} holds ${url}, which was deleted`).toBe(false);
     }
     for (const url of ledger.created) {
       if (ledger.deleted.has(url)) continue;
@@ -251,4 +285,10 @@ describe('bookmark sync, random edits and interleavings', () => {
     },
     RUNS * 10_000,
   );
+
+  it('the cases reached the hard parts', () => {
+    // Runs after the two above, in file order.
+    if (SEED) return;
+    for (const [what, n] of Object.entries(reached)) expect(n, `no case reached: ${what}`).toBeGreaterThan(0);
+  });
 });
