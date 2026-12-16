@@ -5623,6 +5623,13 @@ async fn a_moved_account_keeps_everything(dbs: &Databases) {
     let b = from.login(login).await;
     let c = from.login(login).await;
     let devices = [&a, &b, &c];
+    // Devices with names, set by another device.
+    a.set_device_meta(&b.device_id, &device("Laptop"))
+        .await
+        .unwrap();
+    b.set_device_meta(&c.device_id, &device("Phone"))
+        .await
+        .unwrap();
     let cases: usize = std::env::var("UBS_FUZZ_CASES")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -5699,7 +5706,8 @@ async fn a_moved_account_keeps_everything(dbs: &Databases) {
     #[derive(Debug, PartialEq, Clone)]
     struct Seen {
         collections: Vec<(Vec<ubs_proto::Record>, String, i64, i64)>,
-        devices: Vec<String>,
+        devices: Vec<(String, Option<Vec<u8>>)>,
+        used_bytes: i64,
         commands: Vec<Vec<ubs_proto::Command>>,
         files: Vec<Option<Vec<u8>>>,
     }
@@ -5719,14 +5727,15 @@ async fn a_moved_account_keeps_everything(dbs: &Databases) {
                     page.tombstones_purged_until,
                 ));
             }
-            let mut devices: Vec<String> = clients[0]
+            let mut devices: Vec<(String, Option<Vec<u8>>)> = clients[0]
                 .devices()
                 .await
                 .unwrap()
                 .into_iter()
-                .map(|d| d.id)
+                .map(|d| (d.id, d.meta))
                 .collect();
             devices.sort();
+            let used_bytes = clients[0].usage().await.unwrap().used_bytes;
             let mut commands = Vec::new();
             for client in &clients {
                 commands.push(client.commands().await.unwrap());
@@ -5738,12 +5747,18 @@ async fn a_moved_account_keeps_everything(dbs: &Databases) {
             Seen {
                 collections,
                 devices,
+                used_bytes,
                 commands,
                 files,
             }
         }
     };
     let before = look([a.client.clone(), b.client.clone(), c.client.clone()]).await;
+    // The storage charged for the files that stay behind stays behind too.
+    let file_costs: i64 = sqlx::query_scalar("SELECT coalesce(sum(cost), 0) FROM blobs")
+        .fetch_one(&from.db)
+        .await
+        .unwrap();
 
     let put = |srv: &TestServer, method: Method, path: &str| admin(srv, method, path);
     let frozen = put(&from, Method::PUT, &format!("/accounts/{login}/frozen"))
@@ -5789,6 +5804,13 @@ async fn a_moved_account_keeps_everything(dbs: &Databases) {
     before.files.clear();
     after.files.clear();
     assert_eq!(
+        before.used_bytes - file_costs,
+        after.used_bytes,
+        "used bytes, less what the files were charged"
+    );
+    before.used_bytes = 0;
+    after.used_bytes = 0;
+    assert_eq!(
         before, after,
         "records {records}, commands {commands}, files {files}"
     );
@@ -5796,6 +5818,53 @@ async fn a_moved_account_keeps_everything(dbs: &Databases) {
         before.collections.iter().any(|c| c.3 > 0),
         "some tombstone was purged"
     );
+    assert!(
+        before.devices.iter().any(|d| d.1.is_some()),
+        "a device name moved too"
+    );
+    // The new cell takes writes, and its times carry on after the old cell's.
+    let latest = before
+        .collections
+        .iter()
+        .flat_map(|c| c.0.iter().map(|r| r.modified))
+        .max();
+    let upload = RecordUpload {
+        id: "after-the-move".into(),
+        schema: 1,
+        deleted: false,
+        payload: b"v".to_vec(),
+        ttl_secs: None,
+    };
+    // It arrived frozen: no write until the move is finished.
+    let early = carried(&a)
+        .upload_records("history", std::slice::from_ref(&upload), None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(early.status().map(|s| s.as_u16()), Some(503));
+    let unfrozen = put(&to, Method::PUT, &format!("/accounts/{login}/frozen"))
+        .json(&serde_json::json!({"frozen": false}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unfrozen.status(), 204);
+    let wrote = carried(&a)
+        .upload_records("history", &[upload], None)
+        .await
+        .unwrap();
+    assert!(
+        latest.is_none_or(|t| wrote.modified > t),
+        "{} after {latest:?}",
+        wrote.modified
+    );
+    // The old cell takes none, and the move left it frozen.
+    let refused = a
+        .client
+        .upload_records("history", &[], None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(refused.status().map(|s| s.as_u16()), Some(421));
     assert!(
         records > 0 && commands > 0 || cases < 20,
         "{records} {commands}"
