@@ -58,7 +58,7 @@ ciphertext.
 | `crates/ubs-cli`               | Rust client library and the `ubs` command-line client                                                                                                                                                                  |
 | `extension/`                   | The browser extension (WXT, TypeScript, Manifest V3)                                                                                                                                                                   |
 | `deploy/`                      | Dockerfile and Unraid template for self-hosting (`docker-compose.yml` is at the repo root)                                                                                                                             |
-| `docs/`                        | [Architecture](docs/architecture.md), [self-hosting](docs/self-hosting.md), [protocol](docs/protocol.md), [cryptography](docs/crypto.md), [security audit](docs/security-audit.md), [performance](docs/performance.md) |
+| `docs/`                        | [Architecture](docs/architecture.md), [self-hosting](docs/self-hosting.md), [protocol](docs/protocol.md), [cryptography](docs/crypto.md), [security audit](docs/security-audit.md), [performance](docs/performance.md), [mobile browser tests](docs/mobile-browser-tests.md) |
 
 ## Using it
 
