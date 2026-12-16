@@ -21,6 +21,8 @@ export interface PushHandlers {
 
 export interface PushOptions {
   pingMs?: number;
+  /** How long a new connection may take to become ready before it is abandoned. */
+  connectTimeoutMs?: number;
   /** Reconnect delays in ms, used in order; the last one repeats. */
   backoffMs?: number[];
   WebSocketImpl?: typeof WebSocket;
@@ -48,7 +50,9 @@ export class PushChannel {
   private dropped = false;
   /** When the server last sent anything; it answers every ping. */
   private lastHeard = 0;
+  private connectTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly pingMs: number;
+  private readonly connectTimeoutMs: number;
   private readonly backoffMs: number[];
   private readonly WS: typeof WebSocket;
 
@@ -59,6 +63,7 @@ export class PushChannel {
     options: PushOptions = {},
   ) {
     this.pingMs = options.pingMs ?? 20_000;
+    this.connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
     this.backoffMs = options.backoffMs ?? [1_000, 2_000, 5_000, 10_000, 30_000, 60_000];
     this.WS = options.WebSocketImpl ?? WebSocket;
   }
@@ -82,6 +87,7 @@ export class PushChannel {
   stop(): void {
     this.stopped = true;
     clearTimeout(this.retryTimer);
+    clearTimeout(this.connectTimer);
     clearInterval(this.pingTimer);
     const ws = this.ws;
     this.ws = undefined;
@@ -97,6 +103,7 @@ export class PushChannel {
     if (this.stopped) return;
     this.dropped ||= afterDrop;
     clearTimeout(this.retryTimer);
+    clearTimeout(this.connectTimer);
     clearInterval(this.pingTimer);
     const old = this.ws;
     this.ws = undefined; // so the old socket's close event is ignored
@@ -108,6 +115,16 @@ export class PushChannel {
   private connect(): void {
     const ws = new this.WS(this.url);
     this.ws = ws;
+    // When Android freezes the browser, a connection can hang half-made until
+    // the OS gives up minutes later; nothing else would notice, as pings only
+    // start once ready.
+    clearTimeout(this.connectTimer);
+    this.connectTimer = setTimeout(() => {
+      if (this.ws !== ws) return;
+      this.ws = undefined; // so its close event is ignored
+      ws.close(1000);
+      this.scheduleReconnect();
+    }, this.connectTimeoutMs);
     ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token: this.token }));
     ws.onmessage = (event) => {
       if (this.ws !== ws) return;
@@ -131,6 +148,7 @@ export class PushChannel {
   private onMessage(ws: WebSocket, msg: ServerMessage): void {
     switch (msg.type) {
       case 'ready': {
+        clearTimeout(this.connectTimer);
         this.failures = 0;
         this.startPings(ws);
         const afterDrop = this.dropped;
@@ -171,6 +189,7 @@ export class PushChannel {
   }
 
   private onClose(event: CloseEvent): void {
+    clearTimeout(this.connectTimer);
     clearInterval(this.pingTimer);
     this.ws = undefined;
     if (this.stopped) return;

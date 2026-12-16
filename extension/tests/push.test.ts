@@ -121,7 +121,7 @@ describe('PushChannel against the real server', () => {
 });
 
 /** A socket that authenticates, then answers pings only while `alive`. */
-function fakeSockets() {
+function fakeSockets(hangFirst = 0) {
   const sockets: Array<{ alive: boolean; closed: boolean }> = [];
   class FakeSocket {
     static OPEN = 1;
@@ -134,6 +134,8 @@ function fakeSockets() {
 
     constructor() {
       sockets.push(this.state);
+      // A connection the network never completes: no open, no error, no close.
+      if (sockets.length <= hangFirst) return;
       setTimeout(() => {
         this.readyState = 1;
         this.onopen?.();
@@ -155,6 +157,25 @@ function fakeSockets() {
 }
 
 describe('PushChannel liveness', () => {
+  it('gives up on a connection that never opens and tries again', async () => {
+    const r = recorder();
+    const { sockets, WS } = fakeSockets(1);
+    const push = new PushChannel('ws://unused', 'token', r.handlers, {
+      WebSocketImpl: WS,
+      pingMs: 1000,
+      connectTimeoutMs: 40,
+      backoffMs: [10],
+    });
+    push.start();
+    try {
+      await r.until((e) => e.includes('ready:after-drop'));
+      expect(sockets[0]!.closed).toBe(true);
+      expect(sockets).toHaveLength(2);
+    } finally {
+      push.stop();
+    }
+  });
+
   it('replaces a connection the server stopped answering', async () => {
     const r = recorder();
     const { sockets, WS } = fakeSockets();
