@@ -83,12 +83,19 @@ describe('share history, property tests', () => {
             const before = await h.list();
             await h.applyReceipt(`c${s.id}`, s.from, s.status);
             const after = await h.list();
+            // A receipt for an entry that is there, which still changes nothing: wrong device or
+            // not a step forward.
+            const addressed = before.filter((e) => e.commandId === `c${s.id}`);
+            if (
+              addressed.length > 0 &&
+              !after.some((e) => addressed.some((b) => b.id === e.id && b.status !== e.status))
+            )
+              reached.ignored++;
             for (const e of after) {
               const was = before.find((b) => b.id === e.id);
               if (!was) continue;
               expect(isAtLeast(e.status, was.status)).toBe(true);
               // Only the entry it was addressed to, from the device it went to, changes.
-              if (e.status === was.status) reached.ignored++;
               if (e.status !== was.status) {
                 reached.advanced++;
                 expect(was.direction).toBe('sent');

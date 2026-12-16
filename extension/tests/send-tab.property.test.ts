@@ -72,7 +72,7 @@ describe('send tab, property tests', () => {
     });
 
     // Across all runs, so a generator that never reaches the hard cases can't pass.
-    const reached = { sent: 0, queued: 0, refused: 0, replayed: 0 };
+    const reached = { sent: 0, queued: 0, refused: 0, redelivered: 0 };
     await fc.assert(
       fc.asyncProperty(steps, fates, async (plan, fateList) => {
         const a = await signupDevice();
@@ -90,9 +90,23 @@ describe('send tab, property tests', () => {
         const heard: string[] = [];
         const sent = new Set<string>();
 
+        // A command the server hands over again: its first delivery was seen, but not acknowledged.
+        const handed = new Set<string>();
+        const counted = (d: TestDevice): CommandApi => ({
+          sendCommand: (target, payload) => net(d).sendCommand(target, payload),
+          ackCommand: (id) => net(d).ackCommand(id),
+          commands: async () => {
+            const list = await net(d).commands();
+            for (const c of list) {
+              if (handed.has(`${d.deviceId}/${c.id}`)) reached.redelivered++;
+              handed.add(`${d.deviceId}/${c.id}`);
+            }
+            return list;
+          },
+        });
         const processor = (d: TestDevice, seen: ReturnType<typeof memoryItem<string[]>>) =>
           new CommandProcessor({
-            api: net(d),
+            api: counted(d),
             key: d.key,
             deviceId: d.deviceId,
             seen,
@@ -154,7 +168,6 @@ describe('send tab, property tests', () => {
         await onB.process();
         await onA.process();
 
-        reached.replayed += heard.length;
         expect([...opened].sort()).toEqual([...sent].sort());
         expect(await a.client.commands()).toEqual([]);
         expect(await b.client.commands()).toEqual([]);
@@ -167,7 +180,7 @@ describe('send tab, property tests', () => {
       expect(reached.sent).toBeGreaterThan(0);
       expect(reached.queued).toBeGreaterThan(0);
       expect(reached.refused).toBeGreaterThan(0);
-      expect(reached.replayed).toBeGreaterThan(0);
+      expect(reached.redelivered).toBeGreaterThan(0);
     }
   }, 600_000);
 });

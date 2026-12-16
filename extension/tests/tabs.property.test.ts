@@ -117,7 +117,10 @@ describe('tab snapshots, property tests', () => {
           uploadRecords: async (c, records, since) => {
             if (fate === 'down') throw new TypeError('Failed to fetch');
             const result = await a.client.uploadRecords(c, records, since);
-            if (fate === 'lost') throw new TypeError('Failed to fetch');
+            if (fate === 'lost') {
+              reached.lost++; // the server has it, and the device was told it failed
+              throw new TypeError('Failed to fetch');
+            }
             return result;
           },
         };
@@ -137,7 +140,6 @@ describe('tab snapshots, property tests', () => {
           else if (s.do === 'share') state.shared = s.on;
           else {
             fate = s.fate;
-            if (fate === 'lost') reached.lost++;
             await engine.sync(collection).catch(() => {});
           }
         }
