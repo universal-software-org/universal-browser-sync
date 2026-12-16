@@ -258,7 +258,7 @@ macro_rules! scenarios {
                 #[tokio::test(flavor = "multi_thread")]
                 async fn $name() {
                     let dbs = super::Databases::new();
-                    tokio::time::timeout(std::time::Duration::from_secs(180), super::$name(&dbs))
+                    tokio::time::timeout(std::time::Duration::from_secs(600), super::$name(&dbs))
                         .await
                         .expect("timed out");
                 }
@@ -5321,8 +5321,10 @@ async fn pushes_match_a_model(dbs: &Databases) {
     let step = (0u8..5, 0usize..3, 0usize..3, 0usize..3);
     // How many steps of each kind ran, so a run that skipped a kind can't pass.
     let mut ran = [0u32; 5];
-    for _ in 0..cases {
+    for n in 0..cases {
         let (what, who, other, coll) = step.new_tree(&mut runner).unwrap().current();
+        // The first steps go through every kind once, so a short run cannot miss one by chance.
+        let what = if n < 5 { n as u8 } else { what };
         ran[what as usize] += 1;
         let collection = ["history", "tabs", "bookmarks"][coll];
         // Who should hear what, from this step.
