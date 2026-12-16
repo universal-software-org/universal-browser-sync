@@ -28,6 +28,15 @@ jobs:
           UBS_TEST_STORE: remote
       - run: wasm-pack test --node --release crates/ubs-wasm
 
+  # The sync-loop model must still hold, and the reviewed model must not have changed unreviewed
+  # (docs/models/spec.lock; a person reviews a change and runs the script with --update).
+  sync-model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/check-spec-lock.py
+      - run: python3 docs/models/sync_model.py
+
   coverage:
     runs-on: ubuntu-latest
     steps:
