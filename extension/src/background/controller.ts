@@ -152,7 +152,7 @@ export class Controller {
    * Sleep, lock and close are when a debounced change could be stranded, and wake is when the
    * push connection is probably dead. Browsers give no reliable "about to quit" event, so these are
    * best effort: a change made in the last few seconds can still wait for the next start.
-   * Mobile browsers have neither `idle` nor `windows`; there the network and suspend events remain.
+   * Firefox for Android has neither `idle` nor `windows`; there the network and suspend events remain.
    */
   private watchPowerAndWindows(): void {
     const flush = () => this.syncer.flush();
@@ -168,6 +168,13 @@ export class Controller {
       });
     }
     browser.windows?.onRemoved.addListener(flush);
+    // A browser that was frozen in the background (Android does this) comes back with a dead worker
+    // or a dead push connection; a window taking focus is the one event it can be woken by. Without
+    // this, a sent tab waits for the next alarm, up to five minutes.
+    browser.windows?.onFocusChanged.addListener((windowId) => {
+      if (windowId === browser.windows.WINDOW_ID_NONE) return;
+      if (this.push && !this.push.connected) this.push.reconnectNow(true);
+    });
     // The network coming back: don't wait out the push channel's retry delay. Not every
     // browser delivers this to a background worker; the retry timer and alarm still cover it.
     globalThis.addEventListener?.('online', () => {
