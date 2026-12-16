@@ -6,7 +6,7 @@
 // - every device ends up without the deleted visits, and with all the others;
 // - syncing settles.
 //
-// UBS_PROPERTY_RUNS sets how many cases run (default 20). A failure prints a seed and path;
+// UBS_PROPERTY_RUNS sets how many cases run (default 100). A failure prints a seed and path;
 // replay it with UBS_PROPERTY_SEED and UBS_PROPERTY_PATH.
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -18,7 +18,7 @@ import type { RecordApi } from '@/sync/engine';
 import { addDevice, signupDevice, type TestDevice } from './helpers';
 import { browserDevice } from './history-profile';
 
-const RUNS = Number(process.env.UBS_PROPERTY_RUNS ?? 20);
+const RUNS = Number(process.env.UBS_PROPERTY_RUNS ?? 100);
 const SEED = process.env.UBS_PROPERTY_SEED;
 const PATH = process.env.UBS_PROPERTY_PATH;
 
