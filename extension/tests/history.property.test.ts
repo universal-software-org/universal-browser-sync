@@ -170,16 +170,21 @@ function simulated(device: TestDevice, d: number, kind: Kind, oracle: Oracle) {
     /** The person deletes a page, not the extension. */
     delete: (url: string) => deleteUrl({ url }),
     sync: () => profile.sync(),
-    async syncStoppedAt(at: Call, nth: number, performed: boolean): Promise<void> {
+    async syncStoppedAt(at: Call, nth: number, performed: boolean): Promise<boolean> {
       let stop!: () => void;
       const stopped = new Promise<true>((resolve) => (stop = () => resolve(true)));
       plan = { call: at, left: nth, performed, stop };
       const sync = profile.sync().then(() => false);
-      if (await Promise.race([sync, stopped])) profile.restart();
+      const wasStopped = await Promise.race([sync, stopped]);
+      if (wasStopped) profile.restart();
       plan = null;
+      return wasStopped;
     },
   };
 }
+
+/** Across all runs, so a generator that never reaches the hard cases can't pass. */
+const reached = { stopped: 0, deleted: 0, visitAfterDeletion: 0, survived: 0 };
 
 async function run(s: Scenario): Promise<void> {
   let clock = Date.now() - 2 * 24 * 60 * MIN;
@@ -204,9 +209,10 @@ async function run(s: Scenario): Promise<void> {
       // A browser only offers to delete pages it has.
       if (!p.history.visits.has(url)) continue;
       oracle.deletions.push({ url, at: clock });
+      reached.deleted++;
       await p.delete(url);
     } else if (step.k === 'sync') await p.sync();
-    else await p.syncStoppedAt(step.call, step.nth, step.performed);
+    else if (await p.syncStoppedAt(step.call, step.nth, step.performed)) reached.stopped++;
   }
 
   // Sync round after round until one changes nothing.
@@ -226,6 +232,8 @@ async function run(s: Scenario): Promise<void> {
       const held = p.history.visits.get(url) ?? [];
       const made = oracle.made.get(url)!;
       const surviving = [...made].filter((t) => !oracle.deleted(url, t));
+      if (d === 0 && surviving.length > 0) reached.survived++;
+      if (d === 0 && surviving.length > 0 && oracle.deletions.some((x) => x.url === url)) reached.visitAfterDeletion++;
       const message = `device ${d}, visits to ${url}`;
       if (p.kind === 'firefox') expect(held.toSorted(), message).toEqual(surviving);
       else {
@@ -261,4 +269,10 @@ describe('history sync, random visits, deletions and interruptions', () => {
     },
     RUNS * 10_000,
   );
+
+  it('the cases reached the hard parts', () => {
+    // Runs after the two above, in file order.
+    if (SEED) return;
+    for (const [what, n] of Object.entries(reached)) expect(n, `no case reached: ${what}`).toBeGreaterThan(0);
+  });
 });
