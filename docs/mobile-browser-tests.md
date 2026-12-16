@@ -73,7 +73,14 @@ Driven through the extension's own messages from an extension page over DevTools
 - **Files, Vivaldi to Brave:** two back-to-back files (30000 and 50000 bytes) arrived byte-identical.
 - **Large file with a network drop:** 8 MiB from Brave to Vivaldi with Wi-Fi and data off for 15 s mid-send arrived byte-identical. It is not proven that the drop landed between chunks.
 - **Doze:** with the emulator forced into deep idle, a tab sent from Vivaldi opened in Brave after the device left idle and Brave came to the foreground.
-- **Not run:** production-build optional permissions, passphrase change or revocation while a device is frozen, pairing with a wrong code or "Replace all data", Brave's own notification permission.
+- **Production-build optional permissions (Brave):** built with `UBS_SIDELOAD=1 npx wxt build` (bookmarks, history and downloads optional). Revoking all three with `permissions.remove` switched the Bookmarks and History sync settings and Receive files off by themselves. Ticking each box again granted its permission and turned the setting on; Brave on Android showed no prompt.
+- **Passphrase change:** without "sign out others", Vivaldi (frozen at the time) kept working and received a tab afterwards. With "sign out others", Vivaldi was signed out when it woke (its notice said the device was removed from the account), and the old stale device entry was gone from the list.
+- **Pairing:**
+  - Three wrong 6-digit numbers on Brave cancelled the pairing ("Too many wrong numbers"). Vivaldi did not join; it showed "The other device cancelled, or the code expired" after about 20 s.
+  - Re-paired Vivaldi from Brave with the correct number and "Replace all data" ticked. The confirmation dialog appeared; Cancel kept the form and left a local bookmark alone; OK joined. The local bookmark moved to Vivaldi's Trash.
+  - The pairing code expires within about two minutes, and a stale code reports "This code has expired or is wrong".
+  - A click made by script (no real tap) reports "This function must be called during a user gesture", so pairing from DevTools needs real taps for the Continue button.
+- **Not run:** QR photo scan, Brave's own notification permission, Tabs-off cleanup, a Doze with the network lost.
 
 ## Log
 
@@ -86,3 +93,4 @@ Driven through the extension's own messages from an extension page over DevTools
 | 2026-12-16 | Same, rebuilt extension (window-focus wake) | Brave → Vivaldi send tab with Vivaldi's worker dead: delivered in 2 s |
 | 2026-12-16 | Brave Beta + desktop Chromium (Playwright) | Bookmarks bar bug: reproduced with `0f74336e`, fixed with current build |
 | 2026-12-16 | Same | Second round: stay signed in, history, offline and locked send-tab, bookmarks off/on, conflicting edits, file receive, 8 MiB with drop, Doze |
+| 2026-12-16 | Same | Third round: production permissions, passphrase change and revocation, pairing with wrong numbers and Replace all data |
