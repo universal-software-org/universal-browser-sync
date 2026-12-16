@@ -44,7 +44,8 @@ Practical notes:
 
 - **Delayed tab delivery (fixed).** When Android froze Brave, the push reconnect hung half-made until the OS gave up (about 2.5 min), and nothing timed it out. `PushChannel` now abandons a connection that is not ready within 10 s (`connectTimeoutMs`) and retries. Re-test: the tab arrived 10 s after Brave came to the foreground.
 - **Vivaldi's worker can be dead while the browser is in the foreground.** After Vivaldi had been frozen in the background, DevTools showed no service worker for the extension, only the offscreen document. A tab sent from Brave sat unprocessed for 80 s of foreground use, and arrived within seconds of opening an extension page, which restarts the worker. Brave's worker, in the same situation, reconnected by itself. Nothing restarts a dead worker except an event, and the only periodic one is the 5-minute alarm. The alarm does wake it (measured next).
-- **The 5-minute alarm wakes a dead Vivaldi worker.** With no extension page open and Vivaldi in the foreground, a tab sent from Brave at 21:12:52 produced its notification at 21:14:32, exactly 5:00 after the previous notification (21:09:32), when the worker had last been started. So a dead worker costs up to 5 minutes, not forever. Possible fixes: a shorter alarm period, or restarting the worker when the browser comes to the foreground.
+- **The 5-minute alarm wakes a dead Vivaldi worker.** With no extension page open and Vivaldi in the foreground, a tab sent from Brave at 21:12:52 produced its notification at 21:14:32, exactly 5:00 after the previous notification (21:09:32), when the worker had last been started. So a dead worker costs up to 5 minutes, not forever. Fixed by the window-focus wake below.
+- **Foreground wake (fixed).** A probe build logged which extension events fire when Vivaldi returns to the foreground: `windows.onFocusChanged` fires (twice: focus lost, focus gained) and wakes a dead worker; `tabs.onActivated` and `idle` did not. The controller now listens for it and replaces a push connection that is not up. Re-test with the worker dead (`sw: 0` in DevTools): a tab sent from Brave at 21:24:10 produced its notification at 21:24:12.
 - **Backoff while offline** reaches 60 s, so recovery can lag up to a minute after the network returns.
 - **Vivaldi "signal timed out"** was seen once while waiting for a new device to pair (not yet investigated).
 
@@ -56,3 +57,4 @@ Practical notes:
 | 2026-12-16 | Same, rebuilt extension (`0e104a29`) | Send-tab re-test, history, offline recovery |
 | 2026-12-16 | Same | Brave → Vivaldi send tab and notification |
 | 2026-12-16 | Same | Alarm wakes Vivaldi's dead worker: delivered at the next 5-minute tick |
+| 2026-12-16 | Same, rebuilt extension (window-focus wake) | Brave → Vivaldi send tab with Vivaldi's worker dead: delivered in 2 s |
