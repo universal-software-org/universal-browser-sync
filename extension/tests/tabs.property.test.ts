@@ -15,7 +15,7 @@ import type { RecordApi } from '@/sync/engine';
 
 import { addDevice, memoryCursors, memoryItem, signupDevice } from './helpers';
 
-const RUNS = Number(process.env.UBS_PROPERTY_RUNS ?? 20);
+const RUNS = Number(process.env.UBS_PROPERTY_RUNS ?? 100);
 const SEED = process.env.UBS_PROPERTY_SEED;
 
 const rawTab: fc.Arbitrary<RawTab> = fc.record({

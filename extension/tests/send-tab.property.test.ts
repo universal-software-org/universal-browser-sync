@@ -26,7 +26,7 @@ import { SendQueue, sendOrQueue } from '@/sync/send-queue';
 
 import { type TestDevice, addDevice, memoryItem, signupDevice } from './helpers';
 
-const RUNS = Number(process.env.UBS_PROPERTY_RUNS ?? 20);
+const RUNS = Number(process.env.UBS_PROPERTY_RUNS ?? 100);
 const SEED = process.env.UBS_PROPERTY_SEED;
 const PATH = process.env.UBS_PROPERTY_PATH;
 
