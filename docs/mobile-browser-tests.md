@@ -61,6 +61,20 @@ Reported: the bookmarks bar in desktop Brave was messed up after setting up Andr
   - Brave's `bookmarks.getTree` shows only Mobile bookmarks plus the stand-in folders, so the hidden bar is the trigger.
   - The Android profile was reset (`pm clear`) between runs; that also clears Brave's "Brave extension support" flag, which has to be turned on again and the extension loaded again.
 
+## Second round (emulator only, 2026-12-16)
+
+Driven through the extension's own messages from an extension page over DevTools, not the UI. All passed.
+
+- **Stay signed in:** ON, force-stop and relaunch: still unlocked. OFF, force-stop: "Locked", and unlocking with the passphrase works.
+- **History:** a visit and `history.deleteUrl` in Brave reached Vivaldi and were removed there; a Vivaldi visit appeared in Brave. `history.deleteAll` in Brave did not wipe Vivaldi (not a mirrored delete).
+- **Send tab offline:** with Wi-Fi and data off the send returned `queued`, and exactly one tab opened on Vivaldi once the network returned. To a locked receiver: nothing opened while locked, exactly one tab after unlock.
+- **Bookmarks off then on:** same 38 bookmarks and folders, no duplicates. (Tabs-off cleanup was not tested.)
+- **Conflicting edits:** Brave deleted a folder offline while Vivaldi added a bookmark inside it. Both converged: the delete applied and the new bookmark was kept (Vivaldi moved the folder to Trash and the new bookmark to the Bookmarks root).
+- **Files, Vivaldi to Brave:** two back-to-back files (30000 and 50000 bytes) arrived byte-identical.
+- **Large file with a network drop:** 8 MiB from Brave to Vivaldi with Wi-Fi and data off for 15 s mid-send arrived byte-identical. It is not proven that the drop landed between chunks.
+- **Doze:** with the emulator forced into deep idle, a tab sent from Vivaldi opened in Brave after the device left idle and Brave came to the foreground.
+- **Not run:** production-build optional permissions, passphrase change or revocation while a device is frozen, pairing with a wrong code or "Replace all data", Brave's own notification permission.
+
 ## Log
 
 | Date | Browsers | What ran |
@@ -71,3 +85,4 @@ Reported: the bookmarks bar in desktop Brave was messed up after setting up Andr
 | 2026-12-16 | Same | Alarm wakes Vivaldi's dead worker: delivered at the next 5-minute tick |
 | 2026-12-16 | Same, rebuilt extension (window-focus wake) | Brave → Vivaldi send tab with Vivaldi's worker dead: delivered in 2 s |
 | 2026-12-16 | Brave Beta + desktop Chromium (Playwright) | Bookmarks bar bug: reproduced with `0f74336e`, fixed with current build |
+| 2026-12-16 | Same | Second round: stay signed in, history, offline and locked send-tab, bookmarks off/on, conflicting edits, file receive, 8 MiB with drop, Doze |
