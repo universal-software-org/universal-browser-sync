@@ -55,7 +55,11 @@ Reported: the bookmarks bar in desktop Brave was messed up after setting up Andr
 
 - **Old version (`0f74336e`, just before `ae158fb9`):** reproduced with `tests/android-join.test.ts` (desktop bar: News, folder Work, Mail; Android hides its empty bar). After syncing, the desktop bar was empty and everything sat in Other bookmarks, on both devices.
 - **Current version:** the same test passes. The bar is unchanged and Other bookmarks holds only what was there. Fixed by `ae158fb9`, which gives a folder Chromium hides while empty a stand-in instead of moving its contents into Other bookmarks. The existing test "does not move the account toolbar bookmarks when a new browser leaves that empty folder out" covers the same rule.
-- Not repeated in the emulator: Brave on Android has no desktop Brave to pair with there.
+- **Real run (emulator Brave Beta + a desktop Chromium driven by Playwright on the host, same server, fresh account each time):** the desktop made News, Work/Docs, Mail on its bar and Later in Other bookmarks, then Brave on Android signed in and turned on Bookmarks sync.
+  - Old build (`0f74336e`): about 4 minutes after Brave enabled bookmarks, the desktop's bar became empty and News, Work/Docs, Mail and Later all sat in Other bookmarks. Reproduced.
+  - Current build: Brave received the desktop bookmarks and the desktop bar stayed as it was, checked every 10 s for over 6 minutes. Fixed.
+  - Brave's `bookmarks.getTree` shows only Mobile bookmarks plus the stand-in folders, so the hidden bar is the trigger.
+  - The Android profile was reset (`pm clear`) between runs; that also clears Brave's "Brave extension support" flag, which has to be turned on again and the extension loaded again.
 
 ## Log
 
@@ -66,3 +70,4 @@ Reported: the bookmarks bar in desktop Brave was messed up after setting up Andr
 | 2026-12-16 | Same | Brave → Vivaldi send tab and notification |
 | 2026-12-16 | Same | Alarm wakes Vivaldi's dead worker: delivered at the next 5-minute tick |
 | 2026-12-16 | Same, rebuilt extension (window-focus wake) | Brave → Vivaldi send tab with Vivaldi's worker dead: delivered in 2 s |
+| 2026-12-16 | Brave Beta + desktop Chromium (Playwright) | Bookmarks bar bug: reproduced with `0f74336e`, fixed with current build |
