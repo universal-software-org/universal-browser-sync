@@ -546,8 +546,12 @@ test('after the browser restarts, sync is locked until the passphrase is typed, 
   const reopened = `chrome-extension://${new URL(worker.url()).host}`;
   expect(reopened).toBe(extensionUrl);
   const popup = await context.newPage();
-  await popup.goto(`${reopened}/popup.html`);
-  await expect(popup.getByRole('heading', { name: 'Sync is locked' })).toBeVisible();
+  // A browser that starts with a locked account can open its settings page by itself, which
+  // interrupts a first navigation to the popup, so go again until the popup is what loaded.
+  await expect(async () => {
+    await popup.goto(`${reopened}/popup.html`);
+    await expect(popup.getByRole('heading', { name: 'Sync is locked' })).toBeVisible({ timeout: 5_000 });
+  }).toPass({ timeout: 30_000 });
   await expect(popup.getByText(login)).toBeVisible();
 
   await popup.getByLabel('Passphrase').fill('not the passphrase at all');
