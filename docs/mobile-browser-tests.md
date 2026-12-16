@@ -36,13 +36,14 @@ Practical notes:
 | Send tab (Vivaldi → Brave) | Pass after fix | Before commit `0e104a29`, a tab sent while Brave was frozen waited 2.5 min or more |
 | Send file (Brave → Vivaldi) | Pass | Content matched; the delivery receipt showed "saved on Vivaldi" |
 | Offline recovery | Pass | Failures logged, push socket retried with backoff, full sync 5–10 s after the network returned |
-| Notification on a received tab | Not tested | Brave needs notification permission |
-| Send tab (Brave → Vivaldi) | Not tested | |
+| Notification on a received tab | Pass (Vivaldi) | "Tab from Brave on Android" appeared and the tab opened in the background; Vivaldi had notification permission. Brave's own notification still untested (no permission granted) |
+| Send tab (Brave → Vivaldi) | Pass, but late | Not delivered in 80 s with Vivaldi in the foreground; delivered a few seconds after an extension page was opened (see findings) |
 | Tab sent while the receiver is offline | Not tested | Needs one browser offline and the other online (a per-app network block) |
 
 ## Findings
 
 - **Delayed tab delivery (fixed).** When Android froze Brave, the push reconnect hung half-made until the OS gave up (about 2.5 min), and nothing timed it out. `PushChannel` now abandons a connection that is not ready within 10 s (`connectTimeoutMs`) and retries. Re-test: the tab arrived 10 s after Brave came to the foreground.
+- **Vivaldi's worker can be dead while the browser is in the foreground.** After Vivaldi had been frozen in the background, DevTools showed no service worker for the extension, only the offscreen document. A tab sent from Brave sat unprocessed for 80 s of foreground use, and arrived within seconds of opening an extension page, which restarts the worker. Brave's worker, in the same situation, reconnected by itself. Nothing restarts a dead worker except an event, and the only periodic one is the 5-minute alarm. Not yet measured whether the alarm wakes it on Android, or how long delivery takes then.
 - **Backoff while offline** reaches 60 s, so recovery can lag up to a minute after the network returns.
 - **Vivaldi "signal timed out"** was seen once while waiting for a new device to pair (not yet investigated).
 
@@ -52,3 +53,4 @@ Practical notes:
 | --- | --- | --- |
 | 2026-12-15 | Vivaldi 8.3, Brave Beta 1.102 | Pairing, open tabs, bookmarks, send tab, send file; diagnosed the delayed tab |
 | 2026-12-16 | Same, rebuilt extension (`0e104a29`) | Send-tab re-test, history, offline recovery |
+| 2026-12-16 | Same | Brave → Vivaldi send tab and notification |
