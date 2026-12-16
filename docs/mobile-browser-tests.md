@@ -49,6 +49,14 @@ Practical notes:
 - **Backoff while offline** reaches 60 s, so recovery can lag up to a minute after the network returns.
 - **Vivaldi "signal timed out"** was seen once while waiting for a new device to pair (not yet investigated).
 
+## Bookmarks bar on desktop when Android Brave is set up
+
+Reported: the bookmarks bar in desktop Brave was messed up after setting up Android Brave. Android hides the bookmarks bar while it is empty, so a joining Android browser had no bar to put the account's bar bookmarks in.
+
+- **Old version (`0f74336e`, just before `ae158fb9`):** reproduced with `tests/android-join.test.ts` (desktop bar: News, folder Work, Mail; Android hides its empty bar). After syncing, the desktop bar was empty and everything sat in Other bookmarks, on both devices.
+- **Current version:** the same test passes. The bar is unchanged and Other bookmarks holds only what was there. Fixed by `ae158fb9`, which gives a folder Chromium hides while empty a stand-in instead of moving its contents into Other bookmarks. The existing test "does not move the account toolbar bookmarks when a new browser leaves that empty folder out" covers the same rule.
+- Not repeated in the emulator: Brave on Android has no desktop Brave to pair with there.
+
 ## Log
 
 | Date | Browsers | What ran |
