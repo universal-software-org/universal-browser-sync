@@ -5,6 +5,9 @@ Firefox and Chrome, plus **sending tabs and files** to your other devices. A
 browser extension does all encryption and merging; a Rust server stores only
 ciphertext.
 
+<a href="https://chromewebstore.google.com/detail/universal-browser-sync/licibgeochmhgncjodbbjmgobeicekgl"><img src="https://developer.chrome.com/static/docs/webstore/branding/image/iNEddTyWiMfLSwFD6qGq.png" alt="Available in the Chrome Web Store" height="58"></a>
+<a href="https://addons.mozilla.org/en-US/firefox/addon/universal-browser-sync/"><img src="https://blog.mozilla.org/addons/files/2020/04/get-the-addon-fx-apr-2020.svg" alt="Get the add-on for Firefox" height="58"></a>
+
 - One account works across Firefox and Chrome.
 - The server never sees your passphrase, URLs, titles or bookmarks.
 - Self-host it with Docker, or run it as a multi-user hosted service.
