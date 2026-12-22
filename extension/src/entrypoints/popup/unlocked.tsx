@@ -6,7 +6,7 @@ import type { DeviceInfo } from '@/lib/page-state';
 import { type SignedInStatus, send } from '@/lib/messages';
 import { type LastSync, type ShareEntry, devicesItem, lastSyncItem, shareHistoryItem } from '@/lib/page-state';
 import { isInsecureServer } from '@/lib/server-url';
-import { BrandTitle } from '@/ui/components';
+import { BrandTitle, UpdateNotice } from '@/ui/components';
 import { DataViews } from '@/ui/data-views';
 import { readLocal, writeLocal } from '@/ui/local-setting';
 import { errorMessage, useStorageItem } from '@/ui/hooks';
@@ -73,6 +73,7 @@ export function Unlocked(props: {
       <div class="error" hidden={!isInsecureServer(props.status.serverUrl)}>
         Not encrypted in transit: this server uses http://.
       </div>
+      <UpdateNotice />
       <SendTab active={props.active} initialDevices={props.devices} />
       <DataViews
         unlocked

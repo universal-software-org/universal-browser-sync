@@ -9,7 +9,9 @@ import { browser } from 'wxt/browser';
 
 import {
   ApiError,
+  type StateResponse,
   type SyncClient,
+  isClientTooOld,
   isCollectionDenied,
   isMoved,
   isMoving,
@@ -30,6 +32,7 @@ import {
   historyImportedItem,
   lastTabsUploadItem,
   saveAccountLimits,
+  tabsEpochItem,
 } from '@/lib/storage';
 import {
   type AccountLimits,
@@ -38,6 +41,7 @@ import {
   accountItem,
   accountLimitsItem,
   lastSyncItem,
+  updateNoticeItem,
 } from '@/lib/page-state';
 import {
   type Collection,
@@ -60,6 +64,7 @@ const FULL_SYNC_WHILE_PUSH_UP_MS = 14 * 60_000;
 /** Being unreachable longer than this counts as a problem, not a blip. */
 const OFFLINE_ERROR_AFTER_MS = 30 * 60_000;
 const TAB_CHANGE_DEBOUNCE_MS = 5_000;
+const TAB_TITLE_DEBOUNCE_MS = 60_000;
 const HISTORY_CHANGE_DEBOUNCE_MS = 15_000;
 const BOOKMARK_CHANGE_DEBOUNCE_MS = 5_000;
 /** The server's Retry-After while an account is copied to another cell. */
@@ -68,8 +73,10 @@ const MOVING_RETRY_MS = 5_000;
 const LIMITS_MAX_AGE_MS = 60 * 60_000;
 
 export interface SyncHooks {
-  /** Runs after every full sync, successful or not. */
-  afterSync?: () => Promise<void>;
+  /** Runs immediately when `/v1/state` returns, before collections sync. */
+  onState?: (state: StateResponse) => Promise<void>;
+  /** Runs after every full sync, successful or not. `usedState` is true when `/v1/state` already ran `onState`. */
+  afterSync?: (usedState: boolean) => Promise<void>;
   /** Runs after every sync of only some collections, successful or not. */
   afterPartialSync?: () => Promise<void>;
   /** Whether the push channel is up, so the periodic sync can run less often. */
@@ -81,11 +88,15 @@ export class Syncer {
   private timerDue = Infinity;
   /** The collections the pending timer will sync. */
   private pending = new Set<string>();
-  private afterSync: () => Promise<void> = async () => undefined;
+  private onState: (state: StateResponse) => Promise<void> = async () => undefined;
+  private afterSync: (usedState: boolean) => Promise<void> = async () => undefined;
   private afterPartialSync: () => Promise<void> = async () => undefined;
   private pushConnected: () => boolean = () => false;
   /** When the last full sync started; 0 after the background restarts. */
   private lastFullSync = 0;
+  /** In-flight `syncAll` run, so concurrent triggers take turns and queue at most one follow-up. */
+  private fullSyncRun: Promise<LastSync> | undefined;
+  private fullSyncAgain = false;
   readonly historyGuard = new EchoGuard();
   private readonly historyTracker: HistoryTracker;
 
@@ -126,6 +137,7 @@ export class Syncer {
 
   /** Registers alarms and browser event listeners. Call once at background startup. */
   start(hooks: SyncHooks = {}): void {
+    if (hooks.onState) this.onState = hooks.onState;
     if (hooks.afterSync) this.afterSync = hooks.afterSync;
     if (hooks.afterPartialSync) this.afterPartialSync = hooks.afterPartialSync;
     if (hooks.pushConnected) this.pushConnected = hooks.pushConnected;
@@ -143,7 +155,8 @@ export class Syncer {
     browser.tabs.onMoved?.addListener(tabsChanged);
     browser.tabs.onAttached?.addListener(tabsChanged);
     browser.tabs.onUpdated.addListener((_id, change) => {
-      if (change.url !== undefined || change.title !== undefined || change.pinned !== undefined) tabsChanged();
+      if (change.url !== undefined || change.pinned !== undefined) tabsChanged();
+      else if (change.title !== undefined) this.schedule(TAB_TITLE_DEBOUNCE_MS, 'tabs');
     });
 
     // History and bookmarks are optional permissions, so their APIs may not exist
@@ -220,12 +233,31 @@ export class Syncer {
     return outcome;
   }
 
-  /** Syncs every collection. Never throws; the outcome is recorded as LastSync. */
-  async syncAll(): Promise<LastSync> {
-    this.lastFullSync = Date.now();
-    const outcome = await this.syncCollections(undefined, { checkFirst: true });
-    await this.afterSync().catch((err: unknown) => console.warn('[ubs] after-sync hook failed', err));
-    return outcome;
+  /** Syncs every collection. Never throws; the outcome is recorded as LastSync.
+   *  Concurrent calls take turns and queue at most one follow-up run. */
+  syncAll(): Promise<LastSync> {
+    if (this.fullSyncRun) {
+      this.fullSyncAgain = true;
+      return this.fullSyncRun;
+    }
+    this.fullSyncRun = (async () => {
+      let outcome: LastSync = { at: 0 };
+      try {
+        do {
+          this.fullSyncAgain = false;
+          this.lastFullSync = Date.now();
+          const res = await this.syncCollections(undefined, { checkFirst: true });
+          outcome = res.outcome;
+          await this.afterSync(res.usedState).catch((err: unknown) =>
+            console.warn('[ubs] after-sync hook failed', err),
+          );
+        } while (this.fullSyncAgain);
+      } finally {
+        this.fullSyncRun = undefined;
+      }
+      return outcome;
+    })();
+    return this.fullSyncRun;
   }
 
   /**
@@ -234,7 +266,7 @@ export class Syncer {
    * upload makes no request. Never throws; the outcome is recorded as LastSync.
    */
   async syncSome(names: string[], options: SyncOptions = {}): Promise<LastSync> {
-    const outcome = await this.syncCollections(new Set(names), options);
+    const { outcome } = await this.syncCollections(new Set(names), options);
     await this.afterPartialSync().catch((err: unknown) => console.warn('[ubs] after-sync hook failed', err));
     return outcome;
   }
@@ -281,8 +313,9 @@ export class Syncer {
   private async syncCollections(
     only?: Set<string>,
     options: SyncOptions & { checkFirst?: boolean } = {},
-  ): Promise<LastSync> {
+  ): Promise<{ outcome: LastSync; usedState: boolean }> {
     let outcome: LastSync;
+    let usedState = false;
     const freeLater: Array<{ free(): void }> = [];
     let token: string | undefined;
     try {
@@ -294,7 +327,7 @@ export class Syncer {
       // Collections the account's limits deny are left alone; what they hold stays on the server.
       const wanted = (name: string) => (!only || only.has(name)) && !limits.deniedCollections.includes(name);
       const collections = await this.buildCollections({ account, key, settings, limits, wanted, freeLater });
-      await this.runCollections(engine, client, collections, limits, options);
+      usedState = await this.runCollections(engine, client, collections, limits, options);
       outcome = { at: Date.now() };
       // Large first uploads are split across syncs.
       if (settings.history && wanted('history') && (await this.historyStore.countDirty()) > 0) {
@@ -302,13 +335,13 @@ export class Syncer {
       }
     } catch (err) {
       const handled = await this.outcomeOfError(err, token, only);
-      if (handled.done) return handled.outcome;
+      if (handled.done) return { outcome: handled.outcome, usedState };
       outcome = handled.outcome;
     } finally {
       freeLater.forEach((k) => k.free());
     }
     await lastSyncItem.setValue(outcome);
-    return outcome;
+    return { outcome, usedState };
   }
 
   /** The collections this sync covers: enabled in the settings, allowed by the limits and the browser's permissions. */
@@ -381,13 +414,44 @@ export class Syncer {
     collections: Collection[],
     limits: AccountLimits,
     options: SyncOptions & { checkFirst?: boolean },
-  ): Promise<void> {
+  ): Promise<boolean> {
     // A collection is unchanged if the server's last-modified time is the one
     // our cursor already has; the engine then uploads first, and pulls only on
     // a conflict or if its last pull didn't finish.
     let unchanged = (_name: string) => false;
-    if (options.checkFirst && collections.length > 0) {
-      const server = new Map((await client.collections()).map((c) => [c.name, c.last_modified]));
+    let usedState = false;
+    if (options.checkFirst) {
+      let collectionList: Array<{ name: string; last_modified: number }>;
+      try {
+        const state = await client.state();
+        usedState = true;
+        if ((await updateNoticeItem.getValue()) !== null) await updateNoticeItem.setValue(null);
+        // Apply keys and device list immediately, before collections sync, so a
+        // passphrase change made during the sync is never overwritten afterwards.
+        await this.onState(state).catch((err: unknown) => console.warn('[ubs] state hook failed', err));
+        collectionList = state.collections;
+        // Detect backup-restore epoch changes for publish-only tabs without pulling it.
+        if (state.epoch) {
+          const prevEpoch = await tabsEpochItem.getValue();
+          const cursors = await cursorsItem.getValue();
+          const knownEpoch = prevEpoch ?? cursors.tabs?.epoch ?? null;
+          if (knownEpoch !== null && knownEpoch !== state.epoch) {
+            await lastTabsUploadItem.setValue(null);
+          }
+          if (prevEpoch !== state.epoch) {
+            await tabsEpochItem.setValue(state.epoch);
+          }
+        }
+      } catch (err) {
+        // Older /v1 servers without GET /v1/state fall back to GET /v1/collections and prompt an update.
+        if (err instanceof ApiError && err.status === 404) {
+          await updateNoticeItem.setValue('server');
+          collectionList = collections.length > 0 ? await client.collections() : [];
+        } else {
+          throw err;
+        }
+      }
+      const server = new Map(collectionList.map((c) => [c.name, c.last_modified]));
       const cursors = await cursorsItem.getValue();
       unchanged = (name) => (server.get(name) ?? 0) === (cursors[name]?.lastModified ?? -1);
     }
@@ -413,6 +477,7 @@ export class Syncer {
       }
     }
     if (failure) throw failure;
+    return usedState;
   }
 
   /**
@@ -440,6 +505,10 @@ export class Syncer {
       const outcome = await this.unreachable();
       for (const name of only ?? ['tabs', 'history', 'bookmarks']) this.schedule(MOVING_RETRY_MS, name);
       return { done: false, outcome };
+    }
+    if (isClientTooOld(err)) {
+      await updateNoticeItem.setValue('client');
+      return { done: false, outcome: { at: Date.now(), error: 'Update the extension to keep syncing' } };
     }
     if (isNetworkError(err)) return { done: false, outcome: await this.unreachable() };
     console.error('[ubs] sync failed', err);

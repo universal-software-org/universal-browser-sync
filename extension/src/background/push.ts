@@ -52,6 +52,7 @@ export class PushChannel {
   private lastHeard = 0;
   private connectTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly pingMs: number;
+  private readonly checkMs: number;
   private readonly connectTimeoutMs: number;
   private readonly backoffMs: number[];
   private readonly WS: typeof WebSocket;
@@ -62,7 +63,8 @@ export class PushChannel {
     private readonly handlers: PushHandlers,
     options: PushOptions = {},
   ) {
-    this.pingMs = options.pingMs ?? 20_000;
+    this.pingMs = options.pingMs ?? 25_000;
+    this.checkMs = options.pingMs !== undefined ? options.pingMs : 30_000;
     this.connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
     this.backoffMs = options.backoffMs ?? [1_000, 2_000, 5_000, 10_000, 30_000, 60_000];
     this.WS = options.WebSocketImpl ?? WebSocket;
@@ -125,13 +127,16 @@ export class PushChannel {
       ws.close(1000);
       this.scheduleReconnect();
     }, this.connectTimeoutMs);
-    ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token: this.token }));
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token: this.token, keepalive: 'server' }));
     ws.onmessage = (event) => {
       if (this.ws !== ws) return;
       this.lastHeard = Date.now();
+      const raw = String(event.data);
+      // One-way 1-byte server keepalive frame.
+      if (raw.length <= 1) return;
       let msg: ServerMessage;
       try {
-        msg = JSON.parse(String(event.data)) as ServerMessage;
+        msg = JSON.parse(raw) as ServerMessage;
       } catch {
         return;
       }
@@ -182,10 +187,12 @@ export class PushChannel {
     clearInterval(this.pingTimer);
     this.pingTimer = setInterval(() => {
       // A socket can look open long after its network path is gone (until
-      // TCP gives up); the server answers every ping, so silence means dead.
-      if (Date.now() - this.lastHeard > this.silenceMs) this.reconnectNow(true);
-      else ws.send(JSON.stringify({ type: 'ping' }));
-    }, this.pingMs);
+      // TCP gives up); the server sends a 1-byte keepalive every 25s (and
+      // answers every ping on older servers), so silence means dead.
+      const silent = Date.now() - this.lastHeard;
+      if (silent > this.silenceMs) this.reconnectNow(true);
+      else if (silent >= this.pingMs) ws.send(JSON.stringify({ type: 'ping' }));
+    }, this.checkMs);
   }
 
   private onClose(event: CloseEvent): void {

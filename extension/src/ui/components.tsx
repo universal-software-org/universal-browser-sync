@@ -3,7 +3,7 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 
-import { signOutNoticeItem } from '@/lib/page-state';
+import { signOutNoticeItem, updateNoticeItem } from '@/lib/page-state';
 
 import { useStorageItem } from './hooks';
 
@@ -26,6 +26,19 @@ export function SignOutNotice() {
     <p class="notice" role="status">
       This device was signed out because it was removed from the account on another device, or the account was deleted.
       Sign in again to keep syncing.
+    </p>
+  );
+}
+
+/** Tells the user when the extension or the server is out of date with the other. */
+export function UpdateNotice() {
+  const notice = useStorageItem(updateNoticeItem);
+  if (!notice) return null;
+  return (
+    <p class="notice" role="status">
+      {notice === 'client'
+        ? 'This extension is out of date. Update the extension to keep syncing with this server.'
+        : 'Your sync server is out of date. Update the server for the latest sync improvements.'}
     </p>
   );
 }

@@ -68,6 +68,7 @@ export function isSyncableUrl(url: string): boolean {
 export class TabsCollection implements Collection {
   readonly name = 'tabs';
   readonly schema = TABS_SCHEMA;
+  readonly publishOnly = true;
 
   constructor(private readonly deps: TabsDeps) {}
 

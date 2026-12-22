@@ -85,6 +85,8 @@ export interface Collection {
   readonly name: string;
   /** Payload schema version, bound into each record's encryption. */
   readonly schema: number;
+  /** True for collections that only upload this device's own records (never pulled). */
+  readonly publishOnly?: boolean;
   applyIncoming(records: Incoming[]): Promise<void>;
   collectOutgoing(): Promise<Outgoing[]>;
   onUploaded(records: Outgoing[], modified: number): Promise<void>;
@@ -182,6 +184,11 @@ export class SyncEngine {
     const result: SyncResult = { downloaded: 0, uploaded: 0, undecryptable: 0, conflicts: 0 };
     try {
       if (options.stillWanted && !(await options.stillWanted())) return result;
+      if (collection.publishOnly) {
+        const cursor = (await this.cursors.get(collection.name)) ?? FROM_START;
+        await this.push(collection, keys, cursor, result, false);
+        return result;
+      }
       const cursor = options.uploadFirst ? await this.cursors.get(collection.name) : undefined;
       if (cursor?.complete) {
         try {
@@ -260,7 +267,13 @@ export class SyncEngine {
     }
   }
 
-  private async push(collection: Collection, keys: CollectionKeys, cursor: Cursor, result: SyncResult): Promise<void> {
+  private async push(
+    collection: Collection,
+    keys: CollectionKeys,
+    cursor: Cursor,
+    result: SyncResult,
+    conditional = true,
+  ): Promise<void> {
     const outgoing = await collection.collectOutgoing();
     for (let i = 0; i < outgoing.length; i += this.batchSize) {
       const batch = outgoing.slice(i, i + this.batchSize);
@@ -271,7 +284,11 @@ export class SyncEngine {
         payload: r.data === null ? new Uint8Array() : keys.encrypt(r.id, collection.schema, encodeJson(r.data)),
         ttl_secs: r.ttlSecs ?? null,
       }));
-      const { modified } = await this.api.uploadRecords(collection.name, uploads, cursor.lastModified);
+      const { modified } = await this.api.uploadRecords(
+        collection.name,
+        uploads,
+        conditional ? cursor.lastModified : undefined,
+      );
       cursor = { since: modified, lastModified: modified, complete: true, epoch: cursor.epoch };
       // Before the cursor moves past these records: a crash between the two re-runs this
       // (it is idempotent) instead of losing track of what was uploaded.

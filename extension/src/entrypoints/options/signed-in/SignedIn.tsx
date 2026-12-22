@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 
 import { type SignedInStatus, send } from '@/lib/messages';
-import { BrandTitle } from '@/ui/components';
+import { BrandTitle, UpdateNotice } from '@/ui/components';
 import { DataViews } from '@/ui/data-views';
 
 import { useApp } from '../context';
@@ -56,6 +56,7 @@ export function SignedIn(props: { status: SignedInStatus; onStatus: (status: Sig
         </div>
         {/* The account's server with its reachability mark. */}
         <ServerField value={status.serverUrl} readOnly />
+        <UpdateNotice />
         <DataViews
           options={options}
           about={<About />}

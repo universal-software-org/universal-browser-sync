@@ -17,6 +17,7 @@ import {
   lastSyncItem,
   receiveFilesItem,
   shareHistoryItem,
+  updateNoticeItem,
   waitingFilesItem,
 } from './page-state';
 
@@ -29,6 +30,9 @@ export const cursorsItem = storage.defineItem<Record<string, Cursor>>('local:cur
 
 /** SHA-256 of the tabs snapshot last uploaded, to skip no-op uploads; null when none is on the server. */
 export const lastTabsUploadItem = storage.defineItem<string | null>('local:lastTabsUpload', { fallback: null });
+
+/** Last server epoch seen via `/v1/state`, used to detect backup restores for publish-only tabs. */
+export const tabsEpochItem = storage.defineItem<string | null>('local:tabsEpoch', { fallback: null });
 
 /** IDs of commands already handled, to ignore replays. */
 export const seenCommandsItem = storage.defineItem<string[]>('local:seenCommands', { fallback: [] });
@@ -94,6 +98,7 @@ export async function clearAccountData(): Promise<void> {
     cursorsItem,
     lastSyncItem,
     lastTabsUploadItem,
+    tabsEpochItem,
     devicesItem,
     seenCommandsItem,
     sendQueueItem,
@@ -106,6 +111,7 @@ export async function clearAccountData(): Promise<void> {
     shareHistoryItem,
     waitingFilesItem,
     pendingFilesItem,
+    updateNoticeItem,
   ]);
   await clearPersistedKey();
   await clearUbsDb();

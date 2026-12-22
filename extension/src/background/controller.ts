@@ -4,7 +4,7 @@
 import { initCrypto } from '@/crypto';
 import { browser } from 'wxt/browser';
 
-import { ApiError, isNetworkError, pushUrl } from '@/api/client';
+import { ApiError, type StateResponse, isNetworkError, pushUrl } from '@/api/client';
 import { isSyncableUrl } from '@/collections/tabs';
 import { UNNAMED_DEVICE, openDevices } from '@/lib/device-meta';
 import { coalesce } from '@/lib/coalesce';
@@ -115,7 +115,8 @@ export class Controller {
       .then(() => this.pruneOutbox())
       .catch((err: unknown) => console.warn('[ubs] could not restore waiting files', err));
     this.syncer.start({
-      afterSync: () => this.afterSync(),
+      onState: (state) => this.refreshDevices(state),
+      afterSync: (usedState) => this.afterSync(usedState),
       afterPartialSync: () => this.afterPartialSync(),
       pushConnected: () => this.push?.connected ?? false,
     });
@@ -160,8 +161,8 @@ export class Controller {
       browser.idle.setDetectionInterval(60);
       browser.idle.onStateChanged.addListener((state) => {
         if (state === 'active') {
-          // The reconnect's `ready` syncs; without a push channel (locked) there is nothing to do.
-          this.push?.reconnectNow();
+          // Only reconnect if the socket actually went quiet/disconnected; wake is not a storm, so no delay.
+          if (this.push && !this.push.connected) this.push.reconnectNow(false);
         } else {
           flush();
         }
@@ -683,10 +684,10 @@ export class Controller {
    * commands. Revocation needs neither: the push channel says so at once, and
    * any request then fails with 401.
    */
-  private async afterSync(): Promise<void> {
+  private async afterSync(usedState = false): Promise<void> {
     await this.updateBadge();
     if (!(await accountItem.getValue())) return this.afterSignOut();
-    await this.refreshDevices();
+    if (!usedState) await this.refreshDevices();
     await this.flushSendQueue();
     await this.resumeFileSends();
     // Without a working push channel, the periodic sync is also how send-tab commands arrive.
@@ -798,10 +799,13 @@ export class Controller {
         setTimeout(() => void this.syncer.syncAll(), delay);
       },
       onChanged: (collections) => {
+        // Tabs are publish-only; BrowseCache fetches other devices' snapshots on demand.
+        const relevant = collections.filter((c) => c !== 'tabs');
+        if (collections.length > 0 && relevant.length === 0) return;
         // Pull what the server said changed; an empty list means everything.
         if (collections.length === 0) this.changed = new Set();
         else if (this.changed === undefined || this.changed.size > 0) {
-          this.changed = new Set([...(this.changed ?? []), ...collections]);
+          this.changed = new Set([...(this.changed ?? []), ...relevant]);
         }
         clearTimeout(this.changeTimer);
         this.changeTimer = setTimeout(() => {
@@ -898,11 +902,11 @@ export class Controller {
     this.joining = undefined;
   }
 
-  private async refreshDevices(): Promise<void> {
+  private async refreshDevices(state?: StateResponse): Promise<void> {
     try {
       const { key, client } = await this.account.requireUnlocked();
-      await this.account.refreshKeys(await client.me());
-      let raw = await client.devices();
+      await this.account.refreshKeys(state ? state.account : await client.me());
+      let raw = state ? state.devices : await client.devices();
       // A device whose name upload failed repairs itself.
       if (raw.some((d) => d.current && !d.meta)) {
         await this.account.uploadOwnDeviceMeta();

@@ -40,6 +40,11 @@ export interface SignOutNotice {
 
 export const signOutNoticeItem = storage.defineItem<SignOutNotice | null>('local:signOutNotice', { fallback: null });
 
+/** Set when the extension or the server is out of date with the other. Cleared once both match. */
+export type UpdateNotice = 'server' | 'client';
+
+export const updateNoticeItem = storage.defineItem<UpdateNotice | null>('local:updateNotice', { fallback: null });
+
 export interface AccountLimits {
   /** Collections the server won't let this account grow. */
   deniedCollections: string[];
