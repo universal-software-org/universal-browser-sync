@@ -250,6 +250,46 @@ In the reconnect storm (20,000 browsers), `lean` was back in sync 99% after
 It made 6,502 pulls instead of 68,458, and request p99 during the storm was
 2.0 s instead of 3.7 s.
 
+**`v1-opt`** (December 2026, current):
+
+- `tabs` is publish-only: `TabsCollection.applyIncoming()` was a no-op (the
+  Open Tabs view fetches peers on demand), so peers now ignore
+  `Changed(["tabs"])`, skip pulling `tabs`, and upload their own snapshot
+  unconditionally while tracking backup-restore epochs via `/v1/state`;
+- a full sync calls `GET /v1/state` (CBOR), combining `collections`,
+  `accounts/me`, `devices`, and the sync `epoch` into one request (with a
+  `404` fallback and update notice on older `/v1` servers);
+- push connections opt into `keepalive: "server"`, replacing bidirectional
+  20 s JSON `ping`/`pong` + 30 s server WebSocket pings with a single 1-byte
+  server text frame every 25 s (keeping Chrome MV3 service workers alive past
+  the 30 s idle limit);
+- title-only tab updates debounce at 60 s instead of 5 s, and waking from
+  idle only reconnects if the push socket actually went quiet.
+
+Measured across 3 alternating rounds per client (200 users, 400 browsers,
+`--speed 10`, 30 s hold = 16.7 simulated user-hours per run, 50 user-hours
+per side, files off, equal 4 KiB tab snapshots, server keepalives scaled
+identically at 10x, 0.00% errors on every run):
+
+| metric (median of 3 runs, range) | `lean` | `v1-opt` | change |
+|---|---|---|---|
+| HTTP ops / user-hour | 358.7 (358.1–360.4) | 286.3 (283.9–287.2) | −20.2% (1.25x) |
+| Sync KiB / user-hour (body + headers + WS) | 748.7 (725.4–775.6) | 458.4 (454.8–473.6) | −38.8% (1.63x) |
+| Response body KiB / user-hour | 312.1 (299.4–322.4) | 65.4 (65.2–66.0) | −79.0% (4.8x) |
+| WS keepalive frames / user-hour | 1,200 (1,200–1,200) | 288 (288–288) | −76.0% (4.17x) |
+| WS keepalive frame KiB / user-hour | 15.23 | 0.84 | −94.5% |
+| Full sync p50 / p99 | 2.96 ms / 8.51 ms | 2.38 ms / 4.33 ms | faster |
+| Server CPU (cores) | 0.14 (0.14–0.17) | 0.12 (0.11–0.12) | −14.3% |
+
+What remains at 15 s freshness is mostly history uploads (~96/user-hour), the
+history pulls they trigger (~96/user-hour), and tabs uploads (~57/user-hour).
+Compressing tabs before encryption was ruled out (a CRIME attack against the
+256 B / 1 KiB padding buckets still leaks cross-tab secrets), and a full
+`/v2` binary-WebSocket + event-log prototype only cut equal-freshness sync
+bytes by ~2.3x over `lean` — reaching 7–10x fewer operations requires holding
+uploads for ~4 minutes, which trades away freshness if a device sleeps
+abruptly.
+
 ## What limits one server
 
 1. **Memory per push channel: was about 130 KiB, now about 8.6 KiB.** The
