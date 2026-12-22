@@ -616,20 +616,35 @@ export class Controller {
   async announceFiles({ deviceId, files }: AnnouncedFiles): Promise<void> {
     await this.account.requireUnlocked();
     const device = await this.fileTarget(deviceId);
-    for (const f of files) {
-      await this.history.add({
-        id: f.id,
-        direction: 'sent',
-        kind: 'file',
-        title: f.name,
-        size: f.size,
-        mime: f.type,
-        deviceId,
-        deviceName: device.name,
-        at: Date.now(),
-        status: 'waiting',
-        sentBytes: 0,
-      });
+    const added: string[] = [];
+    try {
+      for (const f of files) {
+        await this.history.add({
+          id: f.id,
+          direction: 'sent',
+          kind: 'file',
+          title: f.name,
+          size: f.size,
+          mime: f.type,
+          deviceId,
+          deviceName: device.name,
+          at: Date.now(),
+          status: 'waiting',
+          sentBytes: 0,
+        });
+        added.push(f.id);
+      }
+    } catch (err) {
+      for (const id of added) {
+        await this.history
+          .update(id, { status: 'failed', error: 'Not enough storage space to queue this file', noFile: true })
+          .catch(() => undefined);
+      }
+      const name = err instanceof Error ? err.name : (err as { name?: unknown } | null)?.name;
+      if (name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED') {
+        throw new Error('Not enough storage space to queue this file');
+      }
+      throw err;
     }
   }
 

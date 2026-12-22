@@ -20,10 +20,16 @@ type HandoverReply = { ok: true } | { ok: false; error: string };
 
 function copyErrorMessage(err: unknown): string {
   const name = err instanceof Error ? err.name : (err as { name?: unknown } | null)?.name;
-  if (name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED' || name === 'AbortError') {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (
+    name === 'QuotaExceededError' ||
+    name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    name === 'AbortError' ||
+    /failed to write blobs|ioerror|no space left|disk full|quota/i.test(msg)
+  ) {
     return 'Not enough storage space to queue this file';
   }
-  return err instanceof Error ? err.message : String(err);
+  return msg;
 }
 
 /** The page's side: announces `files` to `deviceId`, runs `copy`, and closes the port. */

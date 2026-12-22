@@ -49,8 +49,13 @@ export async function saveReceivedFile(command: FileCommand, chunks: number): Pr
     await finished(id);
     return id;
   } finally {
-    if (viaOffscreen) await askOffscreen({ type: 'ubsOffscreenRevoke', url }).catch(() => undefined);
-    else URL.revokeObjectURL(url);
+    if (viaOffscreen) {
+      await askOffscreen({ type: 'ubsOffscreenRevoke', url }).catch(() => undefined);
+      // Closing the offscreen document releases disk-backed Blobs immediately on memory/disk-constrained devices.
+      await browser.offscreen?.closeDocument().catch(() => undefined);
+    } else {
+      URL.revokeObjectURL(url);
+    }
   }
 }
 

@@ -199,7 +199,9 @@ const DOWNLOAD_KEEPALIVE_MS = 10_000;
 /** Storage quota or disk-full error from IndexedDB; retrying won't free space. */
 function isQuotaError(err: unknown): boolean {
   const name = err instanceof Error ? err.name : (err as { name?: unknown } | null)?.name;
-  return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED';
+  if (name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED') return true;
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /failed to write blobs|ioerror|no space left/i.test(msg);
 }
 
 export class FileReceiver {
@@ -287,6 +289,14 @@ export class FileReceiver {
   private async download(command: FileCommand): Promise<number> {
     const chunks = chunkCount(command.size);
     const existing = await inboxChunkSizes(command.id);
+    const alreadyStored = [...existing.values()].reduce((sum, n) => sum + n, 0);
+    const remaining = Math.max(0, command.size - alreadyStored);
+    if (remaining > 0 && typeof navigator !== 'undefined' && typeof navigator.storage?.estimate === 'function') {
+      const est = await navigator.storage.estimate().catch(() => undefined);
+      if (est?.quota !== undefined && est?.usage !== undefined && est.quota - est.usage < remaining) {
+        throw new DOMException('Not enough storage space for this file', 'QuotaExceededError');
+      }
+    }
     const fileKey = FileKey.fromBytes(fromBase64(command.key));
     try {
       let received = 0;
