@@ -30,6 +30,12 @@ export type LoginRequest = Schemas['LoginRequest'];
 export type PreloginResponse = Schemas['PreloginResponse'];
 export type Device = Schemas['Device'];
 export type Command = Omit<Schemas['Command'], 'payload'> & { payload: Uint8Array };
+export type StateResponse = {
+  collections: CollectionInfo[];
+  account: AccountKeys;
+  devices: Device[];
+  epoch: string;
+};
 export type AccountKeys = Schemas['AccountKeys'];
 export type NewPassphrase = Schemas['NewPassphrase'];
 export type PairingOffer = Schemas['PairingOffer'];
@@ -141,6 +147,11 @@ export function isMoving(err: unknown): boolean {
 /** The account's limits don't let this collection grow (see `AccountUsage.denied_collections`). */
 export function isCollectionDenied(err: unknown): boolean {
   return err instanceof ApiError && err.status === 403 && err.code === 'collection_denied';
+}
+
+/** The server rejected this client as older than its `min_client` (HTTP 426). */
+export function isClientTooOld(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 426 && err.code === 'client_too_old';
 }
 
 type ErrorJson = { error?: string; message?: string; cell?: string };
@@ -384,6 +395,11 @@ export class SyncClient {
   /** Every collection's last-modified time, in one request. */
   collections(): Promise<CollectionInfo[]> {
     return this.unwrap(this.json.GET('/v1/collections'));
+  }
+
+  /** Combined collections, account keys, devices, and sync epoch in one CBOR request. */
+  state(): Promise<StateResponse> {
+    return this.cbor('/state', {}, MAX_JSON_BYTES);
   }
 
   /** `meta`: base64 of the device's name and browser, sealed under the account key. */

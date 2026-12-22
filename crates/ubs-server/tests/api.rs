@@ -334,6 +334,8 @@ scenarios!(
     disk_full,
     push_rechecks_revocation,
     last_seen_refreshes,
+    state_endpoint_returns_combined_snapshot,
+    server_keepalive_sends_one_byte_frame,
     pairing_token_reuse,
     repairing_a_browser,
     pairing_device_cap,
@@ -1045,6 +1047,7 @@ async fn push_connection_cap(dbs: &Databases) {
         &mut third,
         &ClientMessage::Auth {
             token: a.device_token().to_owned(),
+            keepalive: None,
         },
     )
     .await;
@@ -1863,6 +1866,7 @@ async fn push_channel(session: &Session) -> Ws {
         &mut ws,
         &ClientMessage::Auth {
             token: session.device_token().to_owned(),
+            keepalive: None,
         },
     )
     .await;
@@ -2404,6 +2408,7 @@ async fn push_requires_auth(dbs: &Databases) {
         &mut ws,
         &ClientMessage::Auth {
             token: "not-a-token".into(),
+            keepalive: None,
         },
     )
     .await;
@@ -3276,6 +3281,63 @@ async fn last_seen_refreshes(dbs: &Databases) {
     assert!(fresh, "a request after five minutes updates last_seen");
 }
 
+async fn state_endpoint_returns_combined_snapshot(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
+    let a = srv.signup("state@example.com").await;
+    let b = srv.login("state@example.com").await;
+    a.client
+        .upload_records(
+            "tabs",
+            &[RecordUpload {
+                id: a.device_id.clone(),
+                schema: 1,
+                deleted: false,
+                payload: b"hello".to_vec(),
+                ttl_secs: None,
+            }],
+            None,
+        )
+        .await
+        .unwrap();
+    let st = b.client.state().await.unwrap();
+    assert_eq!(st.collections.len(), 1);
+    assert_eq!(st.collections[0].name, "tabs");
+    assert_eq!(st.devices.len(), 2);
+    assert!(!st.epoch.is_empty());
+}
+
+async fn server_keepalive_sends_one_byte_frame(dbs: &Databases) {
+    let limits = Limits {
+        push: PushConfig {
+            push_ping_interval: std::time::Duration::from_millis(30),
+            ..test_limits().push
+        },
+        ..test_limits()
+    };
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
+    let a = srv.signup("ka-server@example.com").await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(a.client.push_url())
+        .await
+        .unwrap();
+    let auth = serde_json::to_string(&ClientMessage::Auth {
+        token: a.device_token().to_owned(),
+        keepalive: Some("server".into()),
+    })
+    .unwrap();
+    ws.send(Message::Text(auth.into())).await.unwrap();
+    let ready = ws.next().await.unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_str::<PushMessage>(&ready.into_text().unwrap()).unwrap(),
+        PushMessage::Ready
+    );
+    let ka = tokio::time::timeout(std::time::Duration::from_secs(2), ws.next())
+        .await
+        .expect("keepalive frame should arrive")
+        .unwrap()
+        .unwrap();
+    assert_eq!(ka.into_text().unwrap().as_str(), " ");
+}
+
 /// The new device picks its own token, so two pairings can name the same one.
 async fn tokens_name_the_cell(dbs: &Databases) {
     let srv = TestServer::new(dbs).await;
@@ -3572,6 +3634,7 @@ async fn accounts_move(dbs: &Databases) {
         &mut late,
         &ClientMessage::Auth {
             token: b.device_token().to_owned(),
+            keepalive: None,
         },
     )
     .await;
@@ -4181,6 +4244,7 @@ async fn unauthenticated_push_cap(dbs: &Databases) {
         &mut first,
         &ClientMessage::Auth {
             token: a.device_token().to_owned(),
+            keepalive: None,
         },
     )
     .await;

@@ -268,6 +268,10 @@ impl Client {
         self.json(self.request(Method::GET, "/collections")).await
     }
 
+    pub async fn state(&self) -> Result<StateResponse> {
+        self.cbor(self.request(Method::GET, "/state")).await
+    }
+
     pub async fn get_records(&self, collection: &str, query: &RecordQuery) -> Result<RecordPage> {
         self.cbor(
             self.request(Method::GET, &format!("/collections/{collection}"))

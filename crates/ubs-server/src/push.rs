@@ -25,6 +25,10 @@ use crate::error::ApiError;
 use crate::store::DeviceStore;
 
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+/// Interval for opt-in one-way 1-byte server keepalives (under Chrome MV3's 30s limit).
+const SERVER_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(25);
+/// One-byte keepalive payload sent when the client opts into `keepalive: "server"`.
+const SERVER_KEEPALIVE_FRAME: &str = " ";
 /// Pings between checks that an open connection's device still exists, in
 /// case the revocation notification was missed.
 const RECHECK_EVERY_PINGS: u32 = 10;
@@ -133,20 +137,26 @@ async fn close(mut socket: WebSocket, code: u16, reason: impl Into<axum::extract
         .await;
 }
 
-/// The device behind the first message's token, and the token's hash.
+/// The device behind the first message's token, the token's hash, and whether
+/// the client opted into one-way server keepalives.
 async fn authenticate(
     state: &AppState,
     socket: &mut WebSocket,
-) -> Result<(DeviceAuth, [u8; 32]), ApiError> {
+) -> Result<(DeviceAuth, [u8; 32], bool), ApiError> {
     let Ok(Some(Ok(Message::Text(text)))) = tokio::time::timeout(AUTH_TIMEOUT, socket.recv()).await
     else {
         return Err(ApiError::Store(StoreError::Unauthorized));
     };
-    let Ok(ClientMessage::Auth { token }) = serde_json::from_str(&text) else {
+    let Ok(ClientMessage::Auth { token, keepalive }) = serde_json::from_str(&text) else {
         return Err(ApiError::Store(StoreError::Unauthorized));
     };
+    let server_keepalive = keepalive.as_deref() == Some("server");
     let hash = auth::token_hash(&token).ok_or(ApiError::Store(StoreError::Unauthorized))?;
-    Ok((state.store.authenticate(&hash).await?, hash))
+    Ok((
+        state.store.authenticate(&hash).await?,
+        hash,
+        server_keepalive,
+    ))
 }
 
 /// Whether a device that no longer exists here was revoked or moved away.
@@ -201,7 +211,7 @@ async fn session(
     let auth = authenticate(&state, &mut socket).await;
     // Authenticated or not, it no longer counts as waiting.
     drop(slot);
-    let (auth, token_hash) = match auth {
+    let (auth, token_hash, server_keepalive) = match auth {
         Ok(found) => found,
         Err(ApiError::Store(StoreError::AccountMoved(cell))) => return moved(socket, cell).await,
         Err(_) => return close(socket, close_code::UNAUTHORIZED, "unauthorized").await,
@@ -218,7 +228,17 @@ async fn session(
         return;
     }
 
-    let mut ping = tokio::time::interval(state.settings.limits.push.push_ping_interval);
+    let interval = if server_keepalive {
+        state
+            .settings
+            .limits
+            .push
+            .push_ping_interval
+            .min(SERVER_KEEPALIVE_INTERVAL)
+    } else {
+        state.settings.limits.push.push_ping_interval
+    };
+    let mut ping = tokio::time::interval(interval);
     ping.tick().await;
     let mut pings = 0u32;
     let exit = loop {
@@ -227,7 +247,7 @@ async fn session(
             event = sub.rx.recv() => hub_event(&mut socket, event, auth.device_id).await,
             _ = ping.tick() => {
                 pings += 1;
-                heartbeat(&state, &mut socket, auth.device_id, pings).await
+                heartbeat(&state, &mut socket, auth.device_id, pings, server_keepalive).await
             }
         };
         if let Err(exit) = step {
@@ -300,21 +320,23 @@ async fn hub_event(
     Ok(())
 }
 
-/// The periodic ping, which every few rounds also checks the device still exists.
+/// The periodic keepalive, which every few rounds also checks the device still exists.
 async fn heartbeat(
     state: &AppState,
     socket: &mut WebSocket,
     device_id: Uuid,
     pings: u32,
+    server_keepalive: bool,
 ) -> Result<(), Exit> {
     if pings.is_multiple_of(RECHECK_EVERY_PINGS) && !device_exists(state, device_id).await {
         return Err(Exit::Gone);
     }
-    if socket
-        .send(Message::Ping(Default::default()))
-        .await
-        .is_err()
-    {
+    let frame = if server_keepalive {
+        Message::Text(SERVER_KEEPALIVE_FRAME.into())
+    } else {
+        Message::Ping(Default::default())
+    };
+    if socket.send(frame).await.is_err() {
         return Err(Exit::Silent);
     }
     Ok(())

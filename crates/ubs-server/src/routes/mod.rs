@@ -45,9 +45,40 @@ pub async fn info(
     })
 }
 
+/// Combined state snapshot: collections `last_modified`, account keys, devices,
+/// and sync epoch in a single request.
+#[utoipa::path(get, path = "/state", operation_id = "get_state", tag = "meta", security(("device_token" = [])),
+    responses((status = 200, body = ubs_proto::StateResponse, content_type = "application/cbor")))]
+pub async fn state(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    auth: crate::auth::DeviceAuth,
+) -> crate::error::ApiResult<crate::cbor::Cbor<ubs_proto::StateResponse>> {
+    use crate::store::{AccountStore, DeviceStore, RecordStore};
+    let (collections, account, devices, epoch_read) = tokio::try_join!(
+        state.store.list_collections(auth.account_id),
+        state.store.account_keys(auth.account_id),
+        state.store.list_devices(auth.account_id, auth.device_id),
+        state.store.read_records(
+            auth.account_id,
+            ubs_proto::collections::TABS,
+            i64::MAX,
+            None,
+            ubs_proto::RecordOrder::Asc,
+            1,
+        ),
+    )?;
+    Ok(crate::cbor::Cbor(ubs_proto::StateResponse {
+        collections,
+        account,
+        devices,
+        epoch: epoch_read.epoch,
+    }))
+}
+
 pub fn v1() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(info))
+        .routes(routes!(state))
         .routes(routes!(accounts::prelogin))
         .routes(routes!(accounts::signup, accounts::delete_account))
         .routes(routes!(accounts::login))

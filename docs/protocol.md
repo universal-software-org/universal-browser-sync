@@ -59,6 +59,8 @@ A collection is a set of encrypted records with server-assigned timestamps
 before it, even if the server clock goes backwards.
 
 - `GET /collections`: each collection's `last_modified`.
+- `GET /state` (CBOR): combines `collections`, `account` (keys/KDF parameters),
+  `devices`, and the account's current `epoch` into one full-sync request.
 - `GET /collections/{name}?since=&after_id=&limit=`: records changed after a
   cursor, oldest first. The response has `records`, the collection's
   `last_modified`, `tombstones_purged_until` (the newest tombstone the server
@@ -203,7 +205,10 @@ and then sends:
 - `{"type":"account_moved","cell":"c3"}`, then closes with code 4421 and the
   cell as the reason (see [Moved accounts](#moved-accounts)).
 
-Clients send `{"type":"ping"}` (answered with `pong`) every 20 s. Close
+Clients either send `{"type":"ping"}` (answered with `pong`) every 20 s, or opt
+into one-way server keepalives by sending `{"type":"auth","token":"…","keepalive":"server"}`,
+in which case the server sends a 1-byte `" "` text frame every 25 s (enough to
+keep a Chrome MV3 service worker alive) instead of WebSocket ping frames. Close
 codes: 4401 unauthorized, 4403 revoked, 4421 moved, 4429 too many connections.
 
 Clients connect to `/v1/ws?cell=<cell>`, with their token's cell. The server

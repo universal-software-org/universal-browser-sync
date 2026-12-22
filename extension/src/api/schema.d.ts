@@ -497,6 +497,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Combined state snapshot: collections `last_modified`, account keys, devices,
+         *     and sync epoch in a single request.
+         */
+        get: operations["get_state"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -853,6 +873,17 @@ export interface components {
             wrapped_ak: string;
             /** Format: byte */
             wrapped_ak_recovery: string;
+        };
+        /**
+         * @description Combined state snapshot returned by `GET /v1/state` (CBOR).
+         *     Replaces three separate full-sync requests (`collections`, `accounts/me`,
+         *     `devices`) and carries the account's current sync epoch.
+         */
+        StateResponse: {
+            account: components["schemas"]["AccountKeys"];
+            collections: components["schemas"]["CollectionInfo"][];
+            devices: components["schemas"]["Device"][];
+            epoch: string;
         };
         UploadResult: {
             /**
@@ -1939,6 +1970,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_state: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/cbor": components["schemas"]["StateResponse"];
                 };
             };
         };

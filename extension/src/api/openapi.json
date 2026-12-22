@@ -1537,6 +1537,32 @@
           }
         }
       }
+    },
+    "/v1/state": {
+      "get": {
+        "tags": [
+          "meta"
+        ],
+        "summary": "Combined state snapshot: collections `last_modified`, account keys, devices,\nand sync epoch in a single request.",
+        "operationId": "get_state",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/cbor": {
+                "schema": {
+                  "$ref": "#/components/schemas/StateResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -2383,6 +2409,36 @@
           "wrapped_ak_recovery": {
             "type": "string",
             "format": "byte"
+          }
+        }
+      },
+      "StateResponse": {
+        "type": "object",
+        "description": "Combined state snapshot returned by `GET /v1/state` (CBOR).\nReplaces three separate full-sync requests (`collections`, `accounts/me`,\n`devices`) and carries the account's current sync epoch.",
+        "required": [
+          "collections",
+          "account",
+          "devices",
+          "epoch"
+        ],
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/AccountKeys"
+          },
+          "collections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectionInfo"
+            }
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Device"
+            }
+          },
+          "epoch": {
+            "type": "string"
           }
         }
       },

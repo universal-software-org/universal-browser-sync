@@ -23,6 +23,11 @@ pub mod close_code {
 pub enum ClientMessage {
     Auth {
         token: String,
+        /// Opt-in keepalive mode. `"server"` asks the server to send a 1-byte
+        /// text frame every 25s (keeping Chrome MV3 service workers alive)
+        /// instead of bidirectional JSON ping/pong + WebSocket Ping frames.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keepalive: Option<String>,
     },
     /// Keeps the connection (and a Chrome MV3 service worker) alive; answered with `Pong`.
     Ping,

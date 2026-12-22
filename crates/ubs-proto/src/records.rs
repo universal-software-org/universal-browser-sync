@@ -106,6 +106,18 @@ pub struct CollectionInfo {
     pub last_modified: Timestamp,
 }
 
+/// Combined state snapshot returned by `GET /v1/state` (CBOR).
+/// Replaces three separate full-sync requests (`collections`, `accounts/me`,
+/// `devices`) and carries the account's current sync epoch.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct StateResponse {
+    pub collections: Vec<CollectionInfo>,
+    pub account: crate::AccountKeys,
+    pub devices: Vec<crate::Device>,
+    pub epoch: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct UploadResult {
