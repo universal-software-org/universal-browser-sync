@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LOCK = ROOT / "docs/models/spec.lock"
 # The files that state what must hold. Tests that check the code are not locked: they grow.
-SPECS = ["docs/models/sync_model.py"]
+SPECS = ["docs/models/sync_model.qnt"]
 
 
 def digest(path: str) -> str:

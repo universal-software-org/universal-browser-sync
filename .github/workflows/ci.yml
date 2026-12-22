@@ -28,14 +28,22 @@ jobs:
           UBS_TEST_STORE: remote
       - run: wasm-pack test --node --release crates/ubs-wasm
 
-  # The sync-loop model must still hold, and the reviewed model must not have changed unreviewed
-  # (docs/models/spec.lock; a person reviews a change and runs the script with --update).
+  # The sync-loop model must still hold (exhaustive TLC safety, temporal liveness, and 5/5
+  # safeguard mutation kills), and the reviewed spec must not have changed unreviewed
+  # (docs/models/spec.lock; a person reviews a change and runs check-spec-lock.py --update).
   sync-model:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: python3 scripts/check-spec-lock.py
-      - run: python3 docs/models/sync_model.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm install -g @informalsystems/quint@0.35.0
+      - run: bash scripts/verify-sync-model.sh
 
   coverage:
     runs-on: ubuntu-latest

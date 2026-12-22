@@ -25,9 +25,13 @@ description: Check a change to universal-browser-sync's sync code against its ve
 
 ## 2. The checks
 
-**A. Exhaustive sync-loop model** (every ordering of two devices up to a bound, about 40 s):
-`python3 docs/models/sync_model.py`
-It models `SyncEngine.pull`/`push` in `extension/src/sync/engine.ts` and the merge steps of `extension/src/collections/bookmarks.ts` (`applyStaged`, `reconcile`, `forgetRemote`, `collectOutgoing`, `onUploaded`) against the server's record storage. It checks `converged` and `no-loss`. It does **not** read the TypeScript: if you change how the engine behaves, the model must be changed to match, or the pass means nothing. Each `--without-…` flag removes one safeguard and must make the run fail (`--without-discard`, `--without-read-before`, `--without-restart-unfinished` with `--edits 3`, `--without-restore-detection`, `--without-purge-detection`); run the one for any safeguard you touched. Bigger bound: `--edits 4 --max-states 20000000` (about 7 minutes).
+**A. Exhaustive sync-loop model (Quint + TLA+/TLC)** (every ordering of two devices up to a bound, plus temporal liveness and 5/5 safeguard mutation checks):
+`bash scripts/verify-sync-model.sh`
+It verifies [docs/models/sync_model.qnt](docs/models/sync_model.qnt) in TLC:
+- `sync_model`: complete state-space check (`0 states left on queue`) of `inv_converged` and `inv_no_loss` for `SyncEngine.pull`/`push` and bookmark merge (`staged`, `mirror`, `reconcile`, `forgetRemote`) against server storage, purges, and backup restores.
+- `sync_model_liveness`: complete state-space check of temporal liveness (`liveness_no_stuck_sync` — no deadlock, infinite restart loop, or infinite 412 loop under weak fairness).
+- 5/5 automated safeguard mutation checks (`sync_model_without_discard`, `sync_model_without_read_before`, `sync_model_without_restart_unfinished`, `sync_model_without_restore_detection`, `sync_model_without_purge_detection`) that must all fail TLC.
+- **Real-code trace conformance:** `extension/tests/sync-model.conformance.test.ts` (part of `npm test`) replays Quint MBT ITF traces (`docs/models/traces/`, regenerated via `node scripts/generate-sync-traces.mjs`) step-by-step against the real `SyncEngine` (`extension/src/sync/engine.ts`) with real WASM encryption, asserting exact state conformance across all 14 protocol actions.
 
 **B. Property tests on the real extension code** (from `extension/`, `export PATH="$HOME/.cargo/bin:$PATH"` first because the server builds with cargo):
 `npx vitest run property` (the default run count differs per file: 100 for most, 300 for parsers, 1000 for share-history; about a minute).
@@ -41,7 +45,7 @@ The name filter matches the seven `*_match_a_model` tests (`records`, `blobs`, `
 
 **E. Browser:** `npm run test:e2e` in `extension/` (about a minute; one test is skipped unless `UBS_E2E_BIG_MIB` is set).
 
-**F. Spec lock** (always, instant): `python3 scripts/check-spec-lock.py`. `docs/models/sync_model.py` is a locked spec: it fails if the file differs from the version recorded in `docs/models/spec.lock`. Never edit the model to get a pass and never run `--update` yourself; report the change and let the user review it, then they run `python3 scripts/check-spec-lock.py --update` and commit the lock with the spec.
+**F. Spec lock** (always, instant): `python3 scripts/check-spec-lock.py`. `docs/models/sync_model.qnt` is a locked spec: it fails if the file differs from the version recorded in `docs/models/spec.lock`. Never edit the model to get a pass and never run `--update` yourself; report the change and let the user review it, then they run `python3 scripts/check-spec-lock.py --update` and commit the lock with the spec.
 
 ## 3. Reading a failure
 
@@ -51,7 +55,7 @@ The name filter matches the seven `*_match_a_model` tests (`records`, `blobs`, `
 
 ## 4. Changing behaviour on purpose
 
-Update the check that describes it in the same change: the model in `docs/models/sync_model.py` for engine rules, the matching property test for collection and command rules, the server model in `crates/ubs-server/tests/api.rs` for server rules. Show each changed check failing on a broken variant (remove the new rule, rerun, see red, restore). Then move the commit above.
+Update the check that describes it in the same change: the model in `docs/models/sync_model.qnt` (and regenerate ITF traces with `node scripts/generate-sync-traces.mjs`) for engine rules, the matching property test for collection and command rules, the server model in `crates/ubs-server/tests/api.rs` for server rules. Show each changed check failing on a broken variant (remove the new rule, rerun, see red, restore). Then move the commit above.
 
 ## 5. What this does not cover
 
