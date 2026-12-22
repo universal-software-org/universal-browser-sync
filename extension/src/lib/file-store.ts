@@ -101,6 +101,18 @@ export async function putInboxChunk(fileId: string, index: number, data: Uint8Ar
   await (await db()).put('inbox', new Blob([data as Uint8Array<ArrayBuffer>]), [fileId, index]);
 }
 
+/** Sizes of chunks already stored in the inbox for `fileId`, so an interrupted download can resume. */
+export async function inboxChunkSizes(fileId: string): Promise<Map<number, number>> {
+  const sizes = new Map<number, number>();
+  const tx = (await db()).transaction('inbox');
+  const range = IDBKeyRange.bound([fileId, 0], [fileId, Infinity]);
+  for (let cursor = await tx.store.openCursor(range); cursor; cursor = await cursor.continue()) {
+    sizes.set(cursor.key[1], cursor.value.size);
+  }
+  await tx.done;
+  return sizes;
+}
+
 /** The received file, from its stored chunks, or null if any is missing. */
 export async function inboxFile(fileId: string, chunks: number, type: string): Promise<Blob | null> {
   const tx = (await db()).transaction('inbox');

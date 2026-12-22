@@ -8,7 +8,7 @@
 import { ApiError, isNetworkError } from '@/api/client';
 import { type AccountKey, FileKey } from '@/crypto';
 import { decodeJson, fromBase64, toBase64 } from '@/lib/bytes';
-import { putInboxChunk, removeInboxFile } from '@/lib/file-store';
+import { inboxChunkSizes, putInboxChunk, removeInboxFile } from '@/lib/file-store';
 import type { PendingFile } from '@/lib/storage';
 
 import {
@@ -193,6 +193,15 @@ type Outcome = 'saved' | 'dropped' | 'retry' | 'offline';
  * Saves the files sent to this device, one at a time, retrying on later runs while the network
  * is down. A file that arrives while receiving is off is refused: its blob is deleted unread.
  */
+/** How often a long download touches an extension API so Firefox/Chrome won't suspend the background mid-transfer. */
+const DOWNLOAD_KEEPALIVE_MS = 10_000;
+
+/** Storage quota or disk-full error from IndexedDB; retrying won't free space. */
+function isQuotaError(err: unknown): boolean {
+  const name = err instanceof Error ? err.name : (err as { name?: unknown } | null)?.name;
+  return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED';
+}
+
 export class FileReceiver {
   private running: Promise<ReceiveResult> | undefined;
 
@@ -215,6 +224,8 @@ export class FileReceiver {
        * (kept for a page), `refused` or `failed`. Failing doesn't stop the run.
        */
       outcome(command: FileCommand, status: Exclude<ReceiptStatus, 'opened'>): Promise<void>;
+      /** Lightweight extension-API ping called periodically during long downloads to prevent background suspension. */
+      keepalive?(): Promise<unknown>;
     },
   ) {}
 
@@ -272,18 +283,30 @@ export class FileReceiver {
     }
   }
 
-  /** Downloads and opens every chunk into the inbox, checking the file is the size it was sent as; answers the chunk count. */
+  /** Downloads and opens every missing chunk into the inbox, resuming past any already stored, and checks the total size. */
   private async download(command: FileCommand): Promise<number> {
     const chunks = chunkCount(command.size);
+    const existing = await inboxChunkSizes(command.id);
     const fileKey = FileKey.fromBytes(fromBase64(command.key));
     try {
       let received = 0;
+      let lastKeepalive = Date.now();
       // A few at once; each lands in the inbox under its index, so the order doesn't matter.
       await inFlight(0, chunks, CHUNKS_IN_FLIGHT, async (i) => {
+        const storedSize = existing.get(i);
+        if (storedSize !== undefined) {
+          received += storedSize;
+          return;
+        }
         const sealed = await retryChunk(() => this.deps.api.getBlobChunk(command.blobId, i));
         const plain = fileKey.openChunk(command.blobId, i, i === chunks - 1, sealed);
         received += plain.length;
         await putInboxChunk(command.id, i, plain);
+        const now = Date.now();
+        if (this.deps.keepalive && now - lastKeepalive >= DOWNLOAD_KEEPALIVE_MS) {
+          lastKeepalive = now;
+          await this.deps.keepalive().catch(() => undefined);
+        }
       });
       if (received !== command.size) throw new Error('The file is not the size it was sent as');
     } finally {
@@ -292,14 +315,14 @@ export class FileReceiver {
     return chunks;
   }
 
-  /** What to do with a file that failed to save: wait for the network, give up on one that is gone or keeps failing, else try again later. */
+  /** What to do with a file that failed to save: wait for the network, give up on one that is gone, out of storage, or keeps failing, else try again later. */
   private async failed(entry: PendingFile, command: FileCommand, err: unknown): Promise<Outcome> {
     if (isNetworkError(err)) return 'offline';
     await removeInboxFile(command.id);
     // Gone from the server (expired, or the sender was removed): nothing to retry.
     if (err instanceof ApiError && err.status === 404) return this.drop(entry);
     console.warn('[ubs] saving a received file failed', err);
-    if (entry.attempts + 1 >= MAX_SAVE_ATTEMPTS) {
+    if (isQuotaError(err) || entry.attempts + 1 >= MAX_SAVE_ATTEMPTS) {
       await dropBlob(this.deps.api, command.blobId);
       await this.report(command, 'failed');
       return this.drop(entry);

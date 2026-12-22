@@ -634,12 +634,12 @@ export class Controller {
   }
 
   /** Sends the announced files that reached the outbox, once their page let go; the rest never will. */
-  async handOverFiles(ids: string[]): Promise<void> {
+  async handOverFiles(ids: string[], reason?: string): Promise<void> {
     const queued: string[] = [];
     for (const id of ids) {
       if (await outboxEntry(id)) queued.push(id);
       else {
-        const error = 'The page closed before it was handed over; choose it again';
+        const error = reason ?? 'The page closed before it was handed over; choose it again';
         await this.history.update(id, { status: 'failed', error, noFile: true });
       }
     }
@@ -723,6 +723,7 @@ export class Controller {
       pending: pendingFilesItem,
       enabled: () => receiveFilesItem.getValue(),
       save: (command, chunks) => this.saveReceivedFile(command, chunks),
+      keepalive: () => browser.runtime.getPlatformInfo(),
       outcome: async (command, status) => {
         // Saved and kept files were listed when saved.
         if (status === 'refused' || status === 'failed') {

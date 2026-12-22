@@ -15,7 +15,16 @@ export interface AnnouncedFiles {
   files: { id: string; name: string; size: number; type: string }[];
 }
 
+type HandoverMessage = AnnouncedFiles | { failed: string };
 type HandoverReply = { ok: true } | { ok: false; error: string };
+
+function copyErrorMessage(err: unknown): string {
+  const name = err instanceof Error ? err.name : (err as { name?: unknown } | null)?.name;
+  if (name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED' || name === 'AbortError') {
+    return 'Not enough storage space to queue this file';
+  }
+  return err instanceof Error ? err.message : String(err);
+}
 
 /** The page's side: announces `files` to `deviceId`, runs `copy`, and closes the port. */
 export async function handOverFiles(announced: AnnouncedFiles, copy: () => Promise<unknown>): Promise<void> {
@@ -27,7 +36,17 @@ export async function handOverFiles(announced: AnnouncedFiles, copy: () => Promi
       port.postMessage(announced);
     });
     if (!reply.ok) throw new Error(reply.error);
-    await copy();
+    try {
+      await copy();
+    } catch (err) {
+      const msg = copyErrorMessage(err);
+      try {
+        port.postMessage({ failed: msg });
+      } catch {
+        // Port already closed.
+      }
+      throw new Error(msg);
+    }
   } finally {
     port.disconnect();
   }
@@ -36,12 +55,13 @@ export async function handOverFiles(announced: AnnouncedFiles, copy: () => Promi
 /** The background's side: `announce` checks and lists the files; `handOver` runs once the port closes. */
 export function listenForHandovers(handler: {
   announce(announced: AnnouncedFiles): Promise<void>;
-  handOver(ids: string[]): Promise<void>;
+  handOver(ids: string[], reason?: string): Promise<void>;
 }): void {
   browser.runtime.onConnect.addListener((port) => {
     if (port.name !== HANDOVER_PORT || port.sender?.id !== browser.runtime.id) return;
     // The IDs announced, once they are listed; the port may close before that.
     let announced: Promise<string[]> = Promise.resolve([]);
+    let failedReason: string | undefined;
     const reply = (message: HandoverReply) => {
       try {
         port.postMessage(message);
@@ -50,7 +70,11 @@ export function listenForHandovers(handler: {
       }
     };
     port.onMessage.addListener((message) => {
-      const req = message as AnnouncedFiles;
+      const req = message as HandoverMessage;
+      if ('failed' in req) {
+        failedReason = req.failed;
+        return;
+      }
       announced = handler.announce(req).then(
         () => {
           reply({ ok: true });
@@ -64,7 +88,7 @@ export function listenForHandovers(handler: {
     });
     port.onDisconnect.addListener(() => {
       void announced
-        .then((ids) => handler.handOver(ids))
+        .then((ids) => handler.handOver(ids, failedReason))
         .catch((err: unknown) => console.warn('[ubs] handing files over failed', err));
     });
   });

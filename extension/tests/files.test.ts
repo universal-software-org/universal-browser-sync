@@ -459,6 +459,67 @@ describe('sending files through the real server', () => {
     await expect(sendFile(api, a.key, sender(a), b.deviceId, outgoing(bytes(10)))).rejects.toThrow('refused');
     expect(await b.client.getBlobChunk(blobId, 0).catch((e: unknown) => (e as ApiError).status)).toBe(404);
   });
+
+  it('resumes an interrupted receive without re-fetching chunks already stored in the inbox', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    const data = bytes(FILE_CHUNK_LEN * 2 + 123);
+    await sendFile(a.client, a.key, sender(a), b.deviceId, outgoing(data, 'resume.bin'));
+
+    const fetched: number[] = [];
+    let failChunk2 = true;
+    const api: FileApi = {
+      createBlob: (t, size) => b.client.createBlob(t, size),
+      putBlobChunk: (id, i, sealed) => b.client.putBlobChunk(id, i, sealed),
+      sendCommand: (t, payload) => b.client.sendCommand(t, payload),
+      deleteBlob: (id) => b.client.deleteBlob(id),
+      getBlobChunk: async (id, i) => {
+        if (i === 2 && failChunk2) {
+          throw new TypeError('Failed to fetch');
+        }
+        fetched.push(i);
+        return b.client.getBlobChunk(id, i);
+      },
+    };
+    const r = receiver(b, { api });
+    await r.commands.process();
+    // First attempt saves chunks 0 and 1, then drops offline on chunk 2.
+    expect(await r.files.process()).toEqual({ saved: 0, dropped: 0, waiting: 1 });
+    expect(fetched.sort()).toEqual([0, 1]);
+
+    // Second attempt fetches only chunk 2 and saves the exact file.
+    failChunk2 = false;
+    fetched.length = 0;
+    expect(await r.files.process()).toEqual({ saved: 1, dropped: 0, waiting: 0 });
+    expect(fetched).toEqual([2]);
+    expect(r.saved).toHaveLength(1);
+    expect(r.saved[0]!.data).toEqual(data);
+    expect(r.outcomes).toEqual(['saved']);
+  });
+
+  it('fails immediately on QuotaExceededError without retrying five times', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    await sendFile(a.client, a.key, sender(a), b.deviceId, outgoing(bytes(1024), 'quota.bin'));
+
+    let fetches = 0;
+    const api: FileApi = {
+      createBlob: (t, size) => b.client.createBlob(t, size),
+      putBlobChunk: (id, i, sealed) => b.client.putBlobChunk(id, i, sealed),
+      sendCommand: (t, payload) => b.client.sendCommand(t, payload),
+      deleteBlob: (id) => b.client.deleteBlob(id),
+      getBlobChunk: async () => {
+        fetches += 1;
+        throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+      },
+    };
+    const r = receiver(b, { api });
+    await r.commands.process();
+    expect(await r.files.process()).toEqual({ saved: 0, dropped: 1, waiting: 0 });
+    expect(fetches).toBe(1);
+    expect(r.outcomes).toEqual(['failed']);
+    expect(await r.pending.getValue()).toEqual([]);
+  });
 });
 
 describe('the outbox', () => {

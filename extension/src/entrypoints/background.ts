@@ -12,7 +12,7 @@ export default defineBackground(() => {
   listen(controller.handlers());
   listenForHandovers({
     announce: (announced) => controller.announceFiles(announced),
-    handOver: (ids) => controller.handOverFiles(ids),
+    handOver: (ids, reason) => controller.handOverFiles(ids, reason),
   });
   controller.start();
 
