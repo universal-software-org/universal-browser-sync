@@ -307,6 +307,7 @@ impl Run {
             devices: self.devices,
             connected: self.shared.connected.load(Ordering::Relaxed),
             hold,
+            speed: self.shared.behaviour.speed,
             snapshot,
             server_cpu_cores: None,
             server: None,

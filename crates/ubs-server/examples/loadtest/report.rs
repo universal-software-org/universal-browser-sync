@@ -23,6 +23,13 @@ struct Window {
     latencies: HashMap<&'static str, Vec<u32>>,
     outcomes: BTreeMap<(&'static str, String), u64>,
     errors: BTreeMap<&'static str, Vec<String>>,
+    http_req_body_bytes: u64,
+    http_req_hdr_bytes: u64,
+    http_resp_body_bytes: u64,
+    http_resp_hdr_bytes: u64,
+    ws_keepalive_bytes: u64,
+    ws_keepalive_frames: u64,
+    ws_data_bytes: u64,
 }
 
 const ERRORS_KEPT: usize = 3;
@@ -43,6 +50,13 @@ pub struct Snapshot {
     pub errors: BTreeMap<&'static str, Vec<String>>,
     /// `(op, outcome)` → count; outcome is `ok`, an HTTP status or `transport`.
     pub outcomes: BTreeMap<(&'static str, String), u64>,
+    pub http_req_body_bytes: u64,
+    pub http_req_hdr_bytes: u64,
+    pub http_resp_body_bytes: u64,
+    pub http_resp_hdr_bytes: u64,
+    pub ws_keepalive_bytes: u64,
+    pub ws_keepalive_frames: u64,
+    pub ws_data_bytes: u64,
 }
 
 impl Snapshot {
@@ -99,7 +113,42 @@ impl Stats {
             ops,
             outcomes: window.outcomes,
             errors: window.errors,
+            http_req_body_bytes: window.http_req_body_bytes,
+            http_req_hdr_bytes: window.http_req_hdr_bytes,
+            http_resp_body_bytes: window.http_resp_body_bytes,
+            http_resp_hdr_bytes: window.http_resp_hdr_bytes,
+            ws_keepalive_bytes: window.ws_keepalive_bytes,
+            ws_keepalive_frames: window.ws_keepalive_frames,
+            ws_data_bytes: window.ws_data_bytes,
         }
+    }
+
+    pub fn record_http_bytes(&self, req_body: u64, req_hdr: u64, resp_body: u64, resp_hdr: u64) {
+        if !self.recording.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut w = self.inner.lock().unwrap();
+        w.http_req_body_bytes += req_body;
+        w.http_req_hdr_bytes += req_hdr;
+        w.http_resp_body_bytes += resp_body;
+        w.http_resp_hdr_bytes += resp_hdr;
+    }
+
+    pub fn record_ws_keepalive(&self, bytes: u64, frames: u64) {
+        if !self.recording.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut w = self.inner.lock().unwrap();
+        w.ws_keepalive_bytes += bytes;
+        w.ws_keepalive_frames += frames;
+    }
+
+    pub fn record_ws_data(&self, bytes: u64) {
+        if !self.recording.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut w = self.inner.lock().unwrap();
+        w.ws_data_bytes += bytes;
     }
 
     /// Records one finished operation.
@@ -171,6 +220,8 @@ pub struct StageResult {
     pub devices: usize,
     pub connected: usize,
     pub hold: Duration,
+    /// Timer speedup factor; used to compute per-user-simulated-hour rates.
+    pub speed: f64,
     pub snapshot: Snapshot,
     pub server_cpu_cores: Option<f64>,
     pub server: Option<ProcSample>,
@@ -182,6 +233,17 @@ pub struct StageResult {
 }
 
 impl StageResult {
+    pub fn http_ops(&self) -> u64 {
+        self.snapshot
+            .outcomes
+            .iter()
+            .filter(|((op, _), _)| {
+                !op.starts_with("push") && !op.starts_with("storm") && !op.starts_with("ws-")
+            })
+            .map(|(_, n)| *n)
+            .sum()
+    }
+
     pub fn requests_per_sec(&self) -> f64 {
         self.snapshot
             .outcomes
@@ -190,6 +252,33 @@ impl StageResult {
             .map(|(_, n)| *n)
             .sum::<u64>() as f64
             / self.hold.as_secs_f64()
+    }
+
+    fn user_hours(&self) -> f64 {
+        let speed = self.speed.max(f64::MIN_POSITIVE);
+        (self.users.max(1) as f64) * (self.hold.as_secs_f64() * speed / 3600.0)
+    }
+
+    pub fn ops_per_user_hour(&self) -> f64 {
+        self.http_ops() as f64 / self.user_hours()
+    }
+
+    pub fn sync_kb_per_user_hour(&self) -> f64 {
+        let s = &self.snapshot;
+        let bytes = s.http_req_body_bytes
+            + s.http_req_hdr_bytes
+            + s.http_resp_body_bytes
+            + s.http_resp_hdr_bytes
+            + s.ws_data_bytes;
+        (bytes as f64 / 1024.0) / self.user_hours()
+    }
+
+    pub fn ws_keepalive_kb_per_user_hour(&self) -> f64 {
+        (self.snapshot.ws_keepalive_bytes as f64 / 1024.0) / self.user_hours()
+    }
+
+    pub fn ws_keepalive_frames_per_user_hour(&self) -> f64 {
+        self.snapshot.ws_keepalive_frames as f64 / self.user_hours()
     }
 
     pub fn error_pct(&self) -> f64 {
@@ -232,6 +321,20 @@ impl StageResult {
                 println!("   {op} error: {m}");
             }
         }
+        println!(
+            "   per user-hour ({:.1}x): {:.1} ops | sync {:.1} KiB (req_body={:.1} resp_body={:.1} hdr={:.1} ws_data={:.1}) | ws_keepalive {:.2} KiB ({:.0} frames)",
+            self.speed,
+            self.ops_per_user_hour(),
+            self.sync_kb_per_user_hour(),
+            (self.snapshot.http_req_body_bytes as f64 / 1024.0) / self.user_hours(),
+            (self.snapshot.http_resp_body_bytes as f64 / 1024.0) / self.user_hours(),
+            ((self.snapshot.http_req_hdr_bytes + self.snapshot.http_resp_hdr_bytes) as f64
+                / 1024.0)
+                / self.user_hours(),
+            (self.snapshot.ws_data_bytes as f64 / 1024.0) / self.user_hours(),
+            self.ws_keepalive_kb_per_user_hour(),
+            self.ws_keepalive_frames_per_user_hour(),
+        );
         let opt = |v: Option<f64>, unit: &str| v.map_or("-".into(), |v| format!("{v:.1}{unit}"));
         println!(
             "   server: cpu {} rss {} threads {} | generator cpu {} | db size {} | push conns {}",

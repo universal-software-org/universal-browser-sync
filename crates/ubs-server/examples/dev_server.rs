@@ -80,6 +80,9 @@ async fn main() -> anyhow::Result<()> {
             push: PushConfig {
                 // Load tests connect tens of thousands of browsers from one address.
                 max_unauthenticated_push_per_address: 1_000_000,
+                push_ping_interval: env::<u64>("UBS_DEV_PUSH_PING_MS")
+                    .map(std::time::Duration::from_millis)
+                    .unwrap_or(Limits::default().push.push_ping_interval),
                 ..Limits::default().push
             },
             ..Limits::default()

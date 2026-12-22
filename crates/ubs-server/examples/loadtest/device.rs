@@ -47,6 +47,10 @@ pub enum ClientModel {
     /// periodic sync runs every 15 minutes while the push channel is up; and
     /// the catch-up after a lost connection waits a random 0-10 s.
     Lean,
+    /// Trimmed `/v1` optimization: publish-only tabs (no tab pulls or 412s),
+    /// combined `GET /v1/state` (collections + account keys + devices + epoch),
+    /// and one-way 1-byte server keepalive every 25 s.
+    V1Opt,
 }
 
 /// How a sync of one collection starts.
@@ -81,6 +85,21 @@ impl Behaviour {
     }
 }
 
+/// Typical HTTP/1.1 request and response header sizes for authenticated API calls.
+const HTTP_REQ_HDR: u64 = 260;
+const HTTP_RESP_HDR: u64 = 180;
+/// Realistic 20-tab encrypted snapshot size, identical across `lean` and `v1-opt`.
+const TABS_SNAPSHOT_LEN: usize = 4096;
+
+fn cbor_len<T: serde::Serialize>(value: &T) -> u64 {
+    let mut buf = Vec::new();
+    let _ = ciborium::into_writer(value, &mut buf);
+    buf.len() as u64
+}
+
+fn json_len<T: serde::Serialize>(value: &T) -> u64 {
+    serde_json::to_vec(value).map_or(0, |v| v.len() as u64)
+}
 /// The smallest file sent: a screenshot or a short document.
 const MIN_FILE: u64 = 16 * 1024;
 
@@ -466,6 +485,8 @@ impl Device {
         .await?;
         let auth = ClientMessage::Auth {
             token: self.token.clone(),
+            keepalive: (self.shared.behaviour.client == ClientModel::V1Opt)
+                .then(|| "server".to_owned()),
         };
         ws.send(Message::text(serde_json::to_string(&auth)?))
             .await?;
@@ -527,6 +548,9 @@ impl Device {
                 self.complete[collection] = false;
                 return;
             };
+            self.shared
+                .stats
+                .record_http_bytes(0, HTTP_REQ_HDR, cbor_len(&page), HTTP_RESP_HDR);
             match page.next {
                 Some(next) => {
                     query.since = next.since;
@@ -544,7 +568,7 @@ impl Device {
     /// The records a collection's pending local changes upload.
     fn outgoing(&mut self, collection: usize) -> Vec<RecordUpload> {
         match collection {
-            TABS => vec![self.record(self.id.to_string(), 1024)],
+            TABS => vec![self.record(self.id.to_string(), TABS_SNAPSHOT_LEN)],
             HISTORY => (0..self.dirty[HISTORY].clamp(1, 500))
                 .map(|_| {
                     self.history_counter += 1;
@@ -565,35 +589,50 @@ impl Device {
     /// an upload may go first), then upload local changes with
     /// `If-Unmodified-Since`, pulling and retrying on each 412.
     async fn sync_collection(&mut self, collection: usize, start: Start) {
+        let publish_only =
+            collection == TABS && self.shared.behaviour.client == ClientModel::V1Opt;
         let dirty = self.dirty[collection] > 0;
-        if start == Start::Pull || !self.complete[collection] {
+        if !publish_only && (start == Start::Pull || !self.complete[collection]) {
             self.pull(collection).await;
         }
         if !dirty {
             return;
         }
         let records = self.outgoing(collection);
+        let req_bytes = cbor_len(&records);
         for _ in 0..=MAX_CONFLICTS {
             let start = Instant::now();
             self.shared.wrote(self.user, collection, start);
+            let if_unmodified_since = (!publish_only).then_some(self.cursors[collection]);
             let result = self
                 .timed(
                     "upload",
                     self.client.upload_records(
                         COLLECTIONS[collection],
                         &records,
-                        Some(self.cursors[collection]),
+                        if_unmodified_since,
                     ),
                 )
                 .await;
             match result {
                 Ok(r) => {
+                    self.shared.stats.record_http_bytes(
+                        req_bytes,
+                        HTTP_REQ_HDR,
+                        cbor_len(&r),
+                        HTTP_RESP_HDR,
+                    );
                     self.cursors[collection] = r.modified;
                     self.complete[collection] = true;
                     self.dirty[collection] = 0;
                     return;
                 }
-                Err(e) if is_conflict(&e) => self.pull(collection).await,
+                Err(e) if is_conflict(&e) && !publish_only => {
+                    self.shared
+                        .stats
+                        .record_http_bytes(req_bytes, HTTP_REQ_HDR, 64, HTTP_RESP_HDR);
+                    self.pull(collection).await;
+                }
                 Err(_) => return,
             }
         }
@@ -604,11 +643,29 @@ impl Device {
     async fn full_sync(&mut self) {
         let start = Instant::now();
         self.last_full_sync = start;
-        // Which collections changed since our cursors, in one request.
         let mut unchanged = [false; 3];
-        if self.shared.behaviour.client == ClientModel::Lean
+        let mut used_state = false;
+        if self.shared.behaviour.client == ClientModel::V1Opt {
+            if let Ok(st) = self.timed("state", self.client.state()).await {
+                used_state = true;
+                self.shared
+                    .stats
+                    .record_http_bytes(0, HTTP_REQ_HDR, cbor_len(&st), HTTP_RESP_HDR);
+                for (c, name) in COLLECTIONS.iter().enumerate() {
+                    let at = st
+                        .collections
+                        .iter()
+                        .find(|i| i.name == *name)
+                        .map_or(0, |i| i.last_modified);
+                    unchanged[c] = at == self.cursors[c];
+                }
+            }
+        } else if self.shared.behaviour.client == ClientModel::Lean
             && let Ok(list) = self.timed("collections", self.client.collections()).await
         {
+            self.shared
+                .stats
+                .record_http_bytes(0, HTTP_REQ_HDR, json_len(&list), HTTP_RESP_HDR);
             for (c, name) in COLLECTIONS.iter().enumerate() {
                 let at = list
                     .iter()
@@ -625,8 +682,24 @@ impl Device {
             };
             self.sync_collection(c, how).await;
         }
-        let _ = self.timed("account-keys", self.client.me()).await;
-        let _ = self.timed("devices", self.client.devices()).await;
+        if !used_state {
+            if let Ok(keys) = self.timed("account-keys", self.client.me()).await {
+                self.shared.stats.record_http_bytes(
+                    0,
+                    HTTP_REQ_HDR,
+                    json_len(&keys),
+                    HTTP_RESP_HDR,
+                );
+            }
+            if let Ok(devs) = self.timed("devices", self.client.devices()).await {
+                self.shared.stats.record_http_bytes(
+                    0,
+                    HTTP_REQ_HDR,
+                    json_len(&devs),
+                    HTTP_RESP_HDR,
+                );
+            }
+        }
         self.receive_commands().await;
         self.shared.stats.latency("sync", start.elapsed());
     }
@@ -653,19 +726,32 @@ impl Device {
         let Ok(commands) = self.timed("command-list", self.client.commands()).await else {
             return;
         };
+        self.shared.stats.record_http_bytes(
+            0,
+            HTTP_REQ_HDR,
+            cbor_len(&commands),
+            HTTP_RESP_HDR,
+        );
         for c in commands {
             let _ = self
                 .timed("command-ack", self.client.ack_command(&c.id))
                 .await;
+            self.shared
+                .stats
+                .record_http_bytes(0, HTTP_REQ_HDR, 0, HTTP_RESP_HDR);
             match c.payload.first() {
                 Some(&TAB) => {
                     let receipt = command(RECEIPT, &[&[TAB]], RECEIPT_COMMAND_LEN, &mut self.rng);
+                    let rlen = receipt.len() as u64 + 16;
                     let _ = self
                         .timed(
                             "receipt-send",
                             self.client.send_command(&c.sender_device, receipt),
                         )
                         .await;
+                    self.shared
+                        .stats
+                        .record_http_bytes(rlen, HTTP_REQ_HDR, 32, HTTP_RESP_HDR);
                 }
                 Some(&FILE) => {
                     tokio::spawn(receive_file(
@@ -692,7 +778,10 @@ impl Device {
     /// What the extension does once its push channel is reconnected after
     /// losing it.
     async fn on_ready(&mut self) {
-        if self.shared.behaviour.client == ClientModel::Lean {
+        if matches!(
+            self.shared.behaviour.client,
+            ClientModel::Lean | ClientModel::V1Opt
+        ) {
             // Spread out, so a server restart doesn't bring everyone back at once.
             let wait = Duration::from_secs_f64(10.0 * self.rng.next_f64());
             tokio::time::sleep(wait).await;
@@ -715,7 +804,7 @@ impl Device {
         let targeted = b.client != ClientModel::Full;
         // While the push channel is up, the lean client's 5-minute alarm skips
         // until 14 minutes have passed since the last full sync.
-        let skip_within = if b.client == ClientModel::Lean {
+        let skip_within = if matches!(b.client, ClientModel::Lean | ClientModel::V1Opt) {
             b.scaled(14.0 * 60.0)
         } else {
             Duration::ZERO
@@ -732,6 +821,11 @@ impl Device {
         let mut next_visit = now + self.rng.exp(b.scaled(b.history_visit));
         let mut next_bookmark = now + self.rng.exp(b.scaled(b.bookmark_change));
         let mut next_send = now + self.rng.exp(b.scaled(b.send_tab));
+        let mut next_ping = if b.client != ClientModel::V1Opt {
+            now + b.scaled(20.0).mul_f64(self.rng.next_f64())
+        } else {
+            now + FAR
+        };
         let mut next_file = if b.send_file > 0.0 {
             now + self.rng.exp(b.scaled(b.send_file))
         } else {
@@ -759,23 +853,48 @@ impl Device {
                     self.shared.storm_recovered.fetch_add(1, Ordering::Relaxed);
                 }
                 msg = ws.next() => match msg {
-                    Some(Ok(Message::Text(t))) => match serde_json::from_str::<PushMessage>(&t) {
-                        Ok(PushMessage::Changed { collections }) => {
-                            for (c, name) in COLLECTIONS.iter().enumerate() {
-                                if collections.is_empty() || collections.iter().any(|n| n == name) {
-                                    if let Some(at) = self.shared.take_write(self.user, c) {
-                                        self.shared.stats.latency("push-delivery", at.elapsed());
+                    Some(Ok(Message::Text(t))) => {
+                        if t.len() <= 1 {
+                            // One-way 1-byte server keepalive frame (+2 B WS frame header).
+                            self.shared.stats.record_ws_keepalive(t.len() as u64 + 2, 1);
+                            continue;
+                        }
+                        match serde_json::from_str::<PushMessage>(&t) {
+                            Ok(PushMessage::Pong) => {
+                                self.shared.stats.record_ws_keepalive(t.len() as u64 + 2, 1);
+                            }
+                            Ok(PushMessage::Changed { collections }) => {
+                                self.shared.stats.record_ws_data(t.len() as u64 + 2);
+                                let mut any = false;
+                                for (c, name) in COLLECTIONS.iter().enumerate() {
+                                    if c == TABS && b.client == ClientModel::V1Opt {
+                                        continue;
                                     }
-                                    changed[c] = true;
+                                    if collections.is_empty() || collections.iter().any(|n| n == name) {
+                                        if let Some(at) = self.shared.take_write(self.user, c) {
+                                            self.shared.stats.latency("push-delivery", at.elapsed());
+                                        }
+                                        changed[c] = true;
+                                        any = true;
+                                    }
+                                }
+                                if any {
+                                    changed_due = Instant::now() + b.scaled(1.0);
                                 }
                             }
-                            changed_due = Instant::now() + b.scaled(1.0);
+                            Ok(PushMessage::Command) => {
+                                self.shared.stats.record_ws_data(t.len() as u64 + 2);
+                                self.receive_commands().await;
+                            }
+                            Ok(PushMessage::DeviceRevoked) => break,
+                            Ok(PushMessage::AccountMoved { cell }) => *self.moved_to.lock().expect("moved lock") = Some(cell),
+                            _ => {}
                         }
-                        Ok(PushMessage::Command) => self.receive_commands().await,
-                        Ok(PushMessage::DeviceRevoked) => break,
-                        Ok(PushMessage::AccountMoved { cell }) => *self.moved_to.lock().expect("moved lock") = Some(cell),
-                        _ => {}
-                    },
+                    }
+                    Some(Ok(Message::Ping(p))) => {
+                        // Server WebSocket ping (+ client pong reply).
+                        self.shared.stats.record_ws_keepalive(p.len() as u64 + 2 + 6, 2);
+                    }
                     Some(Ok(_)) => {}
                     _ => {
                         self.shared.stats.ws_drops.fetch_add(1, Ordering::Relaxed);
@@ -835,10 +954,18 @@ impl Device {
                     self.debounce(&mut local_due, BOOKMARKS, b.scaled(5.0));
                     next_bookmark = Instant::now() + self.rng.exp(b.scaled(b.bookmark_change));
                 }
+                _ = sleep_until(next_ping) => {
+                    let ping = serde_json::to_string(&ClientMessage::Ping).unwrap();
+                    self.shared.stats.record_ws_keepalive(ping.len() as u64 + 6, 1);
+                    let _ = ws.send(Message::text(ping)).await;
+                    next_ping = Instant::now() + b.scaled(20.0);
+                }
                 _ = sleep_until(next_send) => {
                     if let Some(peer) = self.peer {
                         let payload = command(TAB, &[], TAB_COMMAND_LEN, &mut self.rng);
+                        let clen = payload.len() as u64 + 16;
                         let _ = self.timed("command-send", self.client.send_command(&peer.to_string(), payload)).await;
+                        self.shared.stats.record_http_bytes(clen, HTTP_REQ_HDR, 32, HTTP_RESP_HDR);
                     }
                     next_send = Instant::now() + self.rng.exp(b.scaled(b.send_tab));
                 }
