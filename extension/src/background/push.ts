@@ -64,7 +64,7 @@ export class PushChannel {
     options: PushOptions = {},
   ) {
     this.pingMs = options.pingMs ?? 25_000;
-    this.checkMs = options.pingMs !== undefined ? options.pingMs : 30_000;
+    this.checkMs = options.pingMs !== undefined ? options.pingMs : 26_000;
     this.connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
     this.backoffMs = options.backoffMs ?? [1_000, 2_000, 5_000, 10_000, 30_000, 60_000];
     this.WS = options.WebSocketImpl ?? WebSocket;

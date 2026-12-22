@@ -211,4 +211,95 @@ describe('PushChannel liveness', () => {
       push.stop();
     }
   });
+
+  it('requests server keepalives and stays connected on 1-byte frames without client pings', async () => {
+    const r = recorder();
+    const sent: Array<Record<string, unknown>> = [];
+    let sock: { onmessage: ((e: { data: string }) => void) | null } | undefined;
+    class ServerKeepaliveSocket {
+      static OPEN = 1;
+      readyState = 0;
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: string }) => void) | null = null;
+      onclose: ((e: { code: number }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        sock = this;
+        setTimeout(() => {
+          this.readyState = 1;
+          this.onopen?.();
+        }, 1);
+      }
+      send(data: string): void {
+        const msg = JSON.parse(data) as Record<string, unknown>;
+        sent.push(msg);
+        if (msg.type === 'auth') {
+          setTimeout(() => this.onmessage?.({ data: JSON.stringify({ type: 'ready' }) }), 1);
+        }
+      }
+      close(): void {
+        this.readyState = 3;
+      }
+    }
+    const push = new PushChannel('ws://unused', 'token', r.handlers, {
+      WebSocketImpl: ServerKeepaliveSocket as unknown as typeof WebSocket,
+      pingMs: 40,
+    });
+    push.start();
+    try {
+      await r.until((e) => e.includes('ready'));
+      expect(sent[0]).toEqual({ type: 'auth', token: 'token', keepalive: 'server' });
+      // Server sends 1-byte keepalives faster than pingMs: client stays connected and sends no pings.
+      for (let i = 0; i < 4; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        sock?.onmessage?.({ data: ' ' });
+      }
+      expect(push.connected).toBe(true);
+      expect(sent.filter((m) => m.type === 'ping')).toHaveLength(0);
+      expect(r.events).toEqual(['ready']);
+    } finally {
+      push.stop();
+    }
+  });
+
+  it('falls back to client pings when an older server sends no keepalives', async () => {
+    const r = recorder();
+    const sent: string[] = [];
+    class OlderServerSocket {
+      static OPEN = 1;
+      readyState = 0;
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: string }) => void) | null = null;
+      onclose: ((e: { code: number }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        setTimeout(() => {
+          this.readyState = 1;
+          this.onopen?.();
+        }, 1);
+      }
+      send(data: string): void {
+        const type = (JSON.parse(data) as { type: string }).type;
+        sent.push(type);
+        const reply = type === 'auth' ? 'ready' : type === 'ping' ? 'pong' : undefined;
+        if (reply) setTimeout(() => this.onmessage?.({ data: JSON.stringify({ type: reply }) }), 1);
+      }
+      close(): void {
+        this.readyState = 3;
+      }
+    }
+    const push = new PushChannel('ws://unused', 'token', r.handlers, {
+      WebSocketImpl: OlderServerSocket as unknown as typeof WebSocket,
+      pingMs: 25,
+    });
+    push.start();
+    try {
+      await r.until((e) => e.includes('ready'));
+      await new Promise((resolve) => setTimeout(resolve, 70));
+      expect(sent.filter((t) => t === 'ping').length).toBeGreaterThanOrEqual(1);
+      expect(push.connected).toBe(true);
+    } finally {
+      push.stop();
+    }
+  });
 });
