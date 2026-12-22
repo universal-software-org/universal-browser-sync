@@ -2,6 +2,7 @@
 // events drive syncs and command processing, and the device list drives the
 // "Send to device" menu.
 import { initCrypto } from '@/crypto';
+import { isAndroid } from '@/lib/platform';
 import { browser } from 'wxt/browser';
 
 import { ApiError, type StateResponse, isNetworkError, pushUrl } from '@/api/client';
@@ -158,14 +159,20 @@ export class Controller {
   private watchPowerAndWindows(): void {
     const flush = () => this.syncer.flush();
     if (browser.idle) {
-      browser.idle.setDetectionInterval(60);
-      browser.idle.onStateChanged.addListener((state) => {
-        if (state === 'active') {
-          // Only reconnect if the socket actually went quiet/disconnected; wake is not a storm, so no delay.
-          if (this.push && !this.push.connected) this.push.reconnectNow(false);
-        } else {
-          flush();
-        }
+      void isAndroid().then((android) => {
+        // On Firefox for Android, re-registering `idle.onStateChanged` after event-page suspend
+        // fires `"idle"` immediately and wakes the background every ~31 s in a loop; `onSuspend`
+        // already flushes there.
+        if (this.browserName === 'firefox' && android) return;
+        browser.idle.setDetectionInterval(60);
+        browser.idle.onStateChanged.addListener((state) => {
+          if (state === 'active') {
+            // Only reconnect if the socket actually went quiet/disconnected; wake is not a storm, so no delay.
+            if (this.push && !this.push.connected) this.push.reconnectNow(false);
+          } else {
+            flush();
+          }
+        });
       });
     }
     browser.windows?.onRemoved.addListener(flush);
@@ -729,8 +736,8 @@ export class Controller {
   /** Saves to Downloads where the extension can, and otherwise keeps the file for the user to save from Shared. */
   private async saveReceivedFile(command: FileCommand, chunks: number): Promise<void | 'kept'> {
     let downloadId: number | undefined;
-    if (canDownload()) {
-      // Firefox for Android has the API but can't save what the background hands it.
+    if (canDownload() && !(this.browserName === 'firefox' && (await isAndroid()))) {
+      // Desktop and Chromium Android can save to Downloads; Firefox for Android hangs on `downloads.download`.
       downloadId = await saveReceivedFile(command, chunks).catch((err: unknown) => {
         console.warn('[ubs] could not save a received file, keeping it to save from Shared', err);
         return undefined;

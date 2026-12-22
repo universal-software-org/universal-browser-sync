@@ -9,3 +9,12 @@ export async function isAndroid(): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * Whether this is Firefox for Android, whose `downloads` API hangs instead of settling and whose
+ * `idle` observer wakes suspended event pages in a loop.
+ */
+export async function isFirefoxAndroid(): Promise<boolean> {
+  if (!(await isAndroid())) return false;
+  return import.meta.env.BROWSER === 'firefox' || 'getBrowserInfo' in browser.runtime;
+}

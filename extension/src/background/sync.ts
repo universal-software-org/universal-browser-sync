@@ -141,7 +141,9 @@ export class Syncer {
     if (hooks.afterSync) this.afterSync = hooks.afterSync;
     if (hooks.afterPartialSync) this.afterPartialSync = hooks.afterPartialSync;
     if (hooks.pushConnected) this.pushConnected = hooks.pushConnected;
-    void browser.alarms.create(PERIODIC_ALARM, { periodInMinutes: 5 });
+    void browser.alarms.get(PERIODIC_ALARM).then((existing) => {
+      if (!existing) void browser.alarms.create(PERIODIC_ALARM, { periodInMinutes: 5 });
+    });
     browser.alarms.onAlarm.addListener((alarm) => {
       if (alarm.name !== PERIODIC_ALARM) return;
       if (this.pushConnected() && Date.now() - this.lastFullSync < FULL_SYNC_WHILE_PUSH_UP_MS) return;

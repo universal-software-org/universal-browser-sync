@@ -4,6 +4,7 @@ import { browser } from 'wxt/browser';
 
 import { type SignedInStatus, send } from '@/lib/messages';
 import { knowsPermission } from '@/lib/optional-permissions';
+import { isFirefoxAndroid } from '@/lib/platform';
 import { historyWindowMs } from '@/collections/history';
 import { accountLimitsItem, lastSyncItem, receiveFilesItem } from '@/lib/page-state';
 import type { CollectionSettings } from '@/lib/storage';
@@ -157,8 +158,10 @@ export function ReceiveFiles() {
   // Unknown until the limits are first fetched (the Usage section asks).
   const known = (limits?.fetchedAt ?? 0) > 0;
   const off = known && maxFileBytes <= 0;
-  // Without a downloads permission to ask for, files are saved from a page instead.
-  const fromPage = !(useAsync(() => knowsPermission('downloads')).value ?? true);
+  // Without a working downloads permission (e.g. Firefox for Android), files are saved from a page instead.
+  const fromPage = !(
+    useAsync(async () => !(await isFirefoxAndroid()) && (await knowsPermission('downloads'))).value ?? true
+  );
   const syncedAt = useStorageItem(lastSyncItem)?.at;
   const usage = useAsync(() => send('getUsage', {}), [syncedAt]).value;
   const limit = fileLimit(maxFileBytes, usage);
