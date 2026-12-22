@@ -540,6 +540,7 @@ export class BookmarksCollection implements Collection {
           record,
           changedLocally.has(guid),
           mirror,
+          provisional,
           claimed,
           match,
           remote,
@@ -700,6 +701,7 @@ export class BookmarksCollection implements Collection {
     record: BookmarkRecord | null,
     changedLocally: boolean,
     mirror: Map<string, BookmarkMirrorEntry>,
+    provisional: Set<string>,
     claimed: Set<string>,
     byUrl: UrlMatch,
     remote: Map<string, BookmarkRecord>,
@@ -726,7 +728,16 @@ export class BookmarksCollection implements Collection {
     // Deleted here and listed again exactly as it was synced (a full pull lists everything): that is
     // not a change elsewhere, so the deletion stands and is uploaded. Only a change, or the contents
     // of a folder kept for what moved into it, brings it back.
-    if (!node && tree.map.has(guid) && !restored.has(guid) && sameRecord(mirror.get(guid)?.record, record)) return true;
+    if (!node && tree.map.has(guid) && !restored.has(guid)) {
+      if (sameRecord(mirror.get(guid)?.record, record)) return true;
+      // Uploaded by this device right before it was stopped (before `putMirror` ran), then deleted
+      // locally: record it in the mirror so `diff()` uploads the tombstone instead of resurrecting it.
+      if (provisional.has(guid) && !mirror.has(guid)) {
+        await store.putMirror(guid, { record });
+        await store.setProvisional(guid, false);
+        return true;
+      }
+    }
 
     const parentId = await this.localParent(tree, record.parentId, remote);
     if (!node) {
