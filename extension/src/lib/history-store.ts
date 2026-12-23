@@ -1,7 +1,7 @@
 // The history queue and mirror in IndexedDB (see `db.ts` for how the database is opened).
 import { DEFAULT_NAME, openUbsDb } from './db';
 import { decodeJson, encodeJson } from './bytes';
-import { type QueueOpener, type QueueSealer, historyQueueKey } from './history-queue-key';
+import { type QueueOpener, type QueueSealer, type SealedEntry, historyQueueKey } from './history-queue-key';
 
 export interface DirtyHistoryEntry {
   url: string;
@@ -34,14 +34,25 @@ export interface UnfinishedHistory {
   uploadOnly?: true;
 }
 
-/** History persistence used by the history collection; swappable in tests. */
+/** What is kept about one page besides the queue. */
+export interface KnownHistory {
+  /** Last known remote visits; undefined if the server has none. */
+  mirror?: number[];
+  synthetic: number[];
+  deletedAt?: number;
+}
+
+/** History persistence used by the history collection; swappable in tests. Each call is about one
+ *  transaction, which costs as much as hundreds of reads or writes in it: what handles many pages
+ *  takes them all at once. */
 export interface HistoryStore {
-  getMirror(id: string): Promise<number[] | undefined>;
   putMirror(id: string, visits: number[]): Promise<void>;
-  deleteMirror(id: string): Promise<void>;
+  putMirrors(entries: Array<[id: string, visits: number[]]>): Promise<void>;
   clearMirror(): Promise<void>;
   /** False if nothing could be queued: there is no queue key yet. */
   markDirty(entry: DirtyHistoryEntry): Promise<boolean>;
+  /** Like `markDirty` for each, in order. False if any couldn't be queued. */
+  markAllDirty(entries: DirtyHistoryEntry[]): Promise<boolean>;
   /** Up to `limit` queued marks, merged per URL, in the order last marked. */
   dirty(limit: number, opener: QueueOpener): Promise<DirtyHistoryEntry[]>;
   clearDirty(entries: DirtyHistoryEntry[]): Promise<void>;
@@ -50,7 +61,11 @@ export interface HistoryStore {
   /** Empties the queue, for when history sync is switched off. */
   clearQueue(): Promise<void>;
   countDirty(): Promise<number>;
-  getDeleted(id: string): Promise<number | undefined>;
+  /** What is known of each page, in the order asked. */
+  known(ids: string[]): Promise<KnownHistory[]>;
+  /** The server took these pages: mirrors their visits (none: forgets them), remembers their
+   *  deletions, and drops what was held for the upload. */
+  uploaded(pages: Array<{ id: string; visits: number[]; deletedAt?: number }>): Promise<void>;
   /** Remembers a deletion; an earlier one never replaces a later one. */
   putDeleted(id: string, at: number): Promise<void>;
   getSynthetic(id: string): Promise<number[]>;
@@ -58,49 +73,72 @@ export interface HistoryStore {
   /** Noted before a change that would lose visits if the extension stopped partway. */
   putUnfinished(id: string, change: UnfinishedHistory): Promise<void>;
   unfinished(opener: QueueOpener): Promise<Array<[id: string, change: UnfinishedHistory]>>;
+  /** The one for this page, if any. */
+  unfinishedFor(id: string, opener: QueueOpener): Promise<UnfinishedHistory | undefined>;
   deleteUnfinished(id: string): Promise<void>;
+}
+
+/** Marks sealed and stored at a time. */
+const MARKS_PER_WRITE = 1000;
+
+/** What was sealed, or undefined if it can't be opened. */
+async function tryOpen<T>(opener: QueueOpener, sealed: SealedEntry): Promise<T | undefined> {
+  try {
+    return decodeJson<T>(await opener.open(sealed));
+  } catch {
+    return undefined;
+  }
 }
 
 /** A history store in the named database (tests use one per simulated device). */
 export function createHistoryStore(dbName = DEFAULT_NAME, sealer: QueueSealer = historyQueueKey): HistoryStore {
   const db = () => openUbsDb(dbName);
+  const markAllDirty = async (entries: DirtyHistoryEntry[]): Promise<boolean> => {
+    let queued = true;
+    // In parts, so that a long history isn't all sealed in memory before any of it is stored.
+    for (let i = 0; i < entries.length; i += MARKS_PER_WRITE) {
+      const marks = await Promise.all(
+        entries.slice(i, i + MARKS_PER_WRITE).map(async (entry) => {
+          const removedAt = entry.removed ? Date.now() : undefined;
+          const { url, title, removed } = entry;
+          return { removed, sealed: await sealer.seal(encodeJson({ url, title, removed, removedAt })) };
+        }),
+      );
+      const tx = (await db()).transaction('historyDirty', 'readwrite');
+      const puts = marks.flatMap(({ removed, sealed }) => {
+        if (!sealed) {
+          queued = false;
+          return [];
+        }
+        // Removals get half-integer keys, so they can be found without opening every entry.
+        return [tx.store.put(sealed, nextSeq() + (removed ? 0.5 : 0))];
+      });
+      await Promise.all([...puts, tx.done]);
+    }
+    return queued;
+  };
   return {
-    async getMirror(id) {
-      return (await db()).get('historyMirror', id);
-    },
     async putMirror(id, visits) {
       await (await db()).put('historyMirror', visits, id);
     },
-    async deleteMirror(id) {
-      await (await db()).delete('historyMirror', id);
+    async putMirrors(entries) {
+      const tx = (await db()).transaction('historyMirror', 'readwrite');
+      await Promise.all([...entries.map(([id, visits]) => tx.store.put(visits, id)), tx.done]);
     },
     async clearMirror() {
       await (await db()).clear('historyMirror');
     },
-    async markDirty(entry) {
-      const sealed = await sealer.seal(
-        encodeJson({
-          url: entry.url,
-          title: entry.title,
-          removed: entry.removed,
-          removedAt: entry.removed ? Date.now() : undefined,
-        }),
-      );
-      if (!sealed) return false;
-      // Removals get half-integer keys, so they can be found without opening every entry.
-      await (await db()).put('historyDirty', sealed, nextSeq() + (entry.removed ? 0.5 : 0));
-      return true;
-    },
+    markDirty: (entry) => markAllDirty([entry]),
+    markAllDirty,
     async dirty(limit, opener) {
       const tx = (await db()).transaction('historyDirty');
       const [keys, values] = await Promise.all([tx.store.getAllKeys(null, limit), tx.store.getAll(null, limit)]);
       const merged = new Map<string, DirtyHistoryEntry>();
       const unreadable: number[] = [];
+      const marks = await Promise.all(values.map((sealed) => tryOpen<DirtyHistoryEntry>(opener, sealed)));
       for (const [i, seq] of keys.entries()) {
-        let mark: DirtyHistoryEntry;
-        try {
-          mark = decodeJson<DirtyHistoryEntry>(await opener.open(values[i]!));
-        } catch {
+        const mark = marks[i];
+        if (!mark) {
           // Sealed to a key this device no longer has (signed out meanwhile): it can never be read.
           unreadable.push(seq);
           continue;
@@ -127,20 +165,12 @@ export function createHistoryStore(dbName = DEFAULT_NAME, sealer: QueueSealer = 
       await Promise.all([...entries.flatMap((e) => (e.seqs ?? []).map((seq) => tx.store.delete(seq))), tx.done]);
     },
     async removals(opener) {
-      const keys = await (await db()).getAllKeys('historyDirty');
-      const removals = new Map<string, number>();
-      for (const seq of keys.filter((k) => !Number.isInteger(k))) {
-        const sealed = await (await db()).get('historyDirty', seq);
-        if (!sealed) continue;
-        let mark: DirtyHistoryEntry;
-        try {
-          mark = decodeJson<DirtyHistoryEntry>(await opener.open(sealed));
-        } catch {
-          continue; // `dirty` drops it
-        }
-        removals.set(mark.url, mark.removedAt ?? 0);
-      }
-      return removals;
+      const tx = (await db()).transaction('historyDirty');
+      const keys = await tx.store.getAllKeys();
+      const values = await Promise.all(keys.filter((k) => !Number.isInteger(k)).map((seq) => tx.store.get(seq)));
+      const marks = await Promise.all(values.map((sealed) => sealed && tryOpen<DirtyHistoryEntry>(opener, sealed)));
+      // In the order made, so the latest of a page's deletions counts. `dirty` drops the unreadable.
+      return new Map(marks.flatMap((mark) => (mark ? [[mark.url, mark.removedAt ?? 0] as const] : [])));
     },
     async clearQueue() {
       await (await db()).clear('historyDirty');
@@ -150,8 +180,40 @@ export function createHistoryStore(dbName = DEFAULT_NAME, sealer: QueueSealer = 
     async countDirty() {
       return (await db()).count('historyDirty');
     },
-    async getDeleted(id) {
-      return (await db()).get('historyDeleted', id);
+    async known(ids) {
+      const tx = (await db()).transaction(['historyMirror', 'historySynthetic', 'historyDeleted']);
+      const [mirrors, synthetics, deletions] = [
+        tx.objectStore('historyMirror'),
+        tx.objectStore('historySynthetic'),
+        tx.objectStore('historyDeleted'),
+      ];
+      return Promise.all(
+        ids.map(async (id) => {
+          const [mirror, synthetic, deletedAt] = await Promise.all([
+            mirrors.get(id),
+            synthetics.get(id),
+            deletions.get(id),
+          ]);
+          return { mirror, synthetic: synthetic ?? [], deletedAt };
+        }),
+      );
+    },
+    async uploaded(pages) {
+      const tx = (await db()).transaction(['historyMirror', 'historyDeleted', 'historyUnfinished'], 'readwrite');
+      const mirrors = tx.objectStore('historyMirror');
+      const deletions = tx.objectStore('historyDeleted');
+      await Promise.all([
+        ...pages.flatMap(
+          ({ id, visits, deletedAt }): Array<Promise<unknown>> => [
+            visits.length > 0 ? mirrors.put(visits, id) : mirrors.delete(id),
+            ...(deletedAt === undefined
+              ? []
+              : [deletions.get(id).then((earlier) => deletions.put(Math.max(deletedAt, earlier ?? 0), id))]),
+            tx.objectStore('historyUnfinished').delete(id),
+          ],
+        ),
+        tx.done,
+      ]);
     },
     async putDeleted(id, at) {
       const tx = (await db()).transaction('historyDeleted', 'readwrite');
@@ -184,6 +246,10 @@ export function createHistoryStore(dbName = DEFAULT_NAME, sealer: QueueSealer = 
         }
       }
       return changes;
+    },
+    async unfinishedFor(id, opener) {
+      const sealed = await (await db()).get('historyUnfinished', id);
+      return sealed && tryOpen<UnfinishedHistory>(opener, sealed);
     },
     async deleteUnfinished(id) {
       await (await db()).delete('historyUnfinished', id);

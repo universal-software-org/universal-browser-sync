@@ -183,6 +183,11 @@ function relocated(before: BookmarkRecord, after: BookmarkRecord): boolean {
   return before.parentId !== after.parentId || title(before) !== title(after);
 }
 
+/** Whether the mirror already holds exactly this, so writing it again would change nothing. */
+function sameEntry(a: BookmarkMirrorEntry | undefined, b: BookmarkMirrorEntry): boolean {
+  return a !== undefined && !a.unrepresentable === !b.unrepresentable && sameRecord(a.record, b.record);
+}
+
 function kindOf(node: BookmarkNode): 'folder' | 'bookmark' | 'separator' {
   if (node.type) return node.type;
   return node.url === undefined ? 'folder' : 'bookmark';
@@ -211,6 +216,8 @@ class LocalTree {
   readonly guidOf = new Map<string, string>();
   /** Native IDs of what is kept in a Google Account. */
   private readonly ignored = new Set<string>();
+  /** See `bookmarksAt`. */
+  private byUrl?: Map<string, BookmarkNode[]>;
   constructor(
     tree: BookmarkNode[],
     flavor: Flavor,
@@ -282,6 +289,21 @@ class LocalTree {
     return id === undefined ? undefined : this.nodes.get(id);
   }
 
+  /** The bookmarks with this URL when it was first asked for one, in tree order. Those added or given
+   *  another URL since have GUIDs, and what this is for (first-sync matching) skips such nodes. */
+  bookmarksAt(url: string): BookmarkNode[] {
+    if (!this.byUrl) {
+      this.byUrl = new Map();
+      for (const n of this.nodes.values()) {
+        if (n.url === undefined || kindOf(n) !== 'bookmark' || !isSyncableNode(n)) continue;
+        const same = this.byUrl.get(n.url);
+        if (same) same.push(n);
+        else this.byUrl.set(n.url, [n]);
+      }
+    }
+    return (this.byUrl.get(url) ?? []).filter((n) => this.nodes.has(n.id));
+  }
+
   // Keep the snapshot in step with our own writes instead of re-reading the tree.
 
   added(node: BookmarkNode, guid: string): void {
@@ -338,11 +360,13 @@ export class BookmarksCollection implements Collection {
   }
 
   async applyIncoming(records: Incoming[]): Promise<void> {
+    const staged: Array<[string, BookmarkRecord | null]> = [];
     for (const r of records) {
       if (r.schema !== BOOKMARKS_SCHEMA) continue;
       const record = r.deleted ? null : parseBookmarkRecord(r.data);
-      if (r.deleted || record) await this.deps.store.stage(r.id, record);
+      if (r.deleted || record) staged.push([r.id, record]);
     }
+    if (staged.length > 0) await this.deps.store.stage(staged);
   }
 
   async discardIncoming(): Promise<void> {
@@ -361,10 +385,10 @@ export class BookmarksCollection implements Collection {
       missing.length > 0 &&
       (missing.length === mirror.size || (missing.length >= MASS_DELETION_MIN && missing.length * 2 > mirror.size))
     ) {
-      for (const guid of missing) await this.deps.store.deleteMirror(guid);
+      await this.deps.store.deleteMirrors(missing);
       return;
     }
-    for (const guid of missing) await this.deps.store.stage(guid, null);
+    if (missing.length > 0) await this.deps.store.stage(missing.map((guid) => [guid, null]));
   }
 
   async forgetRemote(): Promise<void> {
@@ -383,24 +407,12 @@ export class BookmarksCollection implements Collection {
   }
 
   async onUploaded(records: Outgoing[]): Promise<void> {
-    await this.markUploaded(records);
+    await this.deps.store.uploaded(records.map((r) => [r.id, r.data as BookmarkRecord | null]));
     if (!this.firstUpload) return;
     for (const r of records) this.firstUpload.delete(r.id);
     if (this.firstUpload.size === 0) {
       this.firstUpload = undefined;
       await this.deps.store.setFirstSync(false);
-    }
-  }
-
-  private async markUploaded(records: Outgoing[]): Promise<void> {
-    for (const r of records) {
-      if (r.data === null) {
-        await this.deps.store.deleteMirror(r.id);
-        await this.deps.store.deleteMap(r.id);
-      } else {
-        await this.deps.store.putMirror(r.id, { record: r.data as BookmarkRecord });
-        await this.deps.store.setProvisional(r.id, false);
-      }
     }
   }
 
@@ -575,10 +587,12 @@ export class BookmarksCollection implements Collection {
       }
     }
     // Only now is each folder's new list true here (see `beforeOrdering`).
+    const settled: Array<[string, BookmarkMirrorEntry]> = [];
     for (const [guid, record] of staged) {
-      if (record?.type === 'folder' && tree.map.has(guid)) await store.putMirror(guid, { record });
-      else if (record && isRoot(guid)) await store.putMirror(guid, { record });
+      if (!record || !(isRoot(guid) || (record.type === 'folder' && tree.map.has(guid)))) continue;
+      if (!sameEntry(mirror.get(guid), { record })) settled.push([guid, { record }]);
     }
+    if (settled.length > 0) await store.putMirrors(settled);
     // The first sync ends once this device's own bookmarks are up too (see `collectOutgoing`): stopped
     // before that, it resumes as one, still matching them against what others uploaded meanwhile.
     if (firstSync) await this.removeEmptied(tree);
@@ -613,6 +627,7 @@ export class BookmarksCollection implements Collection {
     if (!isRoot(guid) && node.parentId !== undefined && !tree.guidOf.has(node.parentId)) return true;
     const local = this.recordFor(tree, node, guid, mirror);
     const before = mirror.get(guid)?.record;
+    const beforeList = before?.type === 'folder' ? new Set(before.children) : undefined;
     if (!before && !after) return true;
     const field = (r: BookmarkRecord | null | undefined, key: string) =>
       (r as unknown as Record<string, unknown> | null | undefined)?.[key];
@@ -628,8 +643,9 @@ export class BookmarksCollection implements Collection {
     // Order, compared over the items both versions have here, so that moves under way don't count.
     const stays = (c: string) =>
       remote.get(c)?.parentId === guid &&
-      (before?.type !== 'folder' || (before.children.includes(c) && mirror.get(c)?.record.parentId === guid));
-    const shared = new Set(after.children.filter((c) => children.includes(c) && stays(c)));
+      (!beforeList || (beforeList.has(c) && mirror.get(c)?.record.parentId === guid));
+    const here = new Set(children);
+    const shared = new Set(after.children.filter((c) => here.has(c) && stays(c)));
     const order = (list: string[]) => JSON.stringify(list.filter((c) => shared.has(c)));
     const mine = order(children);
     return mine !== order(after.children) && (before?.type !== 'folder' || mine !== order(before.children));
@@ -654,7 +670,7 @@ export class BookmarksCollection implements Collection {
     for (const folder of restored) {
       for (const [guid, { record }] of mirror) {
         if (record.parentId !== folder || staged.has(guid) || !gone(guid)) continue;
-        await this.deps.store.stage(guid, record);
+        await this.deps.store.stage([[guid, record]]);
         staged.set(guid, record);
         restored.add(guid);
       }
@@ -708,19 +724,22 @@ export class BookmarksCollection implements Collection {
     restored: Set<string>,
   ): Promise<boolean> {
     const { api, store } = this.deps;
+    // A pull from the start lists everything again, most of it as it is mirrored already.
+    const remember = async (entry: BookmarkMirrorEntry) => {
+      if (!sameEntry(mirror.get(guid), entry)) await store.putMirror(guid, entry);
+    };
     if (isRoot(guid)) {
-      if (record) await store.putMirror(guid, { record: beforeOrdering(guid, record, mirror) });
+      if (record) await remember({ record: beforeOrdering(guid, record, mirror) });
       return true;
     }
     const node = tree.node(guid);
     if (record && !node && tree.inAccount(guid)) {
-      await store.putMirror(guid, { record });
+      await remember({ record });
       return true;
     }
     if (!record) {
       if (node && !changedLocally) await this.removeLocal(tree, node, mirror);
-      await store.deleteMirror(guid);
-      await store.deleteMap(guid);
+      await store.forget(guid);
       tree.map.delete(guid);
       return true;
     }
@@ -733,8 +752,7 @@ export class BookmarksCollection implements Collection {
       // Uploaded by this device right before it was stopped (before `putMirror` ran), then deleted
       // locally: record it in the mirror so `diff()` uploads the tombstone instead of resurrecting it.
       if (provisional.has(guid) && !mirror.has(guid)) {
-        await store.putMirror(guid, { record });
-        await store.setProvisional(guid, false);
+        await store.uploaded([[guid, record]]);
         return true;
       }
     }
@@ -748,9 +766,9 @@ export class BookmarksCollection implements Collection {
         await store.setMap(guid, local.node.id);
         if (local.adopted) tree.adopted(local.node.id, guid);
         else tree.added(local.node, guid);
-        await store.putMirror(guid, { record: beforeOrdering(guid, record, mirror) });
+        await remember({ record: beforeOrdering(guid, record, mirror) });
       } else {
-        await store.putMirror(guid, { record, unrepresentable: true });
+        await remember({ record, unrepresentable: true });
       }
       return true;
     }
@@ -767,7 +785,7 @@ export class BookmarksCollection implements Collection {
         tree.moved(node.id, parentId);
       }
     }
-    await store.putMirror(guid, { record: beforeOrdering(guid, record, mirror) });
+    await remember({ record: beforeOrdering(guid, record, mirror) });
     return true;
   }
 
@@ -861,14 +879,7 @@ export class BookmarksCollection implements Collection {
       }
     }
     if (byUrl !== 'off' && record.type === 'bookmark') {
-      const same = [...tree.nodes.values()].find(
-        (n) =>
-          n.url === record.url &&
-          kindOf(n) === 'bookmark' &&
-          isSyncableNode(n) &&
-          !claimed.has(n.id) &&
-          !tree.guidOf.has(n.id),
-      );
+      const same = tree.bookmarksAt(record.url).find((n) => !claimed.has(n.id) && !tree.guidOf.has(n.id));
       if (same && byUrl === 'later') return 'later';
       if (same) {
         if (same.title !== record.title) {
@@ -963,17 +974,13 @@ export class BookmarksCollection implements Collection {
     tree.removed(node.id);
   }
 
-  /** Moves children into `order` (unknown entries skipped), others after. Each
-   *  move goes upward, which both browsers index the same way. */
+  /** Moves children into `order` (unknown entries skipped), others after. */
   private async reorder(folderId: string, order: Array<string | undefined>): Promise<void> {
     const current = (await this.deps.api.getChildren(folderId)).map((c) => c.id);
-    const wanted = order.filter((id): id is string => id !== undefined && current.includes(id));
-    for (let i = 0; i < wanted.length; i++) {
-      const at = current.indexOf(wanted[i]!);
-      if (at === i) continue;
-      await this.deps.api.move(wanted[i]!, { parentId: folderId, index: i });
-      current.splice(at, 1);
-      current.splice(i, 0, wanted[i]!);
+    const here = new Set(current);
+    const wanted = order.filter((id): id is string => id !== undefined && here.has(id));
+    for (const { id, index } of planMoves(current, wanted)) {
+      await this.deps.api.move(id, { parentId: folderId, ...(index !== undefined && { index }) });
     }
   }
 
@@ -984,20 +991,21 @@ export class BookmarksCollection implements Collection {
     const mirror = await store.allMirror();
 
     // Give new local items GUIDs first, so folders can list them.
-    const visit = async (node: BookmarkNode) => {
+    const added: Array<[string, string]> = [];
+    const visit = (node: BookmarkNode) => {
       for (const c of node.children ?? []) {
         if (!isSyncableNode(c)) continue;
         if (!tree.guidOf.has(c.id)) {
           const guid = this.newGuid();
-          await store.setMap(guid, c.id);
-          await store.setProvisional(guid, true);
+          added.push([guid, c.id]);
           tree.map.set(guid, c.id);
           tree.guidOf.set(c.id, guid);
         }
-        await visit(c);
+        visit(c);
       }
     };
-    for (const id of tree.roots.values()) await visit(tree.nodes.get(id)!);
+    for (const id of tree.roots.values()) visit(tree.nodes.get(id)!);
+    if (added.length > 0) await store.addProvisional(added);
 
     const out: Outgoing[] = [];
     const seen = new Set<string>();
@@ -1047,6 +1055,68 @@ export class BookmarksCollection implements Collection {
     }
     return out;
   }
+}
+
+/**
+ * The moves that put a folder's children (`current`) in the order of `wanted`, those it doesn't name
+ * after them. An `index` is always above where the item is, which both browsers count the same way
+ * (going down, Chrome counts the item itself and Firefox doesn't); without one, it goes last.
+ *
+ * The longest run of children already in order stays put, so one bookmark dragged to the end of a
+ * folder is one move, not one for every bookmark it passed. Where moving each child up to its place
+ * in turn takes no more moves, that is the plan.
+ */
+export function planMoves(current: string[], wanted: string[]): Array<{ id: string; index?: number }> {
+  const named = new Set(wanted);
+  const target = [...named, ...current.filter((id) => !named.has(id))];
+  if (target.every((id, i) => current[i] === id)) return [];
+  const around = movesAround(current, target, inOrder(current, target));
+  const upward = movesAround(current, target, new Set());
+  return around.length < upward.length ? around : upward;
+}
+
+/** Moves every child not in `staying` (whose order must be right already) to its place. */
+function movesAround(current: string[], target: string[], staying: Set<string>): Array<{ id: string; index?: number }> {
+  const list = [...current];
+  const moves: Array<{ id: string; index?: number }> = [];
+  for (let i = 0; i < target.length; i++) {
+    const id = target[i]!;
+    // Only children on the move can be ahead of one that stays: they go last, out of its way, and
+    // come up from there when it is their turn.
+    while (staying.has(id) && list[i] !== id) {
+      const [ahead] = list.splice(i, 1);
+      list.push(ahead!);
+      moves.push({ id: ahead! });
+    }
+    if (list[i] === id) continue;
+    list.splice(list.indexOf(id, i), 1);
+    list.splice(i, 0, id);
+    moves.push({ id, index: i });
+  }
+  return moves;
+}
+
+/** The most children that are in `target`'s order already: a longest increasing subsequence. */
+function inOrder(current: string[], target: string[]): Set<string> {
+  const place = new Map(target.map((id, i) => [id, i]));
+  const places = current.map((id) => place.get(id)!);
+  /** For each length, the index in `current` of the smallest place a run that long can end on. */
+  const ends: number[] = [];
+  const before: Array<number | undefined> = [];
+  for (const [i, p] of places.entries()) {
+    let low = 0;
+    let high = ends.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (places[ends[middle]!]! < p) low = middle + 1;
+      else high = middle;
+    }
+    before[i] = ends[low - 1];
+    ends[low] = i;
+  }
+  const run = new Set<string>();
+  for (let i = ends.at(-1); i !== undefined; i = before[i]) run.add(current[i]!);
+  return run;
 }
 
 /** Staged GUIDs ordered parents-first by walking the remote tree from the

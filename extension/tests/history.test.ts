@@ -313,7 +313,7 @@ describe('switching history sync off', () => {
 
     await new Syncer({} as AccountManager, 'firefox', store).forgetHistory();
     expect(await store.countDirty()).toBe(0);
-    expect(await store.getMirror('id-a')).toBeUndefined();
+    expect(await store.known(['id-a'])).toEqual([{ synthetic: [] }]);
     expect(await cursorsItem.getValue()).toEqual({ tabs: { since: 7, lastModified: 7, complete: true } });
   });
 });

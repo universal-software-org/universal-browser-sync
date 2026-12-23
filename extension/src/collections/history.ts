@@ -36,6 +36,8 @@ const DELETION_SKEW_MS = 5 * 60 * 1000;
 const STAND_IN_SLACK_MS = 10_000;
 /** Bounds one sync's work; the rest goes in the next sync. */
 const MAX_OUTGOING = 2000;
+/** Pages whose visits are asked of the browser at once: each answer takes a trip to another process. */
+const LOOKUPS_AT_ONCE = 32;
 
 export interface HistoryRecord {
   url: string;
@@ -119,20 +121,44 @@ export class HistoryCollection implements Collection {
     const cutoff = this.now() - this.windowMs;
     const removals = await this.deps.store.removals(this.deps.opener);
     await this.finishInterrupted(removals);
+    const pages: IncomingPage[] = [];
     for (const r of records) {
       // A server tombstone carries no URL, so there is nothing to do with one.
       const rec = r.deleted || r.schema !== HISTORY_SCHEMA ? null : parseHistoryRecord(r.data);
       // The ID must match the URL, or another client is confused (or hostile).
       if (!rec || this.deps.recordId(rec.url) !== r.id) continue;
+      // A deletion made here and not yet uploaded covers the other devices' visits too.
+      const removedAt = removals.get(rec.url);
+      const visits = removedAt === undefined ? rec.visits : rec.visits.filter((t) => t > removedAt + DELETION_SKEW_MS);
+      pages.push({ id: r.id, rec, visits });
+    }
+    // A page with a deletion is mirrored once that is carried out (below).
+    const plain = pages.filter((p) => p.rec.deletedAt === undefined);
+    if (plain.length > 0) await this.deps.store.putMirrors(plain.map((p) => [p.id, p.visits]));
 
-      try {
-        if (rec.deletedAt !== undefined) await this.applyDeletion(r.id, rec, rec.deletedAt);
-        await this.applyVisits(r.id, rec, cutoff, removals.get(rec.url));
-      } catch (err) {
-        // The browser refuses some URLs (internal schemes, odd times). One page
-        // it won't record must not stop the rest of the history, or bookmarks.
-        // The record ID, not the URL, so browsing history stays out of logs.
-        console.warn('[ubs] could not apply history record', r.id, err);
+    for (let i = 0; i < pages.length; i += LOOKUPS_AT_ONCE) {
+      const group = pages.slice(i, i + LOOKUPS_AT_ONCE);
+      const held = await Promise.allSettled(
+        group.map((p) => (p.rec.deletedAt === undefined ? localVisits(this.deps.history, p.rec.url) : undefined)),
+      );
+      for (const [j, page] of group.entries()) {
+        const { id, rec, visits } = page;
+        try {
+          const found = held[j]!;
+          if (found.status === 'rejected') throw found.reason;
+          let local = found.value;
+          if (rec.deletedAt !== undefined) {
+            await this.applyDeletion(id, rec, rec.deletedAt);
+            await this.deps.store.putMirror(id, visits);
+          }
+          local ??= await localVisits(this.deps.history, rec.url);
+          await this.applyVisits(page, local, cutoff);
+        } catch (err) {
+          // The browser refuses some URLs (internal schemes, odd times). One page
+          // it won't record must not stop the rest of the history, or bookmarks.
+          // The record ID, not the URL, so browsing history stays out of logs.
+          console.warn('[ubs] could not apply history record', id, err);
+        }
       }
     }
   }
@@ -146,7 +172,7 @@ export class HistoryCollection implements Collection {
   private async applyDeletion(id: string, rec: HistoryRecord, deletedAt: number): Promise<void> {
     await this.deps.store.putDeleted(id, deletedAt);
     const synthetic = new Set(await this.deps.store.getSynthetic(id));
-    const held = (await this.unfinished()).get(id)?.visits ?? [];
+    const held = (await this.deps.store.unfinishedFor(id, this.deps.opener))?.visits ?? [];
     const local = await localVisits(this.deps.history, rec.url);
     const real = mergeVisits(local, held).filter((t) => !synthetic.has(t));
     const listed = new Set(rec.visits);
@@ -219,12 +245,8 @@ export class HistoryCollection implements Collection {
     }
   }
 
-  /** Records the remote visit times and adds the ones the browser lacks (within the window). */
-  private async applyVisits(id: string, rec: HistoryRecord, cutoff: number, removedAt?: number): Promise<void> {
-    // A deletion made here and not yet uploaded covers the other devices' visits too.
-    const visits = removedAt === undefined ? rec.visits : rec.visits.filter((t) => t > removedAt + DELETION_SKEW_MS);
-    await this.deps.store.putMirror(id, visits);
-    const local = await localVisits(this.deps.history, rec.url);
+  /** Adds the remote visits the browser lacks (within the window); `local` are those it has. */
+  private async applyVisits({ id, rec, visits }: IncomingPage, local: number[], cutoff: number): Promise<void> {
     if (this.deps.canSetVisitTime) {
       const missing = visits.filter((t) => t >= cutoff && !local.includes(t));
       for (const visitTime of missing) {
@@ -243,26 +265,32 @@ export class HistoryCollection implements Collection {
     const out: Outgoing[] = [];
     const nothingToSend: DirtyHistoryEntry[] = [];
     const unfinished = await this.unfinished();
-    for (const entry of await this.deps.store.dirty(MAX_OUTGOING, this.deps.opener)) {
-      const id = this.deps.recordId(entry.url);
-      const remote = (await this.deps.store.getMirror(id)) ?? [];
-      const synthetic = new Set(await this.deps.store.getSynthetic(id));
-      const local = (await localVisits(this.deps.history, entry.url)).filter((t) => !synthetic.has(t));
+    const entries = await this.deps.store.dirty(MAX_OUTGOING, this.deps.opener);
+    const ids = entries.map((entry) => this.deps.recordId(entry.url));
+    const known = await this.deps.store.known(ids);
+    const held: number[][] = [];
+    for (let i = 0; i < entries.length; i += LOOKUPS_AT_ONCE) {
+      const group = entries.slice(i, i + LOOKUPS_AT_ONCE);
+      held.push(...(await Promise.all(group.map((entry) => localVisits(this.deps.history, entry.url)))));
+    }
+    for (const [i, entry] of entries.entries()) {
+      const id = ids[i]!;
+      const { mirror: remote = [], synthetic, deletedAt: carried } = known[i]!;
+      const local = held[i]!.filter((t) => !synthetic.includes(t));
 
       // A deletion made here, even one followed by a new visit, ends what was known before it.
       const { removedAt } = entry;
-      const known = mergeVisits(unfinished.get(id)?.visits ?? [], remote).filter(
+      const elsewhere = mergeVisits(unfinished.get(id)?.visits ?? [], remote).filter(
         (t) => removedAt === undefined || t > removedAt + DELETION_SKEW_MS,
       );
-      const visits = mergeVisits(local, known).filter((t) => t >= cutoff);
+      const visits = mergeVisits(local, elsewhere).filter((t) => t >= cutoff);
 
-      const carried = await this.deps.store.getDeleted(id);
       const isNew = removedAt !== undefined && removedAt > (carried ?? 0);
       // A deletion older than the window has nothing left to remove, so it is dropped.
       const deletedAt = isNew ? removedAt : carried !== undefined && carried >= cutoff ? carried : undefined;
 
       if (!isNew && (visits.length === 0 || sameVisits(visits, remote))) {
-        await this.deps.store.deleteUnfinished(id);
+        if (unfinished.has(id)) await this.deps.store.deleteUnfinished(id);
         nothingToSend.push(entry);
         continue;
       }
@@ -277,7 +305,7 @@ export class HistoryCollection implements Collection {
       // read each page's last-visit time off the (plaintext) expiry.
       out.push({ id, data: record, ttlSecs: this.windowMs / 1000 });
     }
-    await this.deps.store.clearDirty(nothingToSend);
+    if (nothingToSend.length > 0) await this.deps.store.clearDirty(nothingToSend);
     return out;
   }
 
@@ -287,18 +315,20 @@ export class HistoryCollection implements Collection {
   }
 
   async onUploaded(records: Outgoing[]): Promise<void> {
-    const done: DirtyHistoryEntry[] = [];
-    for (const r of records) {
-      const p = this.pending.get(r.id);
-      if (!p) continue;
-      if (p.visits.length > 0) await this.deps.store.putMirror(r.id, p.visits);
-      else await this.deps.store.deleteMirror(r.id);
-      if (p.deletedAt !== undefined) await this.deps.store.putDeleted(r.id, p.deletedAt);
-      await this.deps.store.deleteUnfinished(r.id);
-      done.push(p.entry);
-    }
-    await this.deps.store.clearDirty(done);
+    const done = records.flatMap(({ id }) => {
+      const p = this.pending.get(id);
+      return p ? [{ id, ...p }] : [];
+    });
+    await this.deps.store.uploaded(done);
+    await this.deps.store.clearDirty(done.map((p) => p.entry));
   }
+}
+
+/** A record received, checked, with the visits of it that still count here. */
+interface IncomingPage {
+  id: string;
+  rec: HistoryRecord;
+  visits: number[];
 }
 
 async function localVisits(history: HistoryApi, url: string): Promise<number[]> {
@@ -349,20 +379,19 @@ export class HistoryTracker {
 
   async visited(item: { url?: string; title?: string }): Promise<boolean> {
     if (!item.url || !isSyncableUrl(item.url) || this.guard.consume(item.url)) return false;
-    return this.mark({ url: item.url, title: item.title });
+    return this.mark([{ url: item.url, title: item.title }]);
   }
 
   /** `allHistory` (clearing everything) stays local: wiping every device silently is too destructive. */
   async removed(removal: { allHistory: boolean; urls?: string[] }): Promise<boolean> {
     if (removal.allHistory) return false;
     const urls = (removal.urls ?? []).filter((u) => isSyncableUrl(u) && !this.guard.consume(u));
-    let queued = false;
-    for (const url of urls) queued = (await this.mark({ url, removed: true })) || queued;
-    return queued;
+    if (urls.length === 0) return false;
+    return this.mark(urls.map((url) => ({ url, removed: true })));
   }
 
-  private async mark(entry: DirtyHistoryEntry): Promise<boolean> {
-    if (await this.store.markDirty(entry)) return true;
+  private async mark(entries: DirtyHistoryEntry[]): Promise<boolean> {
+    if (await this.store.markAllDirty(entries)) return true;
     await this.missed();
     return false;
   }
@@ -380,13 +409,8 @@ export class HistoryTracker {
   ): Promise<number> {
     const found = await search({ text: '', startTime: now - windowMs, maxResults: 100_000 });
     const items = found.sort((a, b) => (a.lastVisitTime ?? 0) - (b.lastVisitTime ?? 0));
-    let queued = 0;
-    for (const item of items) {
-      if (item.url && isSyncableUrl(item.url)) {
-        await this.store.markDirty({ url: item.url, title: item.title });
-        queued += 1;
-      }
-    }
-    return queued;
+    const marks = items.flatMap(({ url, title }) => (url && isSyncableUrl(url) ? [{ url, title }] : []));
+    await this.store.markAllDirty(marks);
+    return marks.length;
   }
 }

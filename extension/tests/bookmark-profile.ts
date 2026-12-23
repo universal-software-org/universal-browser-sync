@@ -30,6 +30,18 @@ export function browserProfile(
         alive();
         await real.putMirror(guid, entry);
       },
+      async putMirrors(entries) {
+        budget -= 1;
+        alive();
+        await real.putMirrors(entries);
+      },
+      async uploaded(records) {
+        // One transaction: stopped partway through it, none of it is written.
+        const all = [...records];
+        budget -= all.filter(([, record]) => record).length;
+        alive();
+        await real.uploaded(all);
+      },
       async clearStaged() {
         alive();
         await real.clearStaged();

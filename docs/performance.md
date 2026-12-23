@@ -333,6 +333,25 @@ each account concerned while all other writes waited. Both now read only what th
 database of 1 million records in 200 accounts, 2,000 of them due, finding them went from 2.4 s to
 6 ms. `the_purge_reads_only_what_it_deletes` in `store/sqlite/ops.rs` checks the query plans.
 
+## What syncing costs a browser
+
+An IndexedDB transaction costs about as much as hundreds of writes in it, so the extension's stores
+take many items per call. Two Chromium profiles with the extension and a local server, 2,000
+bookmarks (400 of them in one folder) and 1,900 history pages, measured in December 2026 (median of
+3 runs, one transaction per item before):
+
+| | before | after |
+|---|---|---|
+| first upload of bookmarks | 3.5 s | 0.5 s |
+| first download of bookmarks | 3.8 s | 3.0 s |
+| following one bookmark dragged to the end of the folder | 0.25 s, 399 moves | 0.15 s, 1 move |
+| first upload of history | 4.1 s | 0.6 s |
+| first download of history | 6.6 s | 5.6 s |
+
+First downloads are mostly the browser's own calls, one for each bookmark or page added, and a note
+beside each so that a sync stopped partway carries on without copies. `tests/sync-cost.test.ts` in
+the extension counts transactions and moves, so none of this comes back unnoticed.
+
 ## Scaling past one server
 
 A server is one process that owns its database file, so it scales up:
