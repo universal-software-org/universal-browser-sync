@@ -14,7 +14,8 @@ use zeroize::Zeroizing;
 use crate::{Error, KEY_LEN, Result};
 
 pub(crate) const ENVELOPE_V1: u8 = 1;
-pub(crate) const ENVELOPE_V2: u8 = 2;
+/// First byte of a padded envelope.
+pub const ENVELOPE_V2: u8 = 2;
 /// Padded plaintexts are a multiple of this up to `COARSE_FROM`, then of `COARSE_STEP`.
 const FINE_STEP: usize = 256;
 const COARSE_FROM: usize = 4096;

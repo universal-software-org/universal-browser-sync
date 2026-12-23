@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::DeviceAuth;
 use crate::error::{ApiError, ApiResult, ErrorBody};
-use crate::routes::{META_MAX_LEN, META_MIN_LEN};
+use crate::routes::validate_meta;
 use crate::store::DeviceStore;
 
 /// Lists the account's devices; `current` marks the caller.
@@ -33,11 +33,7 @@ pub async fn set_meta(
     Path(id): Path<Uuid>,
     Json(req): Json<SetDeviceMeta>,
 ) -> ApiResult<StatusCode> {
-    if !(META_MIN_LEN..=META_MAX_LEN).contains(&req.meta.len()) || !matches!(req.meta[0], 1 | 2) {
-        return Err(ApiError::bad_request(
-            "meta must be an encrypted envelope of at most 1024 bytes",
-        ));
-    }
+    validate_meta(&req.meta)?;
     let updated = state
         .store
         .set_device_meta(auth.account_id, id, &req.meta)

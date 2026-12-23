@@ -21,7 +21,7 @@ mod labels;
 pub mod pairing;
 mod record;
 
-pub use aead::ENVELOPE_OVERHEAD;
+pub use aead::{ENVELOPE_OVERHEAD, ENVELOPE_V2};
 pub use error::{Error, Result};
 pub use file::{FILE_CHUNK_LEN, FileKey, file_chunk_count};
 pub use kdf::{KdfAlg, KdfParams, LoginKeys, derive_login_keys, generate_salt};

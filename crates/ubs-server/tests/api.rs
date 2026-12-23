@@ -1838,15 +1838,23 @@ async fn pairing_access(dbs: &Databases) {
         .await
         .unwrap();
     assert_eq!(no_header.status(), 404);
-    // Junk details are refused.
-    let junk = PairingJoin {
-        meta: vec![9; 100],
-        ..join_request(&offer.code, vec![7; 32])
-    };
-    let junk = fresh
-        .pairing_join(&channel, &offer.code.join_token(), &junk)
-        .await;
-    assert_eq!(rejection(junk), bad_request());
+    // Junk or unpadded (version 1) details are refused, from either side.
+    for version in [9, 1] {
+        let joining = PairingJoin {
+            meta: vec![version; 100],
+            ..join_request(&offer.code, vec![7; 32])
+        };
+        let joining = fresh
+            .pairing_join(&channel, &offer.code.join_token(), &joining)
+            .await;
+        assert_eq!(rejection(joining), bad_request());
+        let offering = PairingOffer {
+            meta: vec![version; 100],
+            join_hash: vec![3; 32],
+        };
+        let offering = owner.client.pairing_offer(&offering).await;
+        assert_eq!(rejection(offering), bad_request());
+    }
 
     // Only the device that offered sees who joined or can withdraw the offer.
     for other in [&other_device, &stranger] {
@@ -3138,8 +3146,15 @@ async fn devices_and_revocation(dbs: &Databases) {
         "account id leaks its creation time"
     );
 
-    // The server can only judge the shape of the sealed blob...
-    for bad in [vec![], vec![9; 100], vec![1; 10], vec![1; 2000]] {
+    // The server can only judge the shape of the sealed blob: its size, and that it is a
+    // padded (version 2) envelope, the only kind a device can open...
+    for bad in [
+        vec![],
+        vec![9; 100],
+        vec![1; 100],
+        vec![2; 10],
+        vec![2; 2000],
+    ] {
         let err = a
             .client
             .set_device_meta(&b.device_id, bad)

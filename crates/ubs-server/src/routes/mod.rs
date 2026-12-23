@@ -14,6 +14,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 pub(crate) use misc::{healthz, pair_help};
+pub(crate) use validate::validate_meta;
 pub use validate::{validate_collection, validate_deniable};
 
 use crate::config::Registration;
@@ -111,11 +112,6 @@ pub fn v1() -> OpenApiRouter<AppState> {
         // WebSocket upgrade; not describable in OpenAPI.
         .route("/ws", get(push::ws))
 }
-
-/// The shortest and longest an encrypted device-details envelope may be. The server cannot read it, so it only checks the shape: an envelope
-/// is at least `ENVELOPE_OVERHEAD` bytes, and the plaintext is padded to 256.
-pub(crate) const META_MIN_LEN: usize = ubs_crypto::ENVELOPE_OVERHEAD;
-pub(crate) const META_MAX_LEN: usize = 1024;
 
 /// A 400 unless `bytes` is exactly `len` long.
 pub(crate) fn check_len(name: &str, bytes: &[u8], len: usize) -> crate::error::ApiResult<()> {
