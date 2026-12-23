@@ -4,18 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, type StateResponse } from '@/api/client';
 import type { AccountManager } from '@/background/account';
 import { Syncer } from '@/background/sync';
-import {
-  accountItem,
-  accountLimitsItem,
-  lastSyncItem,
-  updateNoticeItem,
-} from '@/lib/page-state';
-import {
-  collectionSettingsItem,
-  cursorsItem,
-  lastTabsUploadItem,
-  tabsEpochItem,
-} from '@/lib/storage';
+import { accountItem, accountLimitsItem, lastSyncItem, updateNoticeItem } from '@/lib/page-state';
+import { collectionSettingsItem, cursorsItem, lastTabsUploadItem, tabsEpochItem } from '@/lib/storage';
 
 import { browserProfile } from './bookmark-profile';
 import { addDevice, signupDevice } from './helpers';
@@ -63,7 +53,12 @@ describe('Syncer wire optimizations and update notices', () => {
       if (!supportState) throw new ApiError(404, 'not_found', 'Not found');
       return {
         collections: [],
-        account: { login: 'a@example.com', salt: '', kdf: { alg: 'argon2id', m_cost: 65536, t_cost: 3, p_cost: 1 }, wrapped_ak: '' },
+        account: {
+          login: 'a@example.com',
+          salt: '',
+          kdf: { alg: 'argon2id', m_cost: 65536, t_cost: 3, p_cost: 1 },
+          wrapped_ak: '',
+        },
         devices: [],
         epoch: 'epoch-1',
       };
@@ -101,12 +96,19 @@ describe('Syncer wire optimizations and update notices', () => {
     const device = await signupDevice();
     fakeBrowser.tabs.query = vi.fn().mockResolvedValue([]);
     let epoch = 'epoch-1';
-    const state = vi.fn().mockImplementation(async (): Promise<StateResponse> => ({
-      collections: [],
-      account: { login: 'a@example.com', salt: '', kdf: { alg: 'argon2id', m_cost: 65536, t_cost: 3, p_cost: 1 }, wrapped_ak: '' },
-      devices: [],
-      epoch,
-    }));
+    const state = vi.fn().mockImplementation(
+      async (): Promise<StateResponse> => ({
+        collections: [],
+        account: {
+          login: 'a@example.com',
+          salt: '',
+          kdf: { alg: 'argon2id', m_cost: 65536, t_cost: 3, p_cost: 1 },
+          wrapped_ak: '',
+        },
+        devices: [],
+        epoch,
+      }),
+    );
     const syncer = stubSyncer({ state }, device.key, device.deviceId);
 
     // Upgraded install: had old cursors.tabs.epoch = 'epoch-0', no tabsEpochItem yet.
