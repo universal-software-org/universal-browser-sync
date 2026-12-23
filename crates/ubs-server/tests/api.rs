@@ -329,6 +329,7 @@ scenarios!(
     file_chunks_have_their_own_rate_limit,
     push_connection_cap,
     purge,
+    purge_many,
     health_metrics_admin,
     metrics_off,
     disk_full,
@@ -1143,6 +1144,88 @@ async fn purge(dbs: &Databases) {
     };
     assert_eq!(purged("bookmarks").await, gone_modified);
     assert_eq!(purged("history").await, 0);
+}
+
+/// One purge over several accounts and collections: each gets back what its own records took, and
+/// each collection remembers the newest of its own purged tombstones.
+async fn purge_many(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
+    let mut accounts = vec![];
+    for login in ["many-a@example.com", "many-b@example.com"] {
+        let a = srv.signup(login).await;
+        for collection in ["bookmarks", "history"] {
+            let batch: Vec<RecordUpload> = (0..6)
+                .map(|i| RecordUpload {
+                    id: format!("r{i}"),
+                    schema: 1,
+                    deleted: i < 3,
+                    payload: if i < 3 { vec![] } else { vec![1; 50] },
+                    ttl_secs: (i == 3 || i == 4).then_some(60),
+                })
+                .collect();
+            a.client
+                .upload_records(collection, &batch, None)
+                .await
+                .unwrap();
+        }
+        accounts.push((login, a));
+    }
+    // Two of the three tombstones are old (r2 is not), and r3 has expired (r4 has not). In the second
+    // account's history, nothing is due.
+    let due = "AND NOT (collection = 'history'
+                        AND account_id = (SELECT id FROM accounts WHERE login = 'many-b@example.com'))";
+    for sql in [
+        format!(
+            "UPDATE records SET modified = modified - 400 * 86400000 WHERE id IN ('r0', 'r1') {due}"
+        ),
+        format!("UPDATE records SET ttl_expires = 1 WHERE id = 'r3' {due}"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&srv.db)
+            .await
+            .unwrap();
+    }
+    let newest_old: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT a.login, r.collection, max(r.modified) FROM records r JOIN accounts a ON a.id = r.account_id
+         WHERE r.id = 'r1' AND r.modified < a.created_at GROUP BY 1, 2",
+    )
+    .fetch_all(&srv.db)
+    .await
+    .unwrap();
+    assert_eq!(newest_old.len(), 3);
+
+    let report = ubs_server::maintenance::purge(&srv.store()).await.unwrap();
+    assert_eq!(report.records, 9);
+    for (login, a) in &accounts {
+        let mut left = 0;
+        for collection in ["bookmarks", "history"] {
+            let page = a
+                .client
+                .get_records(collection, &RecordQuery::default())
+                .await
+                .unwrap();
+            let marker = newest_old
+                .iter()
+                .find(|(l, c, _)| l == login && c == collection)
+                .map_or(0, |n| n.2);
+            assert_eq!(page.tombstones_purged_until, marker, "{login} {collection}");
+            let mut ids: Vec<_> = page.records.iter().map(|r| r.id.as_str()).collect();
+            ids.sort_unstable();
+            let kept: &[&str] = if marker == 0 {
+                &["r0", "r1", "r2", "r3", "r4", "r5"]
+            } else {
+                &["r2", "r4", "r5"]
+            };
+            // An expired record isn't listed, purged or not; here none is left unpurged.
+            assert_eq!(ids, kept, "{login} {collection}");
+            left += page
+                .records
+                .iter()
+                .map(|r| r.payload.len() as i64 + ubs_server::RECORD_OVERHEAD_BYTES)
+                .sum::<i64>();
+        }
+        assert_eq!(used_bytes(&srv.db, login).await, left, "{login}");
+    }
 }
 
 async fn restores_start_an_epoch(dbs: &Databases) {

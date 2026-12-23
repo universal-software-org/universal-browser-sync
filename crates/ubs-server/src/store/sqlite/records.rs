@@ -22,10 +22,13 @@ const READ_ASC: &str = "SELECT id, modified, schema, deleted, payload FROM recor
      ORDER BY modified, id
      LIMIT $5";
 
-/// Newest first; no cursor yet (`since` 0, no `after_id`) starts at the newest record.
+/// Newest first; no cursor yet (`since` 0, no `after_id`) starts at the newest record. The upper bound
+/// says nothing the last condition doesn't, but lets SQLite start at the cursor instead of reading
+/// down to it from the newest record.
 const READ_DESC: &str = "SELECT id, modified, schema, deleted, payload FROM records
      WHERE account_id = $1 AND collection = $2
        AND (ttl_expires IS NULL OR ttl_expires > $6)
+       AND modified <= CASE WHEN $3 = 0 AND $4 IS NULL THEN 9223372036854775807 ELSE $3 END
        AND (($3 = 0 AND $4 IS NULL) OR modified < $3
             OR (modified = $3 AND $4 IS NOT NULL AND id < $4))
      ORDER BY modified DESC, id DESC
@@ -347,5 +350,30 @@ fn changed(account_id: Uuid, writer: Uuid, collection: &str) -> Event {
         message: PushMessage::Changed {
             collections: vec![collection.to_owned()],
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page costs the same however far into a collection it starts.
+    #[tokio::test]
+    async fn pages_start_at_their_cursor() {
+        let dir = std::env::temp_dir().join(format!("ubs-page-plan-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SqliteStore::connect(dir.join("ubs.db"), 1).await.unwrap();
+        for (sql, bound) in [(READ_ASC, "modified>?"), (READ_DESC, "modified<?")] {
+            let steps: Vec<(i64, i64, i64, String)> =
+                sqlx::query_as(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
+                    .fetch_all(&store.reader)
+                    .await
+                    .unwrap();
+            let plan = format!("{steps:?}");
+            assert!(plan.contains("records_changes"), "{plan}");
+            assert!(plan.contains(bound), "{plan}");
+        }
+        store.close().await;
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -326,6 +326,13 @@ An active user of the current extension makes about 0.1 requests per
 second, and one server handles 15,000 of them. Idle browsers sync every
 15 minutes while their push channel is up, a small fraction of that load.
 
+### The hourly purge
+
+Finding what to purge used to read every record on the server, and deleting it read every record of
+each account concerned while all other writes waited. Both now read only what they delete: on a
+database of 1 million records in 200 accounts, 2,000 of them due, finding them went from 2.4 s to
+6 ms. `the_purge_reads_only_what_it_deletes` in `store/sqlite/ops.rs` checks the query plans.
+
 ## Scaling past one server
 
 A server is one process that owns its database file, so it scales up:

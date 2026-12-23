@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use sqlx::Connection;
@@ -11,6 +12,25 @@ use crate::routes::now_ms;
 use crate::store::{AccountSummary, LimitsChange, OpsStore, PurgeReport, Totals};
 
 const ACCOUNTS_PER_PASS: i64 = 500;
+/// Expired records, and old tombstones, looked up at a time: enough that an hourly purge is normally
+/// one pass, so each account is written once.
+const RECORDS_PER_PASS: i64 = 50_000;
+
+/// The records to purge, by their row. Two lookups rather than one `OR`, which SQLite answers by
+/// reading every record on the server instead of using the index made for each.
+const FIND_PURGEABLE: &str = "SELECT account_id, rowid FROM (SELECT account_id, rowid FROM records
+                                    WHERE ttl_expires < $1 LIMIT $3)
+     UNION
+     SELECT account_id, rowid FROM (SELECT account_id, rowid FROM records
+                                    WHERE deleted AND modified < $2 LIMIT $3)";
+
+/// Deletes those of the rows `$5` that are still the account's and still to be purged: a device may
+/// have written the record again since. The `+` keeps SQLite on the rows, where the account's index
+/// would have it read all the account's records while every other write waits.
+const PURGE_RECORDS: &str = "DELETE FROM records
+     WHERE rowid IN (SELECT value FROM json_each($5)) AND +account_id = $1
+       AND (ttl_expires < $2 OR (deleted AND modified < $3))
+     RETURNING collection, deleted, modified, length(payload) + $4";
 /// How long a cell remembers where a moved account went. A device away longer
 /// signs in again.
 const MOVED_TOKEN_DAYS: i64 = 90;
@@ -213,35 +233,38 @@ impl SqliteStore {
         let tombstones_before = now - i64::from(TOMBSTONE_RETENTION_DAYS) * 24 * 3600 * 1000;
         let mut records = 0u64;
         loop {
-            let accounts: Vec<Uuid> = sqlx::query_scalar(
-                "SELECT DISTINCT account_id FROM records
-                 WHERE ttl_expires < $1 OR (deleted AND modified < $2)
-                 LIMIT $3",
-            )
-            .bind(now)
-            .bind(tombstones_before)
-            .bind(ACCOUNTS_PER_PASS)
-            .fetch_all(&self.reader)
-            .await?;
-            if accounts.is_empty() {
-                break;
-            }
-            for account in accounts {
-                let mut tx = self.write().await?;
-                let gone: Vec<(String, bool, i64, i64)> = sqlx::query_as(
-                    "DELETE FROM records
-                     WHERE account_id = $1 AND (ttl_expires < $2 OR (deleted AND modified < $3))
-                     RETURNING collection, deleted, modified, length(payload) + $4",
-                )
-                .bind(account)
+            let found: Vec<(Uuid, i64)> = sqlx::query_as(FIND_PURGEABLE)
                 .bind(now)
                 .bind(tombstones_before)
-                .bind(crate::RECORD_OVERHEAD_BYTES)
-                .fetch_all(&mut *tx)
+                .bind(RECORDS_PER_PASS)
+                .fetch_all(&self.reader)
                 .await?;
+            if found.is_empty() {
+                break;
+            }
+            let mut accounts: HashMap<Uuid, Vec<i64>> = HashMap::new();
+            for (account, row) in found {
+                accounts.entry(account).or_default().push(row);
+            }
+            for (account, rows) in accounts {
+                let rows = serde_json::to_string(&rows).map_err(anyhow::Error::from)?;
+                let mut tx = self.write().await?;
+                let gone: Vec<(String, bool, i64, i64)> = sqlx::query_as(PURGE_RECORDS)
+                    .bind(account)
+                    .bind(now)
+                    .bind(tombstones_before)
+                    .bind(crate::RECORD_OVERHEAD_BYTES)
+                    .bind(rows)
+                    .fetch_all(&mut *tx)
+                    .await?;
                 // Purged tombstones advance each collection's marker, which
                 // tells devices that were away longer to re-read everything.
+                let mut newest: HashMap<&str, i64> = HashMap::new();
                 for (collection, _, modified, _) in gone.iter().filter(|g| g.1) {
+                    let newest = newest.entry(collection).or_insert(*modified);
+                    *newest = (*newest).max(*modified);
+                }
+                for (collection, modified) in newest {
                     sqlx::query(
                         "UPDATE collections SET tombstones_purged_until = max(tombstones_purged_until, $3)
                          WHERE account_id = $1 AND name = $2",
@@ -309,5 +332,40 @@ impl SqliteStore {
             .await?;
         copy.close().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How SQLite would run `sql`, one step a line.
+    async fn plan(store: &SqliteStore, sql: &str) -> String {
+        let steps: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
+                .fetch_all(&store.reader)
+                .await
+                .unwrap();
+        steps.into_iter().map(|s| s.3 + "\n").collect()
+    }
+
+    /// The purge runs beside everyone's syncing, so what it reads must follow what there is to
+    /// purge, not what the server or the account holds.
+    #[tokio::test]
+    async fn the_purge_reads_only_what_it_deletes() {
+        let dir = std::env::temp_dir().join(format!("ubs-purge-plan-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SqliteStore::connect(dir.join("ubs.db"), 1).await.unwrap();
+        let find = plan(&store, FIND_PURGEABLE).await;
+        assert!(find.contains("records_ttl (ttl_expires<?)"), "{find}");
+        assert!(find.contains("records_tombstones (modified<?)"), "{find}");
+        assert!(!find.contains("SCAN records"), "{find}");
+        let purge = plan(&store, PURGE_RECORDS).await;
+        assert!(
+            purge.contains("SEARCH records USING INTEGER PRIMARY KEY (rowid=?)"),
+            "{purge}"
+        );
+        store.close().await;
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
