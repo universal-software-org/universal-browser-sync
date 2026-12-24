@@ -576,7 +576,9 @@ impl Device {
                     }
                     Message::Binary(b) => {
                         stats.record_ws_data(0, frame_len(b.len(), false));
-                        return Ok(match ciborium::from_reader(&b[..])? {
+                        let message = ubs_proto::frame::unpack(&b, usize::MAX)
+                            .ok_or_else(|| anyhow::anyhow!("not a frame"))?;
+                        return Ok(match ciborium::from_reader(&*message)? {
                             TunnelMessage::Ready { state } => Some(state),
                             _ => None,
                         });

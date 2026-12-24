@@ -34,7 +34,7 @@ metadata (how much, when) but not content.
 |---|---|
 | `crates/ubs-crypto` | Key derivation, record encryption, device pairing. Pure Rust, the single source of truth for cryptography. |
 | `crates/ubs-wasm` | `ubs-crypto` compiled with wasm-bindgen for the extension. Parity tests check it matches native output. |
-| `crates/ubs-proto` | Wire types shared by server and clients (serde, plus OpenAPI schemas behind a feature). |
+| `crates/ubs-proto` | Wire types shared by server and clients (serde, plus OpenAPI schemas behind a feature), and how the push channel packs its frames. |
 | `crates/ubs-store-proto` | The storage protocol: the account export that moves accounts between cells, the rules every backend applies, and the wire protocol a server uses to reach a storage service in another process. |
 | `crates/ubs-store-conformance` | Black-box checks that any storage service must pass before it carries accounts. |
 | `crates/ubs-server` | The sync server: axum, sqlx, SQLite. |

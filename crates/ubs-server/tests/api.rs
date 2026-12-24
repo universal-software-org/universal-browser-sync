@@ -2617,7 +2617,8 @@ async fn next_tunnelled(ws: &mut Ws) -> Option<TunnelMessage> {
         loop {
             match ws.next().await? {
                 Ok(Message::Binary(b)) => {
-                    return Some(ciborium::from_reader(&b[..]).expect("CBOR"));
+                    let message = ubs_proto::frame::unpack(&b, usize::MAX).expect("a frame");
+                    return Some(ciborium::from_reader(&*message).expect("CBOR"));
                 }
                 Ok(Message::Close(_)) | Err(_) => return None,
                 Ok(_) => continue,
@@ -2643,6 +2644,7 @@ fn tunnel_request(id: u32, method: &str, path: &str) -> TunnelRequest {
 async fn ask(ws: &mut Ws, request: TunnelRequest) -> (u16, Vec<u8>) {
     let mut frame = Vec::new();
     ciborium::into_writer(&request, &mut frame).unwrap();
+    let frame = ubs_proto::frame::pack(frame);
     ws.send(Message::binary(frame)).await.unwrap();
     match next_tunnelled(ws).await {
         Some(TunnelMessage::Reply { id, status, body }) if id == request.id => (status, body),

@@ -234,7 +234,12 @@ codes: 4401 unauthorized, 4403 revoked, 4421 moved, 4429 too many connections.
 
 A client that adds `"requests":true` to its first message sends its API requests
 over the same connection, so it needs no other. `"client":"extension/<version>"`
-stands in for the `X-UBS-Client` header. The messages are binary frames of CBOR:
+stands in for the `X-UBS-Client` header. The messages are CBOR maps, in binary frames.
+A frame is the map itself (first byte 0xa0 or above) or, if that is shorter, the map
+packed (`ubs-proto/src/frame.rs`): the length of its names (3 bytes, big-endian), the names
+as raw DEFLATE with a preset dictionary, then the payloads. A payload is what follows each
+`gpayloadY` (the CBOR of `"payload"` and a byte string of 256 bytes or more) and two bytes
+of length, and the names are the map without them. The messages:
 
 - The server's `ready` becomes `{type: "ready", state}`, where `state` is what
   `GET /state` would answer, or null if it is too large to send here. It is read

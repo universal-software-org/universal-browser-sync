@@ -12,6 +12,19 @@ fn js_err(e: c::Error) -> JsError {
     JsError::new(&e.to_string())
 }
 
+/// The frame that carries a CBOR message to the server over the push channel.
+#[wasm_bindgen(js_name = packFrame)]
+pub fn pack_frame(message: Vec<u8>) -> Vec<u8> {
+    ubs_proto::frame::pack(message)
+}
+
+/// The CBOR message in a frame from the server, or `undefined`.
+#[wasm_bindgen(js_name = unpackFrame)]
+pub fn unpack_frame(frame: &[u8]) -> Option<Vec<u8>> {
+    // The server sends 256 KiB at most.
+    ubs_proto::frame::unpack(frame, 1 << 20).map(Into::into)
+}
+
 #[wasm_bindgen(js_name = generateSalt)]
 pub fn generate_salt() -> Vec<u8> {
     c::generate_salt().to_vec()

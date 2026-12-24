@@ -12,6 +12,7 @@ pub mod b64_opt;
 pub mod cell;
 pub mod devices;
 pub mod files;
+pub mod frame;
 pub mod pairing;
 pub mod push;
 pub mod records;

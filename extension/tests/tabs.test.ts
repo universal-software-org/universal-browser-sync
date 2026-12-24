@@ -273,45 +273,49 @@ describe('TabsCollection', () => {
     [100, 380],
     [5, 350],
     [1, 345],
-  ])('sends a changed tab, not all: with %i open, a change takes less than %i bytes', async (open, most) => {
-    const a = await signupDevice();
-    const b = await addDevice(a);
-    const page = (i: number, visit = 0) =>
-      tab({
-        index: i,
-        url: `https://www.site-${i}.example/articles/2026/12/a-page-with-a-long-name-${i}-${visit}?ref=home`,
-        title: `Article number ${i}.${visit} with a title of the usual length | Site ${i}`,
-        favIconUrl: `https://www.site-${i}.example/favicon.ico`,
-      });
-    const { c, state } = collection(
-      Array.from({ length: open }, (_, i) => page(i)),
-      a.deviceId,
-    );
-    let bytes = 0;
-    const api = {
-      getRecords: a.client.getRecords.bind(a.client),
-      uploadRecords: (...args: Parameters<typeof a.client.uploadRecords>) => {
-        bytes += args[1].reduce((sum, r) => sum + r.payload.length + r.id.length, 0);
-        return a.client.uploadRecords(...args);
-      },
-    };
-    const engine = new SyncEngine(api, a.key, memoryCursors(), {}, 'a');
-    await engine.sync(c);
-    // 23.6 KB before snapshots were compressed.
-    expect(bytes).toBeLessThan(600 + 50 * open);
-    bytes = 0;
-    const CHANGES = 200;
-    for (let n = 1; n <= CHANGES; n++) {
-      const at = (n * 37) % state.tabs.length;
-      if (n % 10 === 0 && open > 1) state.tabs = state.tabs.filter((_, i) => i !== at);
-      else if (n % 10 === 5 && open > 1) state.tabs = [...state.tabs, { ...page(200 + n), index: 1000 + n }];
-      else state.tabs = state.tabs.map((t, i) => (i === at ? { ...page(i, n), index: t.index } : t));
-      expect((await engine.sync(c)).uploaded).toBe(1);
-      if (n % 20 === 0 || n < 5) {
-        const [seen] = (await loadTabs(b.client, b.key)).view.devices;
-        expect(seen!.windows).toEqual(snapshotWindows(state.tabs));
+  ])(
+    'sends a changed tab, not all: with %i open, a change takes less than %i bytes',
+    async (open, most) => {
+      const a = await signupDevice();
+      const b = await addDevice(a);
+      const page = (i: number, visit = 0) =>
+        tab({
+          index: i,
+          url: `https://www.site-${i}.example/articles/2026/12/a-page-with-a-long-name-${i}-${visit}?ref=home`,
+          title: `Article number ${i}.${visit} with a title of the usual length | Site ${i}`,
+          favIconUrl: `https://www.site-${i}.example/favicon.ico`,
+        });
+      const { c, state } = collection(
+        Array.from({ length: open }, (_, i) => page(i)),
+        a.deviceId,
+      );
+      let bytes = 0;
+      const api = {
+        getRecords: a.client.getRecords.bind(a.client),
+        uploadRecords: (...args: Parameters<typeof a.client.uploadRecords>) => {
+          bytes += args[1].reduce((sum, r) => sum + r.payload.length + r.id.length, 0);
+          return a.client.uploadRecords(...args);
+        },
+      };
+      const engine = new SyncEngine(api, a.key, memoryCursors(), {}, 'a');
+      await engine.sync(c);
+      // 23.6 KB before snapshots were compressed.
+      expect(bytes).toBeLessThan(600 + 50 * open);
+      bytes = 0;
+      const CHANGES = 200;
+      for (let n = 1; n <= CHANGES; n++) {
+        const at = (n * 37) % state.tabs.length;
+        if (n % 10 === 0 && open > 1) state.tabs = state.tabs.filter((_, i) => i !== at);
+        else if (n % 10 === 5 && open > 1) state.tabs = [...state.tabs, { ...page(200 + n), index: 1000 + n }];
+        else state.tabs = state.tabs.map((t, i) => (i === at ? { ...page(i, n), index: t.index } : t));
+        expect((await engine.sync(c)).uploaded).toBe(1);
+        if (n % 20 === 0 || n < 5) {
+          const [seen] = (await loadTabs(b.client, b.key)).view.devices;
+          expect(seen!.windows).toEqual(snapshotWindows(state.tabs));
+        }
       }
-    }
-    expect(bytes / CHANGES).toBeLessThan(most);
-  }, 60_000);
+      expect(bytes / CHANGES).toBeLessThan(most);
+    },
+    60_000,
+  );
 });

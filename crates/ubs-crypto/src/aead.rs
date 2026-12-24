@@ -12,7 +12,8 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use zeroize::Zeroizing;
 
-use crate::{Error, KEY_LEN, Result, compress};
+use crate::compress::{self, RECORDS};
+use crate::{Error, KEY_LEN, Result};
 
 pub(crate) const ENVELOPE_V1: u8 = 1;
 /// First byte of a padded envelope.
@@ -76,7 +77,7 @@ const COMPRESSED: u32 = 1 << 31;
 pub(crate) fn seal_padded(key: &[u8; KEY_LEN], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
     let plain_len = padded_len(plaintext.len());
     let packed = (plain_len > FINE_STEP)
-        .then(|| compress::compress(plaintext, plaintext.len()))
+        .then(|| compress::compress(RECORDS, plaintext, plaintext.len()))
         .flatten()
         .filter(|packed| padded_len(packed.len()) < plain_len);
     let (data, flag) = match &packed {
@@ -137,7 +138,7 @@ pub(crate) fn open_padded(key: &[u8; KEY_LEN], aad: &[u8], envelope: &[u8]) -> R
     let len = (prefix & !COMPRESSED) as usize;
     let rest = &framed[LEN_PREFIX..];
     let (data, used) = if prefix & COMPRESSED != 0 {
-        compress::decompress(rest, len)
+        compress::decompress(RECORDS, rest, len)
     } else {
         rest.get(..len).map(|data| (data.to_vec(), len))
     }

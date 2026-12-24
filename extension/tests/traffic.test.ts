@@ -224,8 +224,12 @@ describe('requests', () => {
     ] as never);
     await vi.waitFor(async () => expect(await idbHistoryStore.countDirty()).toBe(1));
     const { syncer } = c as unknown as { syncer: { syncSome(names: string[], o: object): Promise<LastSync> } };
+    const sent = vi.spyOn(WebSocket.prototype, 'send');
     expect((await syncer.syncSome(['tabs', 'history'], { uploadFirst: true })).error).toBeUndefined();
     expect(requests()).toEqual(['ws POST /v1/collections']);
+    // Two encrypted records of 297 bytes, their IDs, and little else.
+    expect(sent).toHaveBeenCalledOnce();
+    expect((sent.mock.calls[0]![0] as Uint8Array).length).toBeLessThan(2 * 297 + 120);
 
     // Tabs aren't read until someone looks at them: not even the news of them comes.
     const heard = vi.spyOn(PushChannel.prototype as unknown as { onMessage(): void }, 'onMessage');

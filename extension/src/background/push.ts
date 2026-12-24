@@ -7,6 +7,7 @@
 import { decodeCbor, encodeCbor } from '@/api/cbor';
 import { type Command, type RecordChange, type StateResponse, clientHeader } from '@/api/client';
 import { GAPS_MS, Keepalive } from './keepalive';
+import { packFrame, unpackFrame } from '@/crypto';
 import type { Tunnel, TunnelReply, TunnelRequest } from '@/api/tunnel';
 
 export interface PushHandlers {
@@ -183,7 +184,9 @@ export class PushChannel implements Tunnel {
       this.waiting.set(id, { resolve, reject, timer });
       // cbor-x writes a number past 32 bits as a float, which the server doesn't take for a timestamp.
       const since = request.since === undefined ? undefined : BigInt(request.since);
-      ws.send(encodeCbor({ id, ...request, ...(since !== undefined && { since }) }));
+      ws.send(
+        packFrame(encodeCbor({ id, ...request, ...(since !== undefined && { since }) })) as Uint8Array<ArrayBuffer>,
+      );
     });
   }
 
@@ -294,7 +297,7 @@ export class PushChannel implements Tunnel {
   private onBinary(ws: WebSocket, data: Uint8Array): void {
     let msg: BinaryMessage;
     try {
-      msg = decodeCbor(data) as BinaryMessage;
+      msg = decodeCbor(unpackFrame(data) ?? data) as BinaryMessage;
     } catch {
       return;
     }

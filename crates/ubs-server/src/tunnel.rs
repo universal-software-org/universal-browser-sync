@@ -12,7 +12,7 @@ use axum::extract::ConnectInfo;
 use axum::extract::ws::Message;
 use axum::http::{HeaderValue, Method, Request, header};
 use tower::ServiceExt;
-use ubs_proto::{TunnelMessage, TunnelRequest};
+use ubs_proto::{MAX_TUNNEL_REQUEST, TunnelMessage, TunnelRequest, frame};
 
 use crate::cbor;
 use crate::routes::records::IF_UNMODIFIED_SINCE;
@@ -47,7 +47,8 @@ fn allowed(path: &str) -> bool {
 impl Requests {
     /// Answers one request; `None` if the frame isn't one.
     pub async fn answer(&self, frame: &[u8]) -> Option<Message> {
-        let request: TunnelRequest = ciborium::from_reader(frame).ok()?;
+        let message = frame::unpack(frame, MAX_TUNNEL_REQUEST)?;
+        let request: TunnelRequest = ciborium::from_reader(&*message).ok()?;
         let id = request.id;
         let (status, body) = self.run(request).await.unwrap_or_default();
         encode(&TunnelMessage::Reply { id, status, body }).or_else(|| {
@@ -101,5 +102,5 @@ impl Requests {
 pub fn encode(message: &TunnelMessage) -> Option<Message> {
     let mut buf = Vec::new();
     ciborium::into_writer(message, &mut buf).ok()?;
-    (buf.len() <= MAX_FRAME).then(|| Message::Binary(buf.into()))
+    (buf.len() <= MAX_FRAME).then(|| Message::Binary(frame::pack(buf).into()))
 }
