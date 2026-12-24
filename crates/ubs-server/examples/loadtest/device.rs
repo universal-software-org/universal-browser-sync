@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use crate::api::{Api, HTTP_REQ_HDR, HTTP_RESP_HDR};
 use crate::link::{Event, Link, Ws, frame_len};
-use crate::model::{self, CHANGE_LEN, News, Offer};
+use crate::model::{self, News, Offer};
 use crate::report::Stats;
 use crate::seed::SeededUser;
 
@@ -682,17 +682,17 @@ impl Device {
         }
     }
 
-    /// The next tab record: a change since the snapshot, or a new snapshot.
+    /// The next tab record: a change, the changes merged, or a new snapshot.
     fn tabs_record(&mut self) -> (RecordUpload, Option<usize>) {
         let snapshot = self.shared.behaviour.tabs_bytes;
         let change = (self.model == ClientModel::Tunnel)
             .then(|| model::next_change(self.tab_changes, snapshot))
             .flatten();
         let record = match change {
-            Some(n) => self.record(format!("{}.{n}", self.id), CHANGE_LEN),
+            Some((n, len)) => self.record(format!("{}.{n}", self.id), len),
             None => self.record(self.id.to_string(), snapshot),
         };
-        (record, change)
+        (record, change.map(|(n, _)| n))
     }
 
     /// The records a collection's pending local changes upload.

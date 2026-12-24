@@ -53,17 +53,23 @@ fn join(first: Offer, second: Offer) -> Option<Offer> {
     })
 }
 
-/// Changes to a snapshot before the next one (`MAX_CHANGES`).
+/// Changes before they are merged (`MAX_CHANGES`).
 pub const MAX_CHANGES: usize = 64;
-/// A sealed change record's size.
-pub const CHANGE_LEN: usize = 550;
+/// A sealed change record's size: the smallest there is.
+const CHANGE_LEN: usize = 297;
+/// The size of the changes merged, for a user who browses in a few tabs.
+const MERGED_LEN: usize = 553;
 
-/// Which change since the snapshot is uploaded next; `None` for a new snapshot.
-pub fn next_change(changes: usize, snapshot_len: usize) -> Option<usize> {
+/// Which change is uploaded next after `changes` of them, and its size; `None` for a new snapshot.
+pub fn next_change(changes: usize, snapshot_len: usize) -> Option<(usize, usize)> {
     let next = changes + 1;
     // Whoever looks at the tabs downloads the snapshot and its changes.
-    let worth_it = CHANGE_LEN <= snapshot_len / 2 && next * CHANGE_LEN <= 2 * snapshot_len;
-    (next <= MAX_CHANGES && worth_it).then_some(next)
+    let room = (2 * snapshot_len).max(32 * 1024);
+    if next <= MAX_CHANGES && CHANGE_LEN < snapshot_len && next * CHANGE_LEN <= room {
+        Some((next, CHANGE_LEN))
+    } else {
+        (2 * MERGED_LEN <= snapshot_len).then_some((1, MERGED_LEN))
+    }
 }
 
 /// The wait before the `failures`th attempt in a row to reconnect, counting
@@ -114,17 +120,16 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_follows_64_changes() {
-        assert_eq!(next_change(0, 24 * 1024), Some(1));
-        assert_eq!(next_change(63, 24 * 1024), Some(64));
-        assert_eq!(next_change(64, 24 * 1024), None);
+    fn changes_are_merged_after_64() {
+        assert_eq!(next_change(0, 24 * 1024), Some((1, CHANGE_LEN)));
+        assert_eq!(next_change(63, 24 * 1024), Some((64, CHANGE_LEN)));
+        assert_eq!(next_change(64, 24 * 1024), Some((1, MERGED_LEN)));
     }
 
     #[test]
-    fn a_small_snapshot_is_renewed_sooner() {
-        assert_eq!(next_change(0, 1000), None, "a change over half of it");
-        assert_eq!(next_change(6, 2000), Some(7));
-        assert_eq!(next_change(7, 2000), None, "changes over twice it");
+    fn a_small_snapshot_is_renewed_instead() {
+        assert_eq!(next_change(64, 1000), None, "merged changes over half of it");
+        assert_eq!(next_change(0, 297), None, "no larger than a change");
     }
 
     #[test]
