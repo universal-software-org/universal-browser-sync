@@ -14,7 +14,10 @@
 //! push delivery time, and the server's CPU, memory and database load, and
 //! writes a JSON and Markdown report to `--out`.
 
+mod api;
 mod device;
+mod link;
+mod model;
 mod report;
 mod seed;
 
@@ -69,9 +72,19 @@ struct Cli {
     #[arg(long, global = true, default_value_t = 1.0)]
     speed: f64,
     /// Which version of the extension's request pattern to simulate: the
-    /// current one (`lean`), or an earlier one (`targeted`, `full`).
-    #[arg(long, global = true, value_enum, default_value_t = ClientModel::Lean)]
+    /// current one (`tunnel`), or an earlier one (`v1-opt`, `lean`,
+    /// `targeted`, `full`).
+    #[arg(long, global = true, value_enum, default_value_t = ClientModel::Tunnel)]
     client: ClientModel,
+    /// Size of one device's sealed snapshot of its open tabs, in bytes (24 KiB
+    /// is about 100 tabs).
+    #[arg(long, global = true, default_value_t = 24 * 1024,
+          value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(16..=200 * 1024))]
+    tabs_bytes: usize,
+    /// Share of devices, from 0 to 1, that are old Firefox: the `v1-opt`
+    /// client, stopped 30 s after its last event and woken every 5 minutes.
+    #[arg(long, global = true, default_value_t = 0.0)]
+    old_firefox: f64,
     /// Mean seconds between files each device sends to another; 0 sends none.
     #[arg(long, global = true, default_value_t = 14400.0)]
     send_file_secs: f64,
@@ -291,9 +304,7 @@ impl Run {
         self.users.extend(new);
         // Wait for the push channels, then let the connection burst settle.
         let deadline = Instant::now() + ramp + Duration::from_secs(60);
-        while self.shared.connected.load(Ordering::Relaxed) < self.devices
-            && Instant::now() < deadline
-        {
+        while self.shared.up() < self.devices && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -335,6 +346,8 @@ impl Run {
             ),
             ("speed".into(), format!("{}x", b.speed)),
             ("client model".into(), format!("{:?}", b.client)),
+            ("tab snapshot".into(), format!("{} bytes", b.tabs_bytes)),
+            ("old Firefox devices".into(), format!("{}", b.old_firefox)),
             (
                 "device behaviour (mean seconds at 1x)".into(),
                 format!(
@@ -418,10 +431,11 @@ impl Run {
                     push.p99, slo_push
                 ));
             }
-            if r.connected < r.devices {
+            let up = self.shared.up();
+            if up < r.devices {
                 r.failures.push(format!(
-                    "only {} of {} push channels connected",
-                    r.connected, r.devices
+                    "only {up} of {} push channels connected or stopped on purpose",
+                    r.devices
                 ));
             }
             let drops = self.shared.stats.ws_drops.swap(0, Ordering::Relaxed);
@@ -554,6 +568,7 @@ impl Run {
                                     .status()
                                     .map_or("transport".into(), |s| s.as_u16().to_string()),
                             };
+                            shared.stats.count_request(false);
                             shared.stats.record("login", t.elapsed(), &outcome);
                         }
                     })
@@ -616,6 +631,8 @@ async fn main() -> anyhow::Result<()> {
         send_tab: 7200.0,
         send_file: cli.send_file_secs,
         max_file_bytes: cli.max_file_mib * 1024 * 1024,
+        tabs_bytes: cli.tabs_bytes,
+        old_firefox: cli.old_firefox,
     };
     let shared = Arc::new(Shared::new(behaviour, stop_rx, storm_rx));
     let auth_hash = ubs_server::password::hash_auth_key(AUTH_KEY.to_vec())

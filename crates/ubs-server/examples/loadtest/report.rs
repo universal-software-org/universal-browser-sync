@@ -30,6 +30,10 @@ struct Window {
     ws_keepalive_bytes: u64,
     ws_keepalive_frames: u64,
     ws_data_bytes: u64,
+    bytes_up: u64,
+    bytes_down: u64,
+    http_requests: u64,
+    channel_requests: u64,
 }
 
 const ERRORS_KEPT: usize = 3;
@@ -57,6 +61,12 @@ pub struct Snapshot {
     pub ws_keepalive_bytes: u64,
     pub ws_keepalive_frames: u64,
     pub ws_data_bytes: u64,
+    /// Everything sent to and received from the server, but files' chunks.
+    pub bytes_up: u64,
+    pub bytes_down: u64,
+    /// API requests by the way they went.
+    pub http_requests: u64,
+    pub channel_requests: u64,
 }
 
 impl Snapshot {
@@ -120,6 +130,10 @@ impl Stats {
             ws_keepalive_bytes: window.ws_keepalive_bytes,
             ws_keepalive_frames: window.ws_keepalive_frames,
             ws_data_bytes: window.ws_data_bytes,
+            bytes_up: window.bytes_up,
+            bytes_down: window.bytes_down,
+            http_requests: window.http_requests,
+            channel_requests: window.channel_requests,
         }
     }
 
@@ -132,23 +146,42 @@ impl Stats {
         w.http_req_hdr_bytes += req_hdr;
         w.http_resp_body_bytes += resp_body;
         w.http_resp_hdr_bytes += resp_hdr;
+        w.bytes_up += req_body + req_hdr;
+        w.bytes_down += resp_body + resp_hdr;
     }
 
-    pub fn record_ws_keepalive(&self, bytes: u64, frames: u64) {
+    pub fn record_ws_keepalive(&self, up: u64, down: u64, frames: u64) {
         if !self.recording.load(Ordering::Relaxed) {
             return;
         }
         let mut w = self.inner.lock().unwrap();
-        w.ws_keepalive_bytes += bytes;
+        w.ws_keepalive_bytes += up + down;
         w.ws_keepalive_frames += frames;
+        w.bytes_up += up;
+        w.bytes_down += down;
     }
 
-    pub fn record_ws_data(&self, bytes: u64) {
+    pub fn record_ws_data(&self, up: u64, down: u64) {
         if !self.recording.load(Ordering::Relaxed) {
             return;
         }
         let mut w = self.inner.lock().unwrap();
-        w.ws_data_bytes += bytes;
+        w.ws_data_bytes += up + down;
+        w.bytes_up += up;
+        w.bytes_down += down;
+    }
+
+    /// Counts an API request, over the push channel or over HTTP.
+    pub fn count_request(&self, over_channel: bool) {
+        if !self.recording.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut w = self.inner.lock().unwrap();
+        if over_channel {
+            w.channel_requests += 1;
+        } else {
+            w.http_requests += 1;
+        }
     }
 
     /// Records one finished operation.
@@ -233,25 +266,34 @@ pub struct StageResult {
 }
 
 impl StageResult {
-    pub fn http_ops(&self) -> u64 {
-        self.snapshot
-            .outcomes
-            .iter()
-            .filter(|((op, _), _)| {
-                !op.starts_with("push") && !op.starts_with("storm") && !op.starts_with("ws-")
-            })
-            .map(|(_, n)| *n)
-            .sum()
+    fn requests(&self) -> u64 {
+        self.snapshot.http_requests + self.snapshot.channel_requests
+    }
+
+    fn per_sec(&self, n: u64) -> f64 {
+        n as f64 / self.hold.as_secs_f64()
     }
 
     pub fn requests_per_sec(&self) -> f64 {
-        self.snapshot
-            .outcomes
-            .iter()
-            .filter(|((op, _), _)| !op.starts_with("push") && !op.starts_with("storm"))
-            .map(|(_, n)| *n)
-            .sum::<u64>() as f64
-            / self.hold.as_secs_f64()
+        self.per_sec(self.requests())
+    }
+
+    /// Requests per second over HTTP and over the push channel.
+    fn by_transport(&self) -> String {
+        format!(
+            "{:.0} / {:.0}",
+            self.per_sec(self.snapshot.http_requests),
+            self.per_sec(self.snapshot.channel_requests)
+        )
+    }
+
+    /// KiB per second sent to and received from the server.
+    fn traffic(&self) -> String {
+        format!(
+            "{:.0} / {:.0}",
+            self.per_sec(self.snapshot.bytes_up) / 1024.0,
+            self.per_sec(self.snapshot.bytes_down) / 1024.0
+        )
     }
 
     fn user_hours(&self) -> f64 {
@@ -260,7 +302,7 @@ impl StageResult {
     }
 
     pub fn ops_per_user_hour(&self) -> f64 {
-        self.http_ops() as f64 / self.user_hours()
+        self.requests() as f64 / self.user_hours()
     }
 
     pub fn sync_kb_per_user_hour(&self) -> f64 {
@@ -322,6 +364,11 @@ impl StageResult {
             }
         }
         println!(
+            "   requests/s HTTP / channel: {} | KiB/s sent / received: {}",
+            self.by_transport(),
+            self.traffic()
+        );
+        println!(
             "   per user-hour ({:.1}x): {:.1} ops | sync {:.1} KiB (req_body={:.1} resp_body={:.1} hdr={:.1} ws_data={:.1}) | ws_keepalive {:.2} KiB ({:.0} frames)",
             self.speed,
             self.ops_per_user_hour(),
@@ -361,6 +408,10 @@ impl StageResult {
             "connected": self.connected,
             "hold_secs": self.hold.as_secs_f64(),
             "requests_per_sec": self.requests_per_sec(),
+            "http_requests": self.snapshot.http_requests,
+            "channel_requests": self.snapshot.channel_requests,
+            "bytes_up": self.snapshot.bytes_up,
+            "bytes_down": self.snapshot.bytes_down,
             "error_pct": self.error_pct(),
             "ops": self.snapshot.ops.iter().map(|o| json!({
                 "op": o.op, "count": o.count,
@@ -408,7 +459,7 @@ pub fn write(
     for (k, v) in config {
         let _ = writeln!(md, "- **{k}:** {v}");
     }
-    md.push_str("\n| stage | users | devices | connected | req/s | errors | slowest p99 | server cpu | server rss | db size |\n|---|---|---|---|---|---|---|---|---|---|\n");
+    md.push_str("\n| stage | users | devices | connected | req/s | HTTP / channel | KiB/s sent / received | errors | slowest p99 | server cpu | server rss | db size |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n");
     for s in stages {
         let slowest = s
             .snapshot
@@ -419,12 +470,14 @@ pub fn write(
             .map_or("-".into(), |o| format!("{} {:.1?}", o.op, o.p99));
         let _ = writeln!(
             md,
-            "| {} | {} | {} | {} | {:.0} | {:.2}% | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {:.0} | {} | {} | {:.2}% | {} | {} | {} | {} |",
             s.label,
             s.users,
             s.devices,
             s.connected,
             s.requests_per_sec(),
+            s.by_transport(),
+            s.traffic(),
             s.error_pct(),
             slowest,
             s.server_cpu_cores

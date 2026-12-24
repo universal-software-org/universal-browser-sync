@@ -27,18 +27,40 @@ Every upload carries `X-If-Unmodified-Since`; a `412` leads to a pull and a
 retry. Users start with 100 history records and 50 bookmarks, written
 straight into the database.
 
-`--client` picks which version of the extension's request pattern to follow
-(see [Client request pattern](#client-request-pattern)): `lean`, the current
-one and the default, or the earlier `targeted` and `full`. The ramp, speed,
-storm and login results below came from an earlier, simpler model, about
-0.12 requests per second per user, which matched neither version. They still
-show what the server can do, but use the client section for how many users
-that means.
+`--client` picks which version of the extension's request pattern to follow:
+`tunnel`, the current one and the default, or the earlier `v1-opt`, `lean`,
+`targeted` and `full` (see [Client request pattern](#client-request-pattern)
+for the earlier ones). The list above is how `full` behaves; the later ones
+change when and how requests go out. `tunnel` does what `v1-opt` does, and:
+
+- sends its API requests over the push channel while that is up, and over HTTP
+  while it is down (file chunks always);
+- takes the state from the channel's `ready`, and hears only about history and
+  bookmarks;
+- uses the records that come with a small write, and pulls only if they don't
+  start where it has read up to;
+- uploads a tab change as a record of about 550 bytes, and a new snapshot after
+  64 of them;
+- when a timer fires, also syncs what is due within 15 s;
+- after a lost connection, waits before reconnecting as `push.ts` does.
+
+Every client's tab snapshot is `--tabs-bytes` long (24 KiB, about 100 tabs).
+`--old-firefox 0.3` makes 30% of the browsers Firefox from before its
+background was kept awake: the `v1-opt` client, which stops 30 s after the last
+event, without a push channel, until its next event or the five-minute alarm,
+and syncs twice when it starts. Title-only tab changes aren't simulated, and
+neither is TLS.
+
+The ramp, speed, storm and login results below came from an earlier, simpler
+model, about 0.12 requests per second per user, which matched none of these.
+They still show what the server can do, but use the client section for how many
+users that means.
 
 A stage passes if API p99 latency stays under 500 ms, fewer than 0.5% of
 requests fail (`412` conflicts excepted), push delivery p99 stays under 2 s
 (measured from the start of one browser's upload to the other browser
-receiving `Changed`), and every push channel is connected.
+receiving `Changed` or the records), and every push channel is connected,
+except those of stopped old Firefox browsers.
 
 `--speed N` runs every timer N times faster. One simulated browser then makes
 the requests of N real ones, which separates request throughput from the
@@ -368,7 +390,17 @@ scripts/loadtest.sh storm --users 10000
 scripts/loadtest.sh logins
 scripts/loadtest.sh ramp --stages 10000 --send-file-secs 288   # files 50x as often
 UBS_DB_READERS=16 scripts/loadtest.sh ...            # try another reader pool size
+scripts/loadtest.sh --client v1-opt ramp --stages 1000    # an earlier client, to compare
+scripts/loadtest.sh --old-firefox 0.3 ramp --stages 1000  # 30% old Firefox
 ```
+
+Each stage counts requests over HTTP and over the push channel separately, and
+the KiB/s sent and received. File chunks count as requests, not bytes. Channel
+bytes are the frames as sent; HTTP bytes are the bodies and an estimate of the
+headers. Neither includes TCP or TLS.
+
+`cargo test -p ubs-server --example loadtest` tests the parts of the model that
+need no server.
 
 To compare two builds rather than measure one, `scripts/bench-compare.sh BASE
 [HEAD]` builds both and runs `examples/writebench` (uploads as fast as the
