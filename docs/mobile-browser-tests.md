@@ -94,3 +94,5 @@ Driven through the extension's own messages from an extension page over DevTools
 | 2026-12-16 | Brave Beta + desktop Chromium (Playwright) | Bookmarks bar bug: reproduced with `0f74336e`, fixed with current build |
 | 2026-12-16 | Same | Second round: stay signed in, history, offline and locked send-tab, bookmarks off/on, conflicting edits, file receive, 8 MiB with drop, Doze |
 | 2026-12-16 | Same | Third round: production permissions, passphrase change and revocation, pairing with wrong numbers and Replace all data |
+| 2026-12-24 | Brave Beta 1.102.68, Firefox Nightly 164 | The published 0.2.0 and 0.3.0 packages and servers: update of a signed-in browser, version messages, tabs, bookmarks, history (Brave), send tab, receive file; recovery in Brave from a 125 s freeze (2 s), a force-stop (6 s with the launch), a silently dead connection (64 s) and a server restart (3 s); Firefox's 5-minute wake |
+| 2026-12-24 | Vivaldi 8.3.4192.139 | The published 0.3.0: sign-in, tabs, bookmarks, history, send tab; recovery from a 110 s freeze (4 s), a dead worker on return to the foreground (3 s) and a force-stop (8 s with the launch) |

@@ -33,8 +33,9 @@ export default defineConfig({
           key: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAx8MRlhTCI8/faLtSEi+hbpMyEBOWqH6NIxYT2CKLz13PjwcfjRHd6q/B86szsi+MBh2Z7oypsQPFKqxp5SJ/PjmNA17Auf1htBV22iXx0r2YV2gXi8Foq9Nd+ChGI11MeEeDdsi60NEwnUXIM7bLoHtlyEoxZyXnYCH9vNj2eoFDJ8DMRHLTBT9CgrAs7oS59vjitaJpanBxo9EPIps2mdw8di64iF9nhToTTJQQ9+WaSTmu/Xw7jamJjLpXRVRxxqiL/9N4kGvedi2HCRAtLxql7bnmPjDjfEMrT51CNYsVObi8Q18z6oAGDLRIbQq68XowoywUGUhHqBiKuK9kbwIDAQAB',
         }),
     description: 'End-to-end encrypted sync of tabs, history and bookmarks across Firefox and Chrome.',
-    // WebSocket activity keeps an MV3 service worker alive from Chrome 116.
-    minimum_chrome_version: '116',
+    // Pages and the offscreen document get their answers as promises returned from
+    // `runtime.onMessage` listeners, which Chrome ignores before 147.
+    minimum_chrome_version: '147',
     // History, bookmarks and downloads are requested when the user turns that collection
     // (or receiving files) on, so the install prompt only mentions tabs. Development and
     // e2e builds list them as required, since headless browsers cannot click a prompt.

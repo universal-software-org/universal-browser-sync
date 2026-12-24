@@ -36,6 +36,8 @@ ciphertext.
 
 ✅ supported · ⚠️ partly, or with a catch · ❌ not available
 
+Needs Chrome 147 or later (or a browser based on it), or Firefox 140 or later.
+
 1. Chrome can't backdate visits: history from other devices shows as visited
    when it synced. The real times are kept and reach Firefox correctly.
 2. Android pauses the browser in the background, so a tab or file sent to the
