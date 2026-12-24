@@ -52,7 +52,6 @@ import { ShareHistory } from '@/sync/share-history';
 
 import { AccountManager, type BrowserName, NotUnlockedError } from './account';
 import { BrowseCache } from './browse';
-import { Keepalive } from './keepalive';
 import { JoinFlow, OfferFlow } from './pairing';
 import { PushChannel, type PushHandlers } from './push';
 import { canDownload, saveReceivedFile } from './downloads';
@@ -131,7 +130,6 @@ export class Controller {
       afterSync: (usedState) => this.afterSync(usedState),
       afterPartialSync: () => this.afterPartialSync(),
       pushConnected: () => this.push?.connected ?? false,
-      leftToDo: () => this.leftToDo(),
     });
     // Mobile browsers have no context menus, and some no notifications.
     browser.contextMenus?.onClicked.addListener((info, tab) => void this.onMenuClick(info, tab));
@@ -181,7 +179,7 @@ export class Controller {
         browser.idle.setDetectionInterval(60);
         browser.idle.onStateChanged.addListener((state) => {
           if (state === 'active') {
-            this.push?.check();
+            if (this.push && !this.push.usable) this.push.reconnectNow(true);
           } else {
             flush();
           }
@@ -194,7 +192,7 @@ export class Controller {
     // this, a sent tab waits for the next alarm, up to five minutes.
     browser.windows?.onFocusChanged.addListener((windowId) => {
       if (windowId === browser.windows.WINDOW_ID_NONE) return;
-      this.push?.check();
+      if (this.push && !this.push.usable) this.push.reconnectNow(true);
     });
     // The network coming back: don't wait out the push channel's retry delay. Not every
     // browser delivers this to a background worker; the retry timer and alarm still cover it.
@@ -676,14 +674,6 @@ export class Controller {
     if (queued.length > 0) this.uploads = this.uploads.then(() => this.uploadFiles(queued));
   }
 
-  /** Commands and files that wait for a full sync. */
-  private async leftToDo(): Promise<boolean> {
-    if ((await this.sendQueue.size()) > 0 || (await pendingFilesItem.getValue()).length > 0) return true;
-    return (await this.history.list()).some(
-      (e) => e.direction === 'sent' && e.kind === 'file' && e.status === 'queued',
-    );
-  }
-
   /** Carries on the sends queued after failing for passing reasons, now that a sync got through. */
   private async resumeFileSends(): Promise<void> {
     const queued = (await this.history.list())
@@ -841,7 +831,6 @@ export class Controller {
     // Chromium's stays up there too, as its connection alone keeps it awake.
     const stayAwake = this.browserName !== 'firefox' || !(await isAndroid());
     const watched = await this.syncer.watched();
-    const keepalive = await Keepalive.load();
     // Nothing may wait between here and the new channel, or two calls could each open one.
     const url = pushUrl(account.serverUrl, account.deviceToken);
     if (this.push?.url === url && this.push.token === account.deviceToken) return;
@@ -867,13 +856,13 @@ export class Controller {
         else this.askForCommands = true;
         void this.processCommands();
       },
+      onFailed: () => this.syncer.pushFailed(),
       onRevoked: () => void this.account.revoked(account.deviceToken),
       onMoved: (cell) => void this.account.moved(account.deviceToken, cell),
     };
     const keepAwake = stayAwake ? () => void browser.runtime.getPlatformInfo() : undefined;
     this.push = new PushChannel(url, account.deviceToken, handlers, {
       keepAwake,
-      keepalive,
       known: () => identityTagItem.getValue(),
     });
     this.push.watch(watched);
@@ -933,7 +922,10 @@ export class Controller {
       }).process();
       void this.receiveFiles();
     } catch (err) {
-      if (!(err instanceof NotUnlockedError)) console.error('[ubs] processing commands failed', err);
+      if (err instanceof NotUnlockedError) return;
+      // The next run asks for whatever this one left on the server.
+      this.askForCommands = true;
+      console.error('[ubs] processing commands failed', err);
     }
   }
 

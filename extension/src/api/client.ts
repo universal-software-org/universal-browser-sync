@@ -318,10 +318,6 @@ export class SyncClient {
     await this.unwrap(this.json.DELETE('/v1/accounts', { body: { auth_key: authKey } }));
   }
 
-  me(): Promise<AccountKeys> {
-    return this.unwrap(this.json.GET('/v1/accounts/me'));
-  }
-
   async changePassphrase(currentAuthKey: string, next: NewPassphrase, revokeOtherDevices = false): Promise<void> {
     await this.unwrap(
       this.json.POST('/v1/accounts/passphrase', {

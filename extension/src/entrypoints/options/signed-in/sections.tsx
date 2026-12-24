@@ -6,7 +6,7 @@ import { type SignedInStatus, send } from '@/lib/messages';
 import { knowsPermission } from '@/lib/optional-permissions';
 import { isFirefoxAndroid } from '@/lib/platform';
 import { historyWindowMs } from '@/collections/history';
-import { accountLimitsItem, lastSyncItem, receiveFilesItem } from '@/lib/page-state';
+import { accountItem, accountLimitsItem, lastSyncItem, receiveFilesItem } from '@/lib/page-state';
 import type { CollectionSettings } from '@/lib/storage';
 import { Form } from '@/ui/components';
 import { errorMessage, useAsync, useBusy, useStorageItem, useWhileVisible } from '@/ui/hooks';
@@ -16,17 +16,26 @@ import { useApp } from '../context';
 import { saveToggle } from '../helpers';
 import { PassphraseStrength, checkNewPassphrase } from '../passphrase';
 
-let usageAsked: { at: number; answer: Promise<{ usedBytes: number; quotaBytes: number }> } | undefined;
+type Usage = { usedBytes: number; quotaBytes: number };
+let usageAsked: { key: string; answer: Promise<Usage> } | undefined;
 
 /** Storage used: asked once per page, and again when a sync has uploaded something and the page is looked at. */
 function useUsage() {
   const last = useStorageItem(lastSyncItem);
-  const at = useWhileVisible(last === undefined ? undefined : (last?.uploadedAt ?? 0));
+  const device = useStorageItem(accountItem)?.deviceId;
+  const key = useWhileVisible(last === undefined || !device ? undefined : `${device} ${last?.uploadedAt ?? 0}`);
   return useAsync(async () => {
-    if (at === undefined) return undefined;
-    if (usageAsked?.at !== at) usageAsked = { at, answer: send('getUsage', {}) };
+    if (key === undefined) return undefined;
+    if (usageAsked?.key !== key) {
+      const asked = { key, answer: send('getUsage', {}) };
+      usageAsked = asked;
+      // Not kept: the next one to look asks again.
+      asked.answer.catch(() => {
+        if (usageAsked === asked) usageAsked = undefined;
+      });
+    }
     return usageAsked.answer;
-  }, [at]).value;
+  }, [key]).value;
 }
 
 export function StaySignedIn(props: {

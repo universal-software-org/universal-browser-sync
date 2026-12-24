@@ -1,8 +1,8 @@
 import { inject } from 'vitest';
 
-import { decodeCbor } from '@/api/cbor';
+import { encodeCbor } from '@/api/cbor';
 import { SyncClient } from '@/api/client';
-import { AccountKey, LoginKeys, RecoveryKey, generateSalt, unpackFrame } from '@/crypto';
+import { AccountKey, LoginKeys, RecoveryKey, generateSalt } from '@/crypto';
 import { toBase64 } from '@/lib/bytes';
 import type { Collection, Cursor, CursorStore, Incoming, Outgoing, RecordApi } from '@/sync/engine';
 
@@ -221,8 +221,5 @@ export class MemoryCollection implements Collection {
   }
 }
 
-/** What a client sent on its push channel: its login is packed, small messages are JSON. */
-export function pushed(data: string | ArrayBuffer | Uint8Array): Record<string, unknown> {
-  if (typeof data === 'string') return JSON.parse(data) as Record<string, unknown>;
-  return decodeCbor(unpackFrame(new Uint8Array(data as ArrayBuffer))!) as Record<string, unknown>;
-}
+/** What the server answers a login with, on a channel that carries requests. */
+export const READY = encodeCbor({ type: 'ready', state: null });

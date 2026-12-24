@@ -7,11 +7,12 @@ import type { Command, StateResponse } from '@/api/client';
 import type { AccountManager } from '@/background/account';
 import { Controller } from '@/background/controller';
 import { PushChannel } from '@/background/push';
+import type { Syncer } from '@/background/sync';
 import { encodeJson, toBase64 } from '@/lib/bytes';
 import { openDevices } from '@/lib/device-meta';
 import { idbHistoryStore } from '@/lib/history-store';
 import { type LastSync, accountItem, devicesItem, receiveFilesItem } from '@/lib/page-state';
-import { collectionSettingsItem, lastFullSyncItem, sendQueueItem } from '@/lib/storage';
+import { collectionSettingsItem, lastFullSyncItem } from '@/lib/storage';
 import { sendTab } from '@/sync/commands';
 
 import { PASSPHRASE, addDevice, serverUrl, uniqueLogin } from './helpers';
@@ -97,15 +98,6 @@ describe('requests', () => {
     controller().start();
     await fakeBrowser.alarms.onAlarm.trigger({ name: 'ubs-periodic-sync', scheduledTime: Date.now() } as never);
     expect(await quiet(requests)).toEqual([]);
-  });
-
-  it('the login on the channel is small, as Android sends one every five minutes', async () => {
-    await signedIn();
-    const sent = vi.spyOn(WebSocket.prototype, 'send');
-    controller().start();
-    await vi.waitFor(() => expect(sent).toHaveBeenCalled(), 5_000);
-    // The token alone is 46 of them.
-    expect((sent.mock.calls[0]![0] as Uint8Array).length).toBeLessThan(110);
   });
 
   it('the keys and device list come along only when they changed', async () => {
@@ -246,9 +238,9 @@ describe('requests', () => {
     const sent = vi.spyOn(WebSocket.prototype, 'send');
     expect((await syncer.syncSome(['tabs', 'history'], { uploadFirst: true })).error).toBeUndefined();
     expect(requests()).toEqual(['ws POST /v1/collections']);
-    // Two encrypted records of 297 bytes, their IDs, and little else.
+    // Two encrypted records of 297 bytes, their IDs and the names of the fields.
     expect(sent).toHaveBeenCalledOnce();
-    expect((sent.mock.calls[0]![0] as Uint8Array).length).toBeLessThan(2 * 297 + 120);
+    expect((sent.mock.calls[0]![0] as Uint8Array).length).toBeLessThan(2 * 297 + 280);
 
     // Tabs aren't read until someone looks at them: not even the news of them comes.
     const heard = vi.spyOn(PushChannel.prototype as unknown as { onMessage(): void }, 'onMessage');
@@ -259,37 +251,88 @@ describe('requests', () => {
     keys.free();
   });
 
-  it('while the channel is up, asks for the state once an hour, or 15 minutes when something is left to do', async () => {
+  it('a full sync reads everything, also when older news waits to be applied', async () => {
     const { login } = await signedIn();
+    const added = vi.fn(async (_: { url: string }) => undefined);
+    const event = { addListener: () => undefined };
+    fake.history = {
+      onVisited: event,
+      onVisitRemoved: event,
+      search: async () => [],
+      getVisits: async () => [{ visitTime: Date.now() }],
+      addUrl: added,
+      deleteUrl: async () => undefined,
+    };
+    vi.spyOn(fakeBrowser.permissions, 'contains').mockResolvedValue(true as never);
+    await collectionSettingsItem.setValue({ tabs: true, history: true, bookmarks: false });
     const other = await addDevice({ login });
+    const keys = other.key.collection('history');
+    const visit = async (url: string) => {
+      const id = keys.recordId(url);
+      const payload = keys.encrypt(id, 1, encodeJson({ url, title: '', visits: [Date.now()] }));
+      return other.client.uploadRecords('history', [{ id, schema: 1, deleted: false, payload, ttl_secs: null }]);
+    };
+    const { syncer } = controller() as unknown as { syncer: Syncer };
+    const { modified: since } = await visit('https://zero.example/');
+    await syncer.syncAll();
+    added.mockClear();
+
+    // The news of the first arrived; that of the second got lost, and a full sync makes up for it.
+    await visit('https://one.example/');
+    syncer.offers.add({ collection: 'history', since, page: await other.client.getRecords('history', { since }) });
+    await visit('https://two.example/');
+    expect((await syncer.syncAll()).error).toBeUndefined();
+    expect(added.mock.calls.map(([d]) => d.url).sort()).toEqual(['https://one.example/', 'https://two.example/']);
+    keys.free();
+  });
+
+  it('while the channel is up, asks for the state every 15 minutes', async () => {
+    await signedIn();
     const requests = countRequests();
-    const c = controller();
-    c.start();
+    controller().start();
     await quiet(requests);
     const alarm = async (minutesAgo: number) => {
       await lastFullSyncItem.setValue(Date.now() - minutesAgo * 60_000);
       await fakeBrowser.alarms.onAlarm.trigger({ name: 'ubs-periodic-sync', scheduledTime: Date.now() } as never);
       return quiet(requests);
     };
-    expect(await alarm(50)).toEqual([]);
-    expect(await alarm(61)).toEqual(['ws GET /v1/state']);
+    expect(await alarm(10)).toEqual([]);
+    expect(await alarm(15)).toEqual(['ws GET /v1/state']);
+  });
 
-    await sendQueueItem.setValue([
-      { id: 'q', targetDevice: other.deviceId, payload: toBase64(new Uint8Array(8)), queuedAt: Date.now() },
-    ]);
-    expect(await alarm(15)).toEqual(['ws GET /v1/state', expect.stringContaining('ws POST /v1/devices/')]);
-    expect(await alarm(15)).toEqual([]);
+  it('a start syncs at once over HTTP where WebSockets are blocked', async () => {
+    await signedIn();
+    const requests = countRequests();
+    const connect = PushChannel.prototype as unknown as { connect(): void };
+    const original = connect.connect;
+    vi.spyOn(connect, 'connect').mockImplementation(function (this: unknown) {
+      const channel = this as { WS: unknown };
+      channel.WS = class {
+        static OPEN = 1;
+        onclose?: (e: { code: number }) => void;
+        constructor() {
+          setTimeout(() => this.onclose?.({ code: 1006 }), 10);
+        }
+        close() {}
+      };
+      original.call(this as PushChannel);
+    });
+    controller().start();
+    await vi.waitFor(() => expect(requests()).toContain('GET /v1/state'), 2_000);
+  });
 
-    // An upload that failed.
-    vi.mocked(PushChannel.prototype.request).mockRejectedValueOnce(new TypeError('Failed to fetch'));
-    vi.mocked(fakeBrowser.tabs.query).mockResolvedValue([
-      { windowId: 1, index: 0, url: 'https://new.example/', pinned: false, incognito: false },
-    ] as never);
-    const { syncer } = c as unknown as { syncer: { syncSome(names: string[], o: object): Promise<LastSync> } };
-    expect((await syncer.syncSome(['tabs'], { uploadFirst: true })).offline).toBe(true);
-    requests();
-    expect(await alarm(15)).toEqual(['ws GET /v1/state', 'ws POST /v1/collections/tabs']);
-    expect(await alarm(15)).toEqual([]);
+  it('commands that could not be fetched are asked for by the next run', async () => {
+    const { login, deviceId } = await signedIn();
+    const other = await addDevice({ login });
+    const from = { deviceId: other.deviceId, deviceName: 'Other' };
+    await sendTab(other.client, other.key, from, deviceId, { url: 'https://example.com/late', title: 'Sent' });
+    vi.mocked(fakeBrowser.tabs.query).mockRestore();
+    const c = controller() as unknown as { askForCommands: boolean; processCommands(): Promise<void> };
+    c.askForCommands = true;
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await c.processCommands();
+    await c.processCommands();
+    expect(await fakeBrowser.tabs.query({ url: 'https://example.com/late' })).toHaveLength(1);
   });
 
   it('a tab sent to a running browser opens without fetching it', async () => {

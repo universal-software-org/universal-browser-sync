@@ -93,12 +93,12 @@ describe('AccountManager', () => {
     const account = new AccountManager('firefox');
     await account.signup(creds(uniqueLogin()));
     const stored = (await accountItem.getValue())!;
-    const keys = await new SyncClient(serverUrl(), stored.deviceToken).me();
+    const keys = await new SyncClient(serverUrl(), stored.deviceToken).state();
 
     // Weakened parameters are never adopted.
     await expect(
       account.refreshKeys({
-        ...keys,
+        ...keys.identity!.account,
         salt: toBase64(new Uint8Array(16)),
         kdf: { alg: 'argon2id', m_cost: 19456, t_cost: 2, p_cost: 1 },
       }),
@@ -298,7 +298,7 @@ describe('Syncer', () => {
     await client.revokeDevice(state.deviceId);
 
     // What the settings page might be doing when it happens: several requests at once.
-    const results = await Promise.allSettled([client.devices(), client.me(), client.usage()]);
+    const results = await Promise.allSettled([client.devices(), client.state(), client.usage()]);
     expect(results.every((r) => r.status === 'rejected')).toBe(true);
     await vi.waitFor(() => expect(onRevoked).toHaveBeenCalled());
     expect((await account.status()).state).toBe('signedOut');

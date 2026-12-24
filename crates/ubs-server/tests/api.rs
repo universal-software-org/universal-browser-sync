@@ -343,7 +343,7 @@ scenarios!(
     state_leaves_out_a_known_identity,
     state_endpoint_returns_combined_snapshot,
     server_keepalive_sends_one_byte_frame,
-    a_client_can_ask_for_fewer_keepalives,
+    keepalives_come_only_when_quiet,
     pairing_token_reuse,
     repairing_a_browser,
     pairing_device_cap,
@@ -2604,11 +2604,7 @@ async fn tunnel_with(
             ..options
         },
     };
-    // Packed, as the extension's is.
-    let mut frame = Vec::new();
-    ciborium::into_writer(&auth, &mut frame).unwrap();
-    let frame = ubs_proto::frame::pack(frame);
-    ws.send(Message::binary(frame)).await.unwrap();
+    send_json(&mut ws, &auth).await;
     let Some(TunnelMessage::Ready { state: Some(state) }) = next_tunnelled(&mut ws).await else {
         panic!("expected a ready with the state");
     };
@@ -2621,8 +2617,7 @@ async fn next_tunnelled(ws: &mut Ws) -> Option<TunnelMessage> {
         loop {
             match ws.next().await? {
                 Ok(Message::Binary(b)) => {
-                    let message = ubs_proto::frame::unpack(&b, usize::MAX).expect("a frame");
-                    return Some(ciborium::from_reader(&*message).expect("CBOR"));
+                    return Some(ciborium::from_reader(&*b).expect("CBOR"));
                 }
                 Ok(Message::Close(_)) | Err(_) => return None,
                 Ok(_) => continue,
@@ -2648,7 +2643,6 @@ fn tunnel_request(id: u32, method: &str, path: &str) -> TunnelRequest {
 async fn ask(ws: &mut Ws, request: TunnelRequest) -> (u16, Vec<u8>) {
     let mut frame = Vec::new();
     ciborium::into_writer(&request, &mut frame).unwrap();
-    let frame = ubs_proto::frame::pack(frame);
     ws.send(Message::binary(frame)).await.unwrap();
     match next_tunnelled(ws).await {
         Some(TunnelMessage::Reply { id, status, body }) if id == request.id => (status, body),
@@ -3850,10 +3844,10 @@ async fn server_keepalive_sends_one_byte_frame(dbs: &Databases) {
     assert_eq!(ka.into_text().unwrap().as_str(), " ");
 }
 
-async fn a_client_can_ask_for_fewer_keepalives(dbs: &Databases) {
+async fn keepalives_come_only_when_quiet(dbs: &Databases) {
     let limits = Limits {
         push: PushConfig {
-            push_ping_interval: std::time::Duration::from_millis(100),
+            push_ping_interval: std::time::Duration::from_millis(400),
             ..test_limits().push
         },
         ..test_limits()
@@ -3862,7 +3856,6 @@ async fn a_client_can_ask_for_fewer_keepalives(dbs: &Databases) {
     let a = srv.signup("ka-gap@example.com").await;
     let options = ubs_proto::PushOptions {
         keepalive: Some("server".into()),
-        keepalive_ms: Some(600),
         ..Default::default()
     };
     let (mut ws, _) = tunnel_with(&a, options).await;
@@ -3884,12 +3877,6 @@ async fn a_client_can_ask_for_fewer_keepalives(dbs: &Databases) {
     tokio::time::sleep(ms(400)).await;
     ask(&mut ws, tunnel_request(1, "GET", "/v1/state")).await;
     assert!(gap(&mut ws).await > ms(500));
-
-    // Changed while connected, but never to more than the server's own pace.
-    send_json(&mut ws, &ClientMessage::Keepalive { ms: 1 }).await;
-    gap(&mut ws).await;
-    assert!(gap(&mut ws).await > ms(100));
-    assert!(gap(&mut ws).await < ms(400));
 }
 
 /// The new device picks its own token, so two pairings can name the same one.

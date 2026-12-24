@@ -4,7 +4,8 @@
 //! [`crate::bus::Bus`] hands them to the [`Hub`], which fans them out to
 //! WebSocket connections, filtered by account and device.
 //!
-//! Push messages carry no data: clients react by syncing over HTTP. If events
+//! Small changes and commands come along on a channel that carries requests ([`crate::tunnel`]);
+//! anything else is only announced, and clients react by syncing. If events
 //! might have been lost (a slow consumer), clients are told to sync everything.
 
 use std::collections::HashMap;
@@ -21,10 +22,8 @@ use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use tokio::sync::broadcast;
 use tokio::time::Instant;
-use ubs_proto::frame;
 use ubs_proto::{
-    ClientMessage, MAX_KEEPALIVE_MS, MAX_TUNNEL_REQUEST, PushMessage, PushOptions, TunnelMessage,
-    close_code,
+    ClientMessage, MAX_TUNNEL_REQUEST, PushMessage, PushOptions, TunnelMessage, close_code,
 };
 use uuid::Uuid;
 
@@ -158,19 +157,13 @@ struct Authenticated {
     options: PushOptions,
 }
 
-/// Longer than any packed login once unpacked.
-const MAX_AUTH: usize = 4096;
-
 /// The device behind the first message's token, and what the client asks of the channel.
 async fn authenticate(state: &AppState, socket: &mut WebSocket) -> Result<Authenticated, ApiError> {
     let first = tokio::time::timeout(AUTH_TIMEOUT, socket.recv()).await;
-    let message = match &first {
-        Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str(text).ok(),
-        Ok(Some(Ok(Message::Binary(frame)))) => frame::unpack(frame, MAX_AUTH)
-            .and_then(|message| ciborium::from_reader(&*message).ok()),
-        _ => None,
+    let Ok(Some(Ok(Message::Text(text)))) = first else {
+        return Err(ApiError::Store(StoreError::Unauthorized));
     };
-    let Some(ClientMessage::Auth { token, options }) = message else {
+    let Ok(ClientMessage::Auth { token, options }) = serde_json::from_str(&text) else {
         return Err(ApiError::Store(StoreError::Unauthorized));
     };
     let token_hash = auth::token_hash(&token).ok_or(ApiError::Store(StoreError::Unauthorized))?;
@@ -276,16 +269,12 @@ async fn session(
     let pings = state.settings.limits.push.push_ping_interval;
     // One-way keepalives only have to stop proxies from dropping a silent connection, which many do
     // after a minute: 45 s by default.
-    let least = if server_keepalive {
+    let gap = if server_keepalive {
         pings * 3 / 2
     } else {
         pings
     };
-    let asked = |ms: Option<u32>| {
-        let ms = ms.filter(|_| server_keepalive).unwrap_or(0);
-        least.max(Duration::from_millis(ms.min(MAX_KEEPALIVE_MS).into()))
-    };
-    let mut ping = quiet_timer(asked(options.keepalive_ms));
+    let mut ping = tokio::time::interval_at(Instant::now() + gap, gap);
     let mut checked = Instant::now();
     let mut watch = options.watch;
     // Requests being handled. They don't hold up events, and end with the connection.
@@ -298,12 +287,8 @@ async fn session(
                     Ok(())
                 }
                 (incoming, _) => match client_message(&mut socket, incoming).await {
-                    Ok(Some(Change::Watch(collections))) => {
+                    Ok(Some(collections)) => {
                         watch = Some(collections);
-                        Ok(())
-                    }
-                    Ok(Some(Change::Keepalive(ms))) => {
-                        ping = quiet_timer(asked(Some(ms)));
                         Ok(())
                     }
                     Ok(None) => Ok(()),
@@ -361,22 +346,11 @@ enum Exit {
     Gone,
 }
 
-/// Ticks once nothing reset it for `gap`.
-fn quiet_timer(gap: Duration) -> tokio::time::Interval {
-    tokio::time::interval_at(Instant::now() + gap, gap)
-}
-
-/// What a client changed about its channel.
-enum Change {
-    Watch(Vec<String>),
-    Keepalive(u32),
-}
-
-/// A text message from the client: only `Ping` is answered.
+/// A text message from the client: `Ping` is answered, and `Watch` returns the new list.
 async fn client_message(
     socket: &mut WebSocket,
     incoming: Option<Result<Message, axum::Error>>,
-) -> Result<Option<Change>, Exit> {
+) -> Result<Option<Vec<String>>, Exit> {
     match incoming {
         Some(Ok(Message::Text(text))) => match serde_json::from_str(&text) {
             Ok(ClientMessage::Ping) => socket
@@ -384,8 +358,7 @@ async fn client_message(
                 .await
                 .map(|()| None)
                 .map_err(|_| Exit::Silent),
-            Ok(ClientMessage::Watch { collections }) => Ok(Some(Change::Watch(collections))),
-            Ok(ClientMessage::Keepalive { ms }) => Ok(Some(Change::Keepalive(ms))),
+            Ok(ClientMessage::Watch { collections }) => Ok(Some(collections)),
             _ => Ok(None),
         },
         Some(Ok(Message::Close(_))) | None | Some(Err(_)) => Err(Exit::Silent),

@@ -526,8 +526,6 @@ impl Device {
             token: self.token.clone(),
             options: PushOptions {
                 keepalive: server_keepalive.then(|| "server".to_owned()),
-                // What the extension settles on where the network allows it.
-                keepalive_ms: tunnel.then_some(180_000),
                 requests: tunnel,
                 client: tunnel.then(|| concat!("cli/", env!("CARGO_PKG_VERSION")).to_owned()),
                 // Tabs are only published.
@@ -576,9 +574,7 @@ impl Device {
                     }
                     Message::Binary(b) => {
                         stats.record_ws_data(0, frame_len(b.len(), false));
-                        let message = ubs_proto::frame::unpack(&b, usize::MAX)
-                            .ok_or_else(|| anyhow::anyhow!("not a frame"))?;
-                        return Ok(match ciborium::from_reader(&*message)? {
+                        return Ok(match ciborium::from_reader(&*b)? {
                             TunnelMessage::Ready { state } => Some(state),
                             _ => None,
                         });
@@ -1008,8 +1004,7 @@ impl Device {
         // While the push channel is up, the 5-minute alarm skips until this long
         // after the last full sync.
         let skip_within = match self.model {
-            ClientModel::Tunnel => b.scaled(59.0 * 60.0),
-            ClientModel::Lean | ClientModel::V1Opt => b.scaled(14.0 * 60.0),
+            ClientModel::Lean | ClientModel::V1Opt | ClientModel::Tunnel => b.scaled(14.0 * 60.0),
             ClientModel::Full | ClientModel::Targeted => Duration::ZERO,
         };
         // As if each browser had been running a while: its last full sync is

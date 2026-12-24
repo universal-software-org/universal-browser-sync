@@ -65,11 +65,11 @@ import { type AccountManager, type BrowserName, NotUnlockedError } from './accou
 const PERIODIC_ALARM = 'ubs-periodic-sync';
 /**
  * The periodic sync catches what the push channel didn't: with it down, every 5 minutes. While it is
- * up the server announces every change, so once an hour is enough, or 15 minutes if something is left to do.
- * The alarm still fires every 5 minutes, and skips; a minute's slack allows for late alarms.
+ * up, every 15: that is how soon a failed sync is tried again, and how soon device names, which the
+ * server doesn't announce, reach the others. The alarm still fires every 5 minutes, and skips; a
+ * minute's slack allows for late alarms.
  */
-const FULL_SYNC_WHILE_PUSH_UP_MS = 59 * 60_000;
-const RETRY_WHILE_PUSH_UP_MS = 14 * 60_000;
+const FULL_SYNC_WHILE_PUSH_UP_MS = 14 * 60_000;
 /** Being unreachable longer than this counts as a problem, not a blip. */
 const OFFLINE_ERROR_AFTER_MS = 30 * 60_000;
 const TAB_CHANGE_DEBOUNCE_MS = 5_000;
@@ -107,8 +107,6 @@ export interface SyncHooks {
   afterPartialSync?: () => Promise<void>;
   /** Whether the push channel is up, so the periodic sync can run less often. */
   pushConnected?: () => boolean;
-  /** Whether anything waits for a full sync to try it again. */
-  leftToDo?: () => Promise<boolean>;
 }
 
 export class Syncer {
@@ -123,7 +121,6 @@ export class Syncer {
   private afterSync: (usedState: boolean) => Promise<void> = async () => undefined;
   private afterPartialSync: () => Promise<void> = async () => undefined;
   private pushConnected: () => boolean = () => false;
-  private leftToDo: () => Promise<boolean> = async () => false;
   /** In-flight `syncAll` run, so concurrent triggers take turns and queue at most one follow-up. */
   private fullSyncRun: Promise<LastSync> | undefined;
   private fullSyncAgain = false;
@@ -175,7 +172,6 @@ export class Syncer {
     if (hooks.afterSync) this.afterSync = hooks.afterSync;
     if (hooks.afterPartialSync) this.afterPartialSync = hooks.afterPartialSync;
     if (hooks.pushConnected) this.pushConnected = hooks.pushConnected;
-    if (hooks.leftToDo) this.leftToDo = hooks.leftToDo;
     void browser.alarms.get(PERIODIC_ALARM).then((existing) => {
       if (!existing) void browser.alarms.create(PERIODIC_ALARM, { periodInMinutes: 5 });
     });
@@ -212,12 +208,14 @@ export class Syncer {
     this.startTimer = setTimeout(() => void this.syncAll(), START_SYNC_MS);
   }
 
+  /** The push channel did not come up: a start that waits for it syncs now. */
+  pushFailed(): void {
+    if (this.startTimer !== undefined) void this.syncAll();
+  }
+
   private async periodicSync(): Promise<void> {
     if (this.pushConnected()) {
-      const last = await lastSyncItem.getValue();
-      const retry = last?.error !== undefined || last?.offline === true || (await this.leftToDo());
-      const every = retry ? RETRY_WHILE_PUSH_UP_MS : FULL_SYNC_WHILE_PUSH_UP_MS;
-      if (Date.now() - (await lastFullSyncItem.getValue()) < every) return;
+      if (Date.now() - (await lastFullSyncItem.getValue()) < FULL_SYNC_WHILE_PUSH_UP_MS) return;
     }
     await this.syncAll();
   }
@@ -534,7 +532,9 @@ export class Syncer {
       server !== undefined && (modified.get(name) ?? 0) === (cursors[name]?.lastModified ?? -1);
     let uploaded = 0;
     const run = async (engine: SyncEngine, c: Collection) => {
-      const offered = this.offers.take(c.name);
+      let offered = this.offers.take(c.name);
+      // News that is behind the server's state isn't all there is to read.
+      if (offered && server && offered.page.last_modified < (modified.get(c.name) ?? 0)) offered = null;
       try {
         const result = await engine.sync(c, {
           offered,

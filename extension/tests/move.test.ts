@@ -53,6 +53,7 @@ describe('accounts that move to another cell', () => {
       onChanged: () => undefined,
       onRecords: () => undefined,
       onCommand: () => undefined,
+      onFailed: () => undefined,
       onRevoked: () => events.push('revoked'),
       onMoved: (cell) => events.push(`moved:${cell}`),
     });

@@ -221,7 +221,7 @@ describe('recovery and passphrase changes', () => {
     // Another device changes the passphrase through the API; this device's
     // local key material is now stale until it refreshes.
     const client = new SyncClient(serverUrl(), (await accountItem.getValue())!.deviceToken);
-    const current = await client.me();
+    const current = (await client.state()).identity!.account;
     const currentKeys = LoginKeys.derive(
       'another passphrase',
       fromBase64(current.salt),
@@ -242,7 +242,7 @@ describe('recovery and passphrase changes', () => {
     await account.lock();
     await expect(account.unlock('third passphrase!')).rejects.toThrow('Wrong passphrase');
 
-    await account.refreshKeys(await client.me());
+    await account.refreshKeys((await client.state()).identity!.account);
     await account.unlock('third passphrase!');
   });
 });

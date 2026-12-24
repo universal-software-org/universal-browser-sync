@@ -108,7 +108,6 @@ async fn run(
                     next_id = next_id.wrapping_add(1).max(1);
                     let mut frame = Vec::new();
                     ciborium::into_writer(&request, &mut frame).expect("serializes");
-                    let frame = ubs_proto::frame::pack(frame);
                     stats.record_ws_data(frame_len(frame.len(), true), 0);
                     waiting.insert(request.id, reply);
                     if ws.send(Message::binary(frame)).await.is_err() {
@@ -157,8 +156,7 @@ fn receive(
         }
         Message::Binary(frame) => {
             stats.record_ws_data(0, frame_len(frame.len(), false));
-            let message = ubs_proto::frame::unpack(&frame, usize::MAX)?;
-            match ciborium::from_reader(&*message).ok()? {
+            match ciborium::from_reader(&*frame).ok()? {
                 TunnelMessage::Records(change) => Some(Event::Records(change)),
                 TunnelMessage::Command(command) => Some(Event::Command(command)),
                 TunnelMessage::Reply { id, status, body } => {
