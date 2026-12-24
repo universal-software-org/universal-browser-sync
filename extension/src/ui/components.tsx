@@ -38,7 +38,7 @@ export function UpdateNotice() {
     <p class="notice" role="status">
       {notice === 'client'
         ? 'This extension is out of date. Update the extension to keep syncing with this server.'
-        : 'Your sync server is out of date. Update the server for the latest sync improvements.'}
+        : 'Your sync server is out of date. Update the server to keep syncing.'}
     </p>
   );
 }

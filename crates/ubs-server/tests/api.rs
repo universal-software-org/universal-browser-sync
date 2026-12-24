@@ -942,11 +942,12 @@ async fn version_handshake(dbs: &Databases) {
         async move { req.send().await.unwrap() }
     };
     // Old clients are told to update; current, newer and header-less clients are not.
-    let old = get(Some("extension/0.0.1")).await;
+    // 0.2 can't read compressed records, and would skip them for good.
+    let old = get(Some("extension/0.2.0")).await;
     assert_eq!(old.status(), 426);
     let body: serde_json::Value = old.json().await.unwrap();
     assert_eq!(body["error"], "client_too_old");
-    assert_eq!(get(Some("extension/0.1.0")).await.status(), 200);
+    assert_eq!(get(Some(concat!("extension/", env!("CARGO_PKG_VERSION")))).await.status(), 200);
     assert_eq!(get(Some("extension/99.0.0")).await.status(), 200);
     assert_eq!(get(Some("something-else")).await.status(), 200);
     assert_eq!(get(None).await.status(), 200);

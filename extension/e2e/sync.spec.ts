@@ -1047,7 +1047,7 @@ for (const entry of ['typed', 'scanned'] as const) {
 
 test('the sign-in form marks the server reachable or not', async () => {
   const stub = createServer((req, res) =>
-    res.end(req.url === '/v1/info' ? JSON.stringify({ api: 1, server: '0.1.0', min_client: '0.1.0' }) : 'ok'),
+    res.end(req.url === '/v1/info' ? JSON.stringify({ api: 1, server: '0.3.0', min_client: '0.3.0' }) : 'ok'),
   );
   await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
   try {

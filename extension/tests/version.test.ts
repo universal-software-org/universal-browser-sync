@@ -42,7 +42,7 @@ describe('client header', () => {
     const old = await new SyncClient(serverUrl()).info().catch((e: unknown) => e);
     expect(old).toMatchObject({ status: 426, code: 'client_too_old' });
 
-    withManifestVersion('0.1.0');
+    withManifestVersion('0.3.0');
     expect(await new SyncClient(serverUrl()).info()).toMatchObject({ api: SUPPORTED_API });
   });
 });

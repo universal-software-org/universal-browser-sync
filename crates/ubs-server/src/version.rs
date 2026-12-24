@@ -9,7 +9,7 @@ use crate::error::ApiError;
 /// Protocol generation. Bumped only for a breaking change that needs `/v2` served alongside `/v1`.
 pub const API_VERSION: u32 = 1;
 /// The oldest client this server still works with. Raised by hand when a server change would break older clients.
-pub const MIN_CLIENT_VERSION: &str = "0.1.0";
+pub const MIN_CLIENT_VERSION: &str = "0.3.0";
 pub const CLIENT_HEADER: &str = "x-ubs-client";
 
 /// `major.minor.patch`, ignoring any `-pre` or `+build` suffix. Deliberately not the `semver` crate: the handshake compares

@@ -24,9 +24,16 @@ to another cell keeps its tokens with the new cell in front.
   working.
 - The extension compares `api` with the generation it supports and says whether
   the extension or the server needs updating. It refuses a server that doesn't
-  answer `/v1/info`.
+  answer `/v1/info`, or whose release is older than it needs (0.3.0). Signed in
+  already, it stops syncing and says that the server is out of date.
+- 0.3.0 is the oldest version either side accepts. Older extensions can't read
+  compressed records, and older servers lack what the extension asks of them.
 
 Rules that keep mismatches harmless:
+
+From the first public release on. Before it, a breaking change raises the oldest
+version accepted, as in 0.3.0. Update the server first, then the extensions, which
+keep their changes until both match.
 
 1. Changes within `/v1` are additive: new endpoints, new optional fields and
    new error codes.

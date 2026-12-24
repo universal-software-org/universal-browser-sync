@@ -76,31 +76,32 @@ describe('Syncer wire optimizations and update notices', () => {
     await accountItem.setValue(null);
   });
 
-  it('falls back to GET /v1/collections on 404 from /v1/state and sets server update notice, then clears on success', async () => {
+  it.each([
+    ['without /v1/state', () => Promise.reject(new ApiError(404, 'not_found', 'Not found'))],
+    ['of version 0.2, whose state has no usage', () => Promise.resolve({ collections: [], devices: [], epoch: 'e' })],
+  ])('stops at a server %s, says that it is out of date, and goes on once it is updated', async (_, old) => {
     const device = await signupDevice();
-    fakeBrowser.tabs.query = vi.fn().mockResolvedValue([]);
-    let supportState = false;
-    const collections = vi.fn().mockResolvedValue([]);
-    const state = vi.fn().mockImplementation(async (): Promise<StateResponse> => {
-      if (!supportState) throw new ApiError(404, 'not_found', 'Not found');
-      return serverState('epoch-1');
-    });
+    fakeBrowser.tabs.query = vi.fn().mockResolvedValue(oneTab('A'));
+    let updated = false;
+    const state = vi.fn(async () => (updated ? serverState('epoch-1') : old()));
+    const uploadRecords = vi.fn().mockResolvedValue({ modified: 1 });
     const onState = vi.fn().mockResolvedValue(undefined);
-    const afterSync = vi.fn().mockResolvedValue(undefined);
-    const syncer = stubSyncer({ state, collections }, device.key, device.deviceId);
-    Object.assign(syncer as unknown as Record<string, unknown>, { onState, afterSync });
-    await syncer.syncAll();
+    const syncer = stubSyncer({ state, uploadRecords }, device.key, device.deviceId);
+    Object.assign(syncer as unknown as Record<string, unknown>, { onState });
 
-    expect(collections).toHaveBeenCalled();
-    expect(await updateNoticeItem.getValue()).toBe('server');
-    expect(afterSync).toHaveBeenLastCalledWith(false);
+    // Nor does a change made here go up by itself.
+    for (const sync of [() => syncer.syncAll(), () => syncer.syncSome(['tabs'], { uploadFirst: true })]) {
+      expect((await sync()).error).toMatch(/server is out of date/);
+      expect(await updateNoticeItem.getValue()).toBe('server');
+    }
+    expect(onState).not.toHaveBeenCalled();
+    expect(uploadRecords).not.toHaveBeenCalled();
 
-    // Once the server upgrades to support /v1/state, the notice clears and onState runs.
-    supportState = true;
-    await syncer.syncAll();
+    updated = true;
+    expect((await syncer.syncAll()).error).toBeUndefined();
     expect(await updateNoticeItem.getValue()).toBeNull();
     expect(onState).toHaveBeenCalledTimes(1);
-    expect(afterSync).toHaveBeenLastCalledWith(true);
+    expect(uploadRecords).toHaveBeenCalledTimes(1);
   });
 
   it('sets client update notice and error on HTTP 426 client_too_old', async () => {

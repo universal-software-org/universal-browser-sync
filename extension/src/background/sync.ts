@@ -109,6 +109,13 @@ export interface SyncHooks {
   pushConnected?: () => boolean;
 }
 
+/** The server is from before the state this extension reads. */
+class ServerTooOldError extends Error {
+  constructor() {
+    super('Your sync server is out of date. Update it to keep syncing');
+  }
+}
+
 export class Syncer {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private timerDue = Infinity;
@@ -394,11 +401,13 @@ export class Syncer {
       const { account, key, client } = await this.account.requireUnlocked();
       token = account.deviceToken;
       const settings = await collectionSettingsItem.getValue();
-      const server = options.checkFirst
-        ? await this.readState(client, options.brought?.token === token ? options.brought.state : undefined)
-        : undefined;
-      usedState = server?.state !== undefined;
-      const limits = server?.state ? await saveAccountLimits(server.state.usage) : await this.limits(client);
+      // Nothing goes to a server that was too old, until it is updated.
+      const server =
+        options.checkFirst || (await updateNoticeItem.getValue()) === 'server'
+          ? await this.readState(client, options.brought?.token === token ? options.brought.state : undefined)
+          : undefined;
+      usedState = server !== undefined;
+      const limits = server ? await saveAccountLimits(server.usage) : await this.limits(client);
       const engineFor = (api: RecordApi) => new SyncEngine(api, key, storageCursorStore(cursorsItem));
       // Collections the account's limits deny are left alone; what they hold stays on the server.
       const wanted = (name: string) => (!only || only.has(name)) && !limits.deniedCollections.includes(name);
@@ -486,19 +495,16 @@ export class Syncer {
   }
 
   /** Asks the server what changed, and passes on the keys, devices and commands that come with the answer. */
-  private async readState(
-    client: SyncClient,
-    brought: StateResponse | undefined,
-  ): Promise<{ state?: StateResponse; collections: StateResponse['collections'] }> {
+  private async readState(client: SyncClient, brought: StateResponse | undefined): Promise<StateResponse> {
     let state: StateResponse;
     try {
       state = brought ?? (await client.state(await identityTagItem.getValue()));
     } catch (err) {
-      // A server without `/v1/state` only lists its collections, and needs an update.
-      if (!(err instanceof ApiError && err.status === 404)) throw err;
-      await updateNoticeItem.setValue('server');
-      return { collections: await client.collections() };
+      if (err instanceof ApiError && err.status === 404) throw new ServerTooOldError();
+      throw err;
     }
+    // Before 0.3 the answer was another.
+    if (!state.usage) throw new ServerTooOldError();
     if ((await updateNoticeItem.getValue()) !== null) await updateNoticeItem.setValue(null);
     // Apply keys and device list immediately, before collections sync, so a
     // passphrase change made during the sync is never overwritten afterwards.
@@ -507,7 +513,7 @@ export class Syncer {
     const known = (await tabsEpochItem.getValue()) ?? (await cursorsItem.getValue()).tabs?.epoch;
     if (known !== undefined && known !== state.epoch) await lastTabsUploadItem.setValue(null);
     if (known !== state.epoch || (await tabsEpochItem.getValue()) === null) await tabsEpochItem.setValue(state.epoch);
-    return { state, collections: state.collections };
+    return state;
   }
 
   /**
@@ -605,6 +611,10 @@ export class Syncer {
     if (isClientTooOld(err)) {
       await updateNoticeItem.setValue('client');
       return { done: false, outcome: { at: Date.now(), error: 'Update the extension to keep syncing' } };
+    }
+    if (err instanceof ServerTooOldError) {
+      await updateNoticeItem.setValue('server');
+      return { done: false, outcome: { at: Date.now(), error: err.message } };
     }
     if (isNetworkError(err)) return { done: false, outcome: await this.unreachable() };
     console.error('[ubs] sync failed', err);

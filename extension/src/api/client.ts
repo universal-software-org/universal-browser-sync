@@ -65,6 +65,8 @@ export type PairingResult = Schemas['PairingResult'];
 
 /** The protocol generation (`/v1`) this client speaks. The server reports its own at `/v1/info`. */
 export const SUPPORTED_API = 1;
+/** The oldest server this extension works with. Raised by hand when it needs something new. */
+export const MIN_SERVER_VERSION = '0.3.0';
 
 /** Sent with every request so a server that has outgrown this client can say so (426). */
 export function clientHeader(): string | null {
@@ -402,10 +404,6 @@ export class SyncClient {
   }
 
   /** Every collection's last-modified time, in one request. */
-  collections(): Promise<CollectionInfo[]> {
-    return this.unwrap(this.json.GET('/v1/collections'));
-  }
-
   /** Everything a full sync asks before it moves records. `known`: the `identity_tag` of the last state taken over. */
   state(known?: string | null): Promise<StateResponse> {
     return this.cbor(known ? `/state?known=${known}` : '/state', {}, MAX_COMMANDS_BYTES);

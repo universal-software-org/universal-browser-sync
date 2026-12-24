@@ -45,7 +45,7 @@ describe('probeServer version handshake', () => {
     }) as typeof fetch;
 
   it('accepts a server speaking the same API', async () => {
-    expect((await probeServer('https://x', serverWith({ api: 1, server: '0.1.0', min_client: '0.1.0' }))).state).toBe(
+    expect((await probeServer('https://x', serverWith({ api: 1, server: '0.3.0', min_client: '0.3.0' }))).state).toBe(
       'ok',
     );
   });
@@ -62,6 +62,9 @@ describe('probeServer version handshake', () => {
   it('says which side to update', async () => {
     expect((await probeServer('https://x', serverWith({ api: 2 }))).message).toContain('Update the extension');
     expect((await probeServer('https://x', serverWith({ api: 0 }))).message).toContain('Update the server');
+    expect((await probeServer('https://x', serverWith({ api: 1, server: '0.2.0' }))).message).toContain(
+      'Update the server',
+    );
   });
 
   it('reports how sign-up works, when the server says', async () => {

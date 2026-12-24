@@ -1,7 +1,8 @@
 // Is the sync server reachable? Backs the check mark next to the server address.
 import { browser } from 'wxt/browser';
 
-import { SUPPORTED_API } from '@/api/client';
+import { MIN_SERVER_VERSION, SUPPORTED_API } from '@/api/client';
+import { compareVersions, parseVersion } from '@/lib/version';
 
 import { normalizeServerUrl } from './account';
 
@@ -68,7 +69,7 @@ async function readInfo(
   } as const;
   const resp = await fetchImpl(`${origin}/v1/info`, { cache: 'no-store', redirect: 'manual', signal });
   if (!resp.ok) return { mismatch: unknown };
-  let info: { api?: unknown; registration?: unknown };
+  let info: { api?: unknown; server?: unknown; registration?: unknown };
   try {
     info = JSON.parse(await resp.text()) as typeof info;
   } catch {
@@ -80,7 +81,9 @@ async function readInfo(
       mismatch: { state: 'error', message: 'This server is newer than this extension. Update the extension.' },
     };
   }
-  if (info.api < SUPPORTED_API) {
+  const version = parseVersion(String(info.server));
+  const tooOld = version !== null && compareVersions(version, parseVersion(MIN_SERVER_VERSION)!) < 0;
+  if (info.api < SUPPORTED_API || tooOld) {
     return { mismatch: { state: 'error', message: 'This server is older than this extension. Update the server.' } };
   }
   const registration = ['open', 'invite', 'closed'].includes(info.registration as string)

@@ -2982,7 +2982,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "ubs-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3004,7 +3004,7 @@ dependencies = [
 
 [[package]]
 name = "ubs-crypto"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -3025,7 +3025,7 @@ dependencies = [
 
 [[package]]
 name = "ubs-proto"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "proptest",
@@ -3039,7 +3039,7 @@ dependencies = [
 
 [[package]]
 name = "ubs-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3081,7 +3081,7 @@ dependencies = [
 
 [[package]]
 name = "ubs-store-conformance"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_bytes",
  "tokio",
@@ -3092,7 +3092,7 @@ dependencies = [
 
 [[package]]
 name = "ubs-store-proto"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ciborium",
  "futures-util",
@@ -3108,7 +3108,7 @@ dependencies = [
 
 [[package]]
 name = "ubs-wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.4.3",
  "ubs-crypto",
