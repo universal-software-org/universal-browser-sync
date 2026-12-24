@@ -212,7 +212,8 @@ the server a receipt is one more command between two of the account's devices.
 
 `GET /v1/ws` upgrades to a WebSocket. The first client message must be
 `{"type":"auth","token":"…"}` (browsers cannot set headers on WebSockets, and
-a token in the URL would end up in logs). The server answers `{"type":"ready"}`
+a token in the URL would end up in logs), as JSON or as a packed CBOR frame like the
+messages below, which is half the size. The server answers `{"type":"ready"}`
 and then sends:
 
 - `{"type":"changed","collections":[…]}`: another device wrote; an empty list

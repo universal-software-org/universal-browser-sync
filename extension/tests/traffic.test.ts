@@ -99,6 +99,15 @@ describe('requests', () => {
     expect(await quiet(requests)).toEqual([]);
   });
 
+  it('the login on the channel is small, as Android sends one every five minutes', async () => {
+    await signedIn();
+    const sent = vi.spyOn(WebSocket.prototype, 'send');
+    controller().start();
+    await vi.waitFor(() => expect(sent).toHaveBeenCalled(), 5_000);
+    // The token alone is 46 of them.
+    expect((sent.mock.calls[0]![0] as Uint8Array).length).toBeLessThan(110);
+  });
+
   it('the keys and device list come along only when they changed', async () => {
     const { login } = await signedIn();
     const channel = PushChannel.prototype as unknown as { onReady(ws: WebSocket, state?: StateResponse): void };

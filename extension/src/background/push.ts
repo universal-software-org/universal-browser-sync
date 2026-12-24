@@ -251,12 +251,21 @@ export class PushChannel implements Tunnel {
       this.scheduleReconnect();
     }, this.connectTimeoutMs);
     const client = clientHeader() ?? undefined;
-    const auth = { type: 'auth', token: this.token, keepalive: 'server', requests: true, client };
+    const auth = { type: 'auth', token: this.token, keepalive: 'server', requests: true, ...(client && { client }) };
     const known = this.known().catch(() => null);
     ws.onopen = async () => {
       const tag = (await known) ?? undefined;
       if (this.ws === ws)
-        ws.send(JSON.stringify({ ...auth, keepalive_ms: this.keepalive.ms, known: tag, watch: this.watched }));
+        ws.send(
+          packFrame(
+            encodeCbor({
+              ...auth,
+              keepalive_ms: this.keepalive.ms,
+              ...(tag && { known: tag }),
+              ...(this.watched && { watch: this.watched }),
+            }),
+          ) as Uint8Array<ArrayBuffer>,
+        );
     };
     ws.onmessage = (event) => {
       if (this.ws !== ws) return;

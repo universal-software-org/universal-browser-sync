@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GAPS_MS, Keepalive, type KeepaliveState } from '@/background/keepalive';
 import { PushChannel, type PushHandlers } from '@/background/push';
 
+import { pushed } from './helpers';
+
 const [SHORT, MIDDLE, LONG] = GAPS_MS;
 const DAY = 24 * 3600_000;
 
@@ -104,8 +106,8 @@ function network(allowsMs: number, silently = false) {
         this.keepalive();
       }, this.gap);
     }
-    send(data: string): void {
-      const msg = JSON.parse(data) as { type: string; keepalive_ms?: number; ms?: number };
+    send(data: string | Uint8Array): void {
+      const msg = pushed(data) as { type: string; keepalive_ms?: number; ms?: number };
       if (this.dead) return;
       this.used();
       if (msg.type === 'ping') {

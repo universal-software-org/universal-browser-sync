@@ -8,6 +8,8 @@ use ubs_crypto::compress::{compress, decompress};
 /// Messages as they usually are, without what changes from one to the next. The likeliest come last,
 /// as nearer references are shorter. Both ends must have the same.
 const MESSAGES: &[u8] = b"\
+    \xa8dtypedauthetokenx.c7.ikeepalivefserverhrequests\xf5fclientoextension/0.lkeepalive_ms\x1a\x00\
+    \x02\xbf\x20eknownpewatch\x82ghistoryibookmarks\
     \xa5dtypegcommandbidamsender_deviceagcreated\x1b\x00\x00\x01\xa2gpayloadY\x01)\xa3bid\x09fmeth\
     odcGETdpathq/v1/state?known=\xa3bid\x09fmethodfDELETEdpathn/v1/commands/\xa4bid\x09fmethoddPOS\
     Tdpathv/v1/devices//commandsdbodyY\x015\xa1gpayloadY\x01)\xa2dtypeereadyestate\xa6kcollections\

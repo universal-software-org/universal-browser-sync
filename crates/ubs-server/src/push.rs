@@ -21,6 +21,7 @@ use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use tokio::sync::broadcast;
 use tokio::time::Instant;
+use ubs_proto::frame;
 use ubs_proto::{
     ClientMessage, MAX_KEEPALIVE_MS, MAX_TUNNEL_REQUEST, PushMessage, PushOptions, TunnelMessage,
     close_code,
@@ -157,13 +158,19 @@ struct Authenticated {
     options: PushOptions,
 }
 
+/// Longer than any packed login once unpacked.
+const MAX_AUTH: usize = 4096;
+
 /// The device behind the first message's token, and what the client asks of the channel.
 async fn authenticate(state: &AppState, socket: &mut WebSocket) -> Result<Authenticated, ApiError> {
-    let Ok(Some(Ok(Message::Text(text)))) = tokio::time::timeout(AUTH_TIMEOUT, socket.recv()).await
-    else {
-        return Err(ApiError::Store(StoreError::Unauthorized));
+    let first = tokio::time::timeout(AUTH_TIMEOUT, socket.recv()).await;
+    let message = match &first {
+        Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str(text).ok(),
+        Ok(Some(Ok(Message::Binary(frame)))) => frame::unpack(frame, MAX_AUTH)
+            .and_then(|message| ciborium::from_reader(&*message).ok()),
+        _ => None,
     };
-    let Ok(ClientMessage::Auth { token, options }) = serde_json::from_str(&text) else {
+    let Some(ClientMessage::Auth { token, options }) = message else {
         return Err(ApiError::Store(StoreError::Unauthorized));
     };
     let token_hash = auth::token_hash(&token).ok_or(ApiError::Store(StoreError::Unauthorized))?;

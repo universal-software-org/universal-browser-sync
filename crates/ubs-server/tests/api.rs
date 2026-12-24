@@ -2604,7 +2604,11 @@ async fn tunnel_with(
             ..options
         },
     };
-    send_json(&mut ws, &auth).await;
+    // Packed, as the extension's is.
+    let mut frame = Vec::new();
+    ciborium::into_writer(&auth, &mut frame).unwrap();
+    let frame = ubs_proto::frame::pack(frame);
+    ws.send(Message::binary(frame)).await.unwrap();
     let Some(TunnelMessage::Ready { state: Some(state) }) = next_tunnelled(&mut ws).await else {
         panic!("expected a ready with the state");
     };

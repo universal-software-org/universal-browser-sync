@@ -390,7 +390,9 @@ dropping the connection, and a state check of about 170 bytes an hour. Where 3 m
 proves too long for a network, the keepalives go back to 90 or 45 s.
 
 An Android wake is mostly the WebSocket's own opening: 795 of the 1,105 bytes are the
-HTTP headers of the upgrade, 203 our login and 99 the state.
+HTTP headers of the upgrade, 203 our login and 99 the state. The login has been packed
+since, from 216 bytes to 100 before framing, which should bring a wake to about 1,000;
+that wasn't measured on Android again.
 
 ## What limits one server
 

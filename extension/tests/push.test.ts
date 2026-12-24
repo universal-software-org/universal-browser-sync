@@ -5,7 +5,7 @@ import { tunnelledFetch } from '@/api/tunnel';
 import { PushChannel, type PushHandlers } from '@/background/push';
 import { sendTab } from '@/sync/commands';
 
-import { type TestDevice, addDevice, signupDevice } from './helpers';
+import { type TestDevice, addDevice, pushed, signupDevice } from './helpers';
 
 /** Records handler calls and lets tests await the next one. */
 function recorder() {
@@ -244,8 +244,8 @@ function fakeSockets(hangFirst = 0) {
       }, 1);
     }
 
-    send(data: string): void {
-      const type = (JSON.parse(data) as { type: string }).type;
+    send(data: string | Uint8Array): void {
+      const type = (pushed(data) as { type: string }).type;
       const reply = type === 'auth' ? 'ready' : type === 'ping' && this.state.alive ? 'pong' : undefined;
       if (reply) setTimeout(() => this.onmessage?.({ data: JSON.stringify({ type: reply }) }), 1);
     }
@@ -332,8 +332,8 @@ describe('PushChannel liveness', () => {
           this.onopen?.();
         }, 1);
       }
-      send(data: string): void {
-        const msg = JSON.parse(data) as Record<string, unknown>;
+      send(data: string | Uint8Array): void {
+        const msg = pushed(data) as Record<string, unknown>;
         sent.push(msg);
         if (msg.type === 'auth') {
           setTimeout(() => this.onmessage?.({ data: JSON.stringify({ type: 'ready' }) }), 1);
@@ -380,8 +380,8 @@ describe('PushChannel liveness', () => {
           this.onopen?.();
         }, 1);
       }
-      send(data: string): void {
-        const type = (JSON.parse(data) as { type: string }).type;
+      send(data: string | Uint8Array): void {
+        const type = (pushed(data) as { type: string }).type;
         sent.push(type);
         const reply = type === 'auth' ? 'ready' : type === 'ping' ? 'pong' : undefined;
         if (reply) setTimeout(() => this.onmessage?.({ data: JSON.stringify({ type: reply }) }), 1);
