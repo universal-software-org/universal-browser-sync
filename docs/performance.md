@@ -375,7 +375,7 @@ not TLS and TCP/IP. Before (`efa00064`) and after:
 What is left of a page visit is about 705 bytes up and 35 down. 594 of them are its
 two records, compressed, encrypted and padded to 256 bytes so that their size doesn't
 give the page away; the rest is mostly record IDs, which don't compress. The device ID
-could be left out of a tab record's ID (4% less), history IDs could be 128 bits (2%).
+could be left out of a tab record's ID (5% less).
 
 A tab change takes one record, 335 bytes with its ID, however many tabs are open. After
 64 changes they are merged into one that tells what differs from the last snapshot, so
