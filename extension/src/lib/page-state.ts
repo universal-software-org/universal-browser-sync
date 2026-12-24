@@ -63,6 +63,8 @@ export const accountLimitsItem = storage.defineItem<AccountLimits>('local:accoun
 
 export interface LastSync {
   at: number;
+  /** When a sync last uploaded something, which is when the storage used changes. */
+  uploadedAt?: number;
   error?: string;
   /** The server could not be reached; the last good sync time is kept in `at`. */
   offline?: true;

@@ -47,7 +47,7 @@ describe('account limits', () => {
       fetchedAt: Date.now(),
     });
     await setLimits(login, { denied_collections: ['tabs'] });
-    expect((await syncer.syncAll()).error).toBeUndefined();
+    expect((await syncer.syncSome(['tabs'], { uploadFirst: true })).error).toBeUndefined();
     expect((await accountLimitsItem.getValue()).fetchedAt).toBe(0);
     // The next sync fetches the new limits and leaves tabs alone.
     expect((await syncer.syncAll()).error).toBeUndefined();

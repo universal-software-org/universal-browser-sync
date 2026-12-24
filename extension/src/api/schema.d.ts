@@ -506,7 +506,7 @@ export interface paths {
         };
         /**
          * Combined state snapshot: collections `last_modified`, account keys, devices,
-         *     and sync epoch in a single request.
+         *     sync epoch, waiting commands and usage in a single request.
          */
         get: operations["get_state"];
         put?: never;
@@ -876,14 +876,16 @@ export interface components {
         };
         /**
          * @description Combined state snapshot returned by `GET /v1/state` (CBOR).
-         *     Replaces three separate full-sync requests (`collections`, `accounts/me`,
-         *     `devices`) and carries the account's current sync epoch.
+         *     Everything a full sync asks before it moves records, in one request.
          */
         StateResponse: {
             account: components["schemas"]["AccountKeys"];
             collections: components["schemas"]["CollectionInfo"][];
+            /** @description Commands waiting for the calling device, oldest first, as `GET /v1/commands` lists them. */
+            commands: components["schemas"]["Command"][];
             devices: components["schemas"]["Device"][];
             epoch: string;
+            usage: components["schemas"]["AccountUsage"];
         };
         UploadResult: {
             /**

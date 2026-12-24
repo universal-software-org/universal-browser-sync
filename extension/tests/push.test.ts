@@ -54,6 +54,20 @@ describe('PushChannel against the real server', () => {
     }
   });
 
+  it('keeps the background awake while connected, and lets it sleep after', async () => {
+    const a = await signupDevice();
+    const r = recorder();
+    let calls = 0;
+    const push = channel(a, r.handlers, { keepAwake: () => void calls++, awakeMs: 20 });
+    push.start();
+    await r.until((e) => e.includes('ready'));
+    await vi.waitFor(() => expect(calls).toBeGreaterThan(2));
+    push.stop();
+    const after = calls;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(calls).toBe(after);
+  });
+
   it('reports changes from other devices and commands addressed to it', async () => {
     const a = await signupDevice();
     const b = await addDevice(a);

@@ -59,8 +59,9 @@ A collection is a set of encrypted records with server-assigned timestamps
 before it, even if the server clock goes backwards.
 
 - `GET /collections`: each collection's `last_modified`.
-- `GET /state` (CBOR): combines `collections`, `account` (keys/KDF parameters),
-  `devices`, and the account's current `epoch` into one full-sync request.
+- `GET /state` (CBOR): everything a full sync asks first, in one request:
+  `collections`, `account` (keys/KDF parameters), `devices`, the account's
+  current `epoch`, the `commands` waiting for this device and the `usage`.
 - `GET /collections/{name}?since=&after_id=&limit=`: records changed after a
   cursor, oldest first. The response has `records`, the collection's
   `last_modified`, `tombstones_purged_until` (the newest tombstone the server
@@ -132,7 +133,7 @@ in that pass as deleted.
 
 | Name | Record ID | Payload (JSON, then encrypted) |
 |---|---|---|
-| `tabs` | device ID | `{deviceId, deviceName, browser, updated, windows: [[{url, title, favIconUrl?, pinned}]]}`; expires after 21 days |
+| `tabs` | device ID | `{deviceId, deviceName, browser, updated, windows: [[{url, title, favIconUrl?, pinned}]]}`; expires after 21 days, and is uploaded again weekly if nothing changed |
 | `history` | HMAC of URL | `{url, title, visits: [ms, newest first, ≤20], deletedAt?}`, where `deletedAt` removes the visits from before it that aren't listed, and no visits means the page was deleted; expires a sync window after it was uploaded: `retention_days` (90 by default), at most 90 days from Chrome, which can't backdate visits |
 | `bookmarks` | GUID or root name | `{type: "folder", parentId, title, children}`, `{type: "bookmark", parentId, title, url}` or `{type: "separator", parentId}`; roots have `parentId: "places"` |
 

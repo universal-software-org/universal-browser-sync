@@ -110,7 +110,7 @@ describe('parseTabsRecord', () => {
 
 describe('TabsCollection', () => {
   function collection(tabs: RawTab[], deviceId = 'me') {
-    const state = { tabs, shared: true };
+    const state = { tabs, shared: true, now: 1234 };
     const c = new TabsCollection({
       deviceId,
       deviceName: `${deviceId}'s browser`,
@@ -120,7 +120,7 @@ describe('TabsCollection', () => {
         return state.shared;
       },
       lastUpload: memoryItem<string | null>(null),
-      now: () => 1234,
+      now: () => state.now,
     });
     return { c, state };
   }
@@ -135,6 +135,21 @@ describe('TabsCollection', () => {
 
     state.tabs = [...state.tabs, tab({ index: 1, url: 'https://b.example/' })];
     expect(await c.collectOutgoing()).toHaveLength(1);
+  });
+
+  it('uploads the same tabs again before the snapshot on the server expires', async () => {
+    const { c, state } = collection([tab({ url: 'https://a.example/' })]);
+    await c.onUploaded(await c.collectOutgoing());
+    const DAY = 24 * 3600 * 1000;
+    let uploads = 0;
+    for (let day = 1; day <= 42; day++) {
+      state.now = 1234 + day * DAY;
+      const again = await c.collectOutgoing();
+      await c.onUploaded(again);
+      uploads += again.length;
+      if (day === 20) expect(uploads).toBeGreaterThan(0);
+    }
+    expect(uploads).toBeLessThanOrEqual(6);
   });
 
   it('keeps the last snapshot while no browser window is open', async () => {

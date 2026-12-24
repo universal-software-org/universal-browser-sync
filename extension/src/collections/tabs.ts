@@ -55,6 +55,11 @@ export interface TabsDeps {
 export const TABS_SCHEMA = 1;
 /** Snapshots from devices that stop syncing expire after three weeks. */
 const TTL_SECS = 21 * 24 * 3600;
+/**
+ * An unchanged snapshot is uploaded again this often, well before it expires, so a browser left with
+ * the same tabs doesn't vanish from the others.
+ */
+const REFRESH_MS = 7 * 24 * 3600 * 1000;
 /** Stands in for a digest while the server's copy is uncertain, as when an answer is lost; no snapshot has this digest. */
 const UNCONFIRMED = 'deleting';
 /** Stays well under the server's 256 KiB record limit after encryption. */
@@ -90,7 +95,8 @@ export class TabsCollection implements Collection {
     if (!tabs.some((t) => !t.incognito)) return [];
     const windows = snapshotWindows(tabs);
     const last = await this.deps.lastUpload.getValue();
-    if ((await snapshotDigest(this.deps.deviceName, windows)) === last) return [];
+    const updated = (this.deps.now ?? Date.now)();
+    if ((await snapshotDigest(this.deps.deviceName, windows, updated)) === last) return [];
     // If the answer is lost the server may hold a snapshot this device never heard of, not the one it
     // last heard the server took: stopping sharing must still delete it, and tabs that go back to
     // the old snapshot must still replace it.
@@ -99,7 +105,7 @@ export class TabsCollection implements Collection {
       deviceId: this.deps.deviceId,
       deviceName: this.deps.deviceName,
       browser: this.deps.browser,
-      updated: (this.deps.now ?? Date.now)(),
+      updated,
       windows,
     };
     return [{ id: this.deps.deviceId, data: record, ttlSecs: TTL_SECS }];
@@ -112,13 +118,14 @@ export class TabsCollection implements Collection {
   async onUploaded(records: Outgoing[]): Promise<void> {
     const record = records[0]?.data as TabsRecord | null | undefined;
     if (record === null) await this.deps.lastUpload.setValue(null);
-    else if (record) await this.deps.lastUpload.setValue(await snapshotDigest(record.deviceName, record.windows));
+    else if (record)
+      await this.deps.lastUpload.setValue(await snapshotDigest(record.deviceName, record.windows, record.updated));
   }
 }
 
-/** Identifies a snapshot without keeping its URLs and titles on disk. */
-async function snapshotDigest(deviceName: string, windows: TabEntry[][]): Promise<string> {
-  return toBase64(await sha256(JSON.stringify([deviceName, windows])));
+/** Identifies a snapshot, and the week it was uploaded in, without keeping its URLs and titles on disk. */
+async function snapshotDigest(deviceName: string, windows: TabEntry[][], updated: number): Promise<string> {
+  return toBase64(await sha256(JSON.stringify([deviceName, windows, Math.floor(updated / REFRESH_MS)])));
 }
 
 /** Groups syncable, non-private tabs by window in tab order, dropping the

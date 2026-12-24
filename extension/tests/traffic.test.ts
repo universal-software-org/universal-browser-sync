@@ -1,0 +1,102 @@
+// What the background asks the server for, counted at `fetch` and `WebSocket`: a real controller
+// against the real server. None of these requests may come back unnoticed.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeBrowser } from 'wxt/testing/fake-browser';
+
+import { Controller } from '@/background/controller';
+import { accountItem } from '@/lib/page-state';
+import { collectionSettingsItem } from '@/lib/storage';
+import { sendTab } from '@/sync/commands';
+
+import { PASSPHRASE, addDevice, serverUrl, uniqueLogin } from './helpers';
+
+const fake = fakeBrowser as unknown as Record<string, unknown>;
+const tabs = fakeBrowser.tabs as unknown as Record<string, unknown>;
+/** Not implemented by the fake browser, and optional in the code. */
+const ABSENT = ['idle', 'bookmarks', 'history', 'contextMenus'] as const;
+const saved = Object.fromEntries(ABSENT.map((name) => [name, fake[name]]));
+const savedTabEvents = { onMoved: tabs.onMoved, onAttached: tabs.onAttached };
+const stops: Array<() => void> = [];
+
+/** Requests made since the last call, as "GET /v1/state". */
+function countRequests(): () => string[] {
+  const seen: string[] = [];
+  const real = globalThis.fetch;
+  vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    seen.push(`${(input instanceof Request ? input.method : init?.method) ?? 'GET'} ${url.pathname}`);
+    return real(input, init);
+  });
+  return () => seen.splice(0);
+}
+
+/** Waits until nothing has been requested for `ms`. */
+async function quiet(requests: () => string[], ms = 400): Promise<string[]> {
+  const all = requests();
+  for (;;) {
+    await new Promise((r) => setTimeout(r, ms));
+    const more = requests();
+    if (more.length === 0) return all;
+    all.push(...more);
+  }
+}
+
+function controller(): Controller {
+  const c = new Controller('firefox');
+  stops.push(() => (c as unknown as { push?: { stop(): void } }).push?.stop());
+  return c;
+}
+
+/** A signed-in browser with nothing left to sync, about to start its background again. */
+async function signedIn() {
+  const login = uniqueLogin();
+  const first = controller();
+  await first.account.signup({ serverUrl: serverUrl(), login, passphrase: PASSPHRASE, deviceName: 'Browser' });
+  await collectionSettingsItem.setValue({ tabs: true, history: false, bookmarks: false });
+  await (first as unknown as { syncer: { syncAll(): Promise<unknown> } }).syncer.syncAll();
+  return { login, deviceId: (await accountItem.getValue())!.deviceId };
+}
+
+describe('requests', () => {
+  beforeEach(() => {
+    for (const name of ABSENT) delete fake[name];
+    delete tabs.onMoved;
+    delete tabs.onAttached;
+    vi.spyOn(fakeBrowser.tabs, 'query').mockResolvedValue([
+      { windowId: 1, index: 0, url: 'https://a.example/', pinned: false, incognito: false },
+    ] as never);
+    for (const event of [fakeBrowser.permissions.onAdded, fakeBrowser.permissions.onRemoved]) {
+      vi.spyOn(event, 'addListener').mockImplementation(() => undefined);
+    }
+  });
+  afterEach(() => {
+    for (const stop of stops.splice(0)) stop();
+    Object.assign(fake, saved);
+    Object.assign(tabs, savedTabEvents);
+    vi.restoreAllMocks();
+  });
+
+  it('a start of the background, woken by its alarm, asks for the state once', async () => {
+    await signedIn();
+    const requests = countRequests();
+    controller().start();
+    await fakeBrowser.alarms.onAlarm.trigger({ name: 'ubs-periodic-sync', scheduledTime: Date.now() } as never);
+    expect(await quiet(requests)).toEqual(['GET /v1/state']);
+  });
+
+  it('a tab that was waiting is opened from the state, without fetching commands', async () => {
+    const { login, deviceId } = await signedIn();
+    const other = await addDevice({ login });
+    await sendTab(other.client, other.key, { deviceId: other.deviceId, deviceName: 'Other' }, deviceId, {
+      url: 'https://example.com/waiting',
+      title: 'Waiting',
+    });
+    vi.mocked(fakeBrowser.tabs.query).mockRestore();
+    const requests = countRequests();
+    controller().start();
+    const made = await quiet(requests);
+    expect(await fakeBrowser.tabs.query({ url: 'https://example.com/waiting' })).toHaveLength(1);
+    expect(made).not.toContain('GET /v1/commands');
+    expect(await other.client.commands()).toHaveLength(1); // the receipt
+  });
+});

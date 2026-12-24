@@ -1,5 +1,5 @@
 import { fakeBrowser } from 'wxt/testing/fake-browser';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ApiError, type StateResponse } from '@/api/client';
 import type { AccountManager } from '@/background/account';
@@ -31,6 +31,44 @@ function stubSyncer(client: Record<string, unknown>, key: unknown, deviceId = 'd
   return new Syncer(account, 'chrome');
 }
 
+/** Takes away the browser events the fake browser doesn't implement, all optional in the code. */
+function withoutUnimplementedEvents() {
+  const fake = fakeBrowser as unknown as Record<string, unknown>;
+  const tabs = fakeBrowser.tabs as unknown as Record<string, unknown>;
+  const saved = { bookmarks: fake.bookmarks, history: fake.history };
+  const savedTabs = { onMoved: tabs.onMoved, onAttached: tabs.onAttached };
+  for (const name of Object.keys(saved)) delete fake[name];
+  for (const name of Object.keys(savedTabs)) delete tabs[name];
+  vi.spyOn(fakeBrowser.permissions.onAdded, 'addListener').mockImplementation(() => undefined);
+  return {
+    restore() {
+      Object.assign(fake, saved);
+      Object.assign(tabs, savedTabs);
+    },
+  };
+}
+
+/** An empty account's `/v1/state`. */
+function serverState(epoch: string): StateResponse {
+  return {
+    collections: [],
+    account: {
+      login: 'a@example.com',
+      salt: '',
+      kdf: { alg: 'argon2id', m_cost: 65536, t_cost: 3, p_cost: 1 },
+      wrapped_ak: '',
+    },
+    devices: [],
+    epoch,
+    commands: [],
+    usage: { used_bytes: 0, quota_bytes: 1, denied_collections: [], retention_days: 90, max_file_bytes: 0 },
+  };
+}
+
+const oneTab = (title: string) => [
+  { windowId: 1, index: 0, url: 'https://a.example/', title, pinned: false, incognito: false },
+];
+
 describe('Syncer wire optimizations and update notices', () => {
   beforeEach(async () => {
     fakeBrowser.reset();
@@ -51,17 +89,7 @@ describe('Syncer wire optimizations and update notices', () => {
     const collections = vi.fn().mockResolvedValue([]);
     const state = vi.fn().mockImplementation(async (): Promise<StateResponse> => {
       if (!supportState) throw new ApiError(404, 'not_found', 'Not found');
-      return {
-        collections: [],
-        account: {
-          login: 'a@example.com',
-          salt: '',
-          kdf: { alg: 'argon2id', m_cost: 65536, t_cost: 3, p_cost: 1 },
-          wrapped_ak: '',
-        },
-        devices: [],
-        epoch: 'epoch-1',
-      };
+      return serverState('epoch-1');
     });
     const onState = vi.fn().mockResolvedValue(undefined);
     const afterSync = vi.fn().mockResolvedValue(undefined);
@@ -96,19 +124,7 @@ describe('Syncer wire optimizations and update notices', () => {
     const device = await signupDevice();
     fakeBrowser.tabs.query = vi.fn().mockResolvedValue([]);
     let epoch = 'epoch-1';
-    const state = vi.fn().mockImplementation(
-      async (): Promise<StateResponse> => ({
-        collections: [],
-        account: {
-          login: 'a@example.com',
-          salt: '',
-          kdf: { alg: 'argon2id', m_cost: 65536, t_cost: 3, p_cost: 1 },
-          wrapped_ak: '',
-        },
-        devices: [],
-        epoch,
-      }),
-    );
+    const state = vi.fn().mockImplementation(async (): Promise<StateResponse> => serverState(epoch));
     const syncer = stubSyncer({ state }, device.key, device.deviceId);
 
     // Upgraded install: had old cursors.tabs.epoch = 'epoch-0', no tabsEpochItem yet.
@@ -128,6 +144,66 @@ describe('Syncer wire optimizations and update notices', () => {
     await syncer.syncAll();
     expect(await lastTabsUploadItem.getValue()).toBeNull();
     expect(await tabsEpochItem.getValue()).toBe('epoch-2');
+  });
+});
+
+describe('requests a sync leaves out', () => {
+  beforeEach(async () => {
+    fakeBrowser.reset();
+    await collectionSettingsItem.setValue({ tabs: true, history: false, bookmarks: false });
+    await accountItem.setValue(null);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('keys and devices are not asked for again after a collection fails', async () => {
+    const device = await signupDevice();
+    fakeBrowser.tabs.query = vi.fn().mockResolvedValue(oneTab('A'));
+    const uploadRecords = vi.fn().mockRejectedValue(new ApiError(507, 'server_full', 'full'));
+    const afterSync = vi.fn().mockResolvedValue(undefined);
+    const syncer = stubSyncer({ state: async () => serverState('e'), uploadRecords }, device.key, device.deviceId);
+    Object.assign(syncer as unknown as Record<string, unknown>, { afterSync });
+    expect((await syncer.syncAll()).error).toBeTruthy();
+    expect(uploadRecords).toHaveBeenCalledOnce();
+    expect(afterSync).toHaveBeenCalledWith(true);
+  });
+
+  it('a page whose title keeps changing uploads a few times an hour, and a new page within seconds', async () => {
+    const device = await signupDevice();
+    let title = 'A';
+    fakeBrowser.tabs.query = vi.fn().mockImplementation(async () => oneTab(title));
+    const uploadRecords = vi.fn().mockResolvedValue({ modified: 1 });
+    const client = { state: async () => serverState('e'), usage: async () => serverState('e').usage, uploadRecords };
+    const syncer = stubSyncer(client, device.key, device.deviceId);
+    const updated: Array<(id: number, change: object) => void> = [];
+    vi.spyOn(fakeBrowser.tabs.onUpdated, 'addListener').mockImplementation((fn) => void updated.push(fn as never));
+    const absent = withoutUnimplementedEvents();
+    // Encryption and storage take real time, which the fake clock doesn't wait for.
+    const { setTimeout: realTimeout } = globalThis;
+    const settle = () => new Promise((resolve) => realTimeout(resolve, 100));
+    vi.useFakeTimers();
+    try {
+      syncer.start({});
+      await syncer.syncAll();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await settle();
+      uploadRecords.mockClear();
+      for (let second = 0; second < 3600; second += 10) {
+        title = `A (${second})`;
+        updated.forEach((fn) => fn(1, { title }));
+        await vi.advanceTimersByTimeAsync(10_000);
+      }
+      await settle();
+      expect(uploadRecords.mock.calls.length).toBeGreaterThan(0);
+      expect(uploadRecords.mock.calls.length).toBeLessThanOrEqual(6);
+      uploadRecords.mockClear();
+      title = 'B';
+      updated.forEach((fn) => fn(1, { url: 'https://b.example/' }));
+      await vi.advanceTimersByTimeAsync(6_000);
+      await settle();
+      expect(uploadRecords).toHaveBeenCalledOnce();
+    } finally {
+      absent.restore();
+    }
   });
 });
 

@@ -16,6 +16,19 @@ import { useApp } from '../context';
 import { saveToggle } from '../helpers';
 import { PassphraseStrength, checkNewPassphrase } from '../passphrase';
 
+let usageAsked: { at: number; answer: Promise<{ usedBytes: number; quotaBytes: number }> } | undefined;
+
+/** Storage used: asked once per page, and again when a sync has uploaded something. */
+function useUsage() {
+  const last = useStorageItem(lastSyncItem);
+  const at = last === undefined ? undefined : (last?.uploadedAt ?? 0);
+  return useAsync(async () => {
+    if (at === undefined) return undefined;
+    if (usageAsked?.at !== at) usageAsked = { at, answer: send('getUsage', {}) };
+    return usageAsked.answer;
+  }, [at]).value;
+}
+
 export function StaySignedIn(props: {
   status: SignedInStatus;
   onStatus: (status: SignedInStatus) => void;
@@ -162,8 +175,7 @@ export function ReceiveFiles() {
   const fromPage = !(
     useAsync(async () => !(await isFirefoxAndroid()) && (await knowsPermission('downloads'))).value ?? true
   );
-  const syncedAt = useStorageItem(lastSyncItem)?.at;
-  const usage = useAsync(() => send('getUsage', {}), [syncedAt]).value;
+  const usage = useUsage();
   const limit = fileLimit(maxFileBytes, usage);
 
   const toggle = async (box: HTMLInputElement) => {
@@ -291,9 +303,7 @@ export function ChangePassphrase({ login, serverUrl }: { login: string; serverUr
 }
 
 export function Usage() {
-  // Reloads after each sync, which is when the usage changes (a collection turned on uploads).
-  const syncedAt = useStorageItem(lastSyncItem)?.at;
-  const { value } = useAsync(() => send('getUsage', {}), [syncedAt]);
+  const value = useUsage();
   // Offline: not worth an error here.
   if (!value) return null;
   return <div class="muted">{`Storage: ${formatSize(value.usedBytes)} of ${formatSize(value.quotaBytes)} used`}</div>;

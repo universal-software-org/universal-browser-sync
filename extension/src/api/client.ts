@@ -35,6 +35,9 @@ export type StateResponse = {
   account: AccountKeys;
   devices: Device[];
   epoch: string;
+  /** Commands waiting for this device, oldest first. */
+  commands: Command[];
+  usage: Schemas['AccountUsage'];
 };
 export type AccountKeys = Schemas['AccountKeys'];
 export type NewPassphrase = Schemas['NewPassphrase'];
@@ -397,9 +400,9 @@ export class SyncClient {
     return this.unwrap(this.json.GET('/v1/collections'));
   }
 
-  /** Combined collections, account keys, devices, and sync epoch in one CBOR request. */
+  /** Everything a full sync asks before it moves records. */
   state(): Promise<StateResponse> {
-    return this.cbor('/state', {}, MAX_JSON_BYTES);
+    return this.cbor('/state', {}, MAX_COMMANDS_BYTES);
   }
 
   /** `meta`: base64 of the device's name and browser, sealed under the account key. */

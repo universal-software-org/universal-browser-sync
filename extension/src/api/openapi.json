@@ -1543,7 +1543,7 @@
         "tags": [
           "meta"
         ],
-        "summary": "Combined state snapshot: collections `last_modified`, account keys, devices,\nand sync epoch in a single request.",
+        "summary": "Combined state snapshot: collections `last_modified`, account keys, devices,\nsync epoch, waiting commands and usage in a single request.",
         "operationId": "get_state",
         "responses": {
           "200": {
@@ -2414,12 +2414,14 @@
       },
       "StateResponse": {
         "type": "object",
-        "description": "Combined state snapshot returned by `GET /v1/state` (CBOR).\nReplaces three separate full-sync requests (`collections`, `accounts/me`,\n`devices`) and carries the account's current sync epoch.",
+        "description": "Combined state snapshot returned by `GET /v1/state` (CBOR).\nEverything a full sync asks before it moves records, in one request.",
         "required": [
           "collections",
           "account",
           "devices",
-          "epoch"
+          "epoch",
+          "commands",
+          "usage"
         ],
         "properties": {
           "account": {
@@ -2431,6 +2433,13 @@
               "$ref": "#/components/schemas/CollectionInfo"
             }
           },
+          "commands": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Command"
+            },
+            "description": "Commands waiting for the calling device, oldest first, as `GET /v1/commands` lists them."
+          },
           "devices": {
             "type": "array",
             "items": {
@@ -2439,6 +2448,9 @@
           },
           "epoch": {
             "type": "string"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/AccountUsage"
           }
         }
       },

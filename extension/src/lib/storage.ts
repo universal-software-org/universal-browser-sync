@@ -31,6 +31,9 @@ export const cursorsItem = storage.defineItem<Record<string, Cursor>>('local:cur
 /** SHA-256 of the tabs snapshot last uploaded, to skip no-op uploads; null when none is on the server. */
 export const lastTabsUploadItem = storage.defineItem<string | null>('local:lastTabsUpload', { fallback: null });
 
+/** When the last full sync started, kept while the browser runs: its background may stop and start again. */
+export const lastFullSyncItem = storage.defineItem<number>('session:lastFullSync', { fallback: 0 });
+
 /** Last server epoch seen via `/v1/state`, used to detect backup restores for publish-only tabs. */
 export const tabsEpochItem = storage.defineItem<string | null>('local:tabsEpoch', { fallback: null });
 
@@ -99,6 +102,7 @@ export async function clearAccountData(): Promise<void> {
     lastSyncItem,
     lastTabsUploadItem,
     tabsEpochItem,
+    lastFullSyncItem,
     devicesItem,
     seenCommandsItem,
     sendQueueItem,

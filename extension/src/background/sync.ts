@@ -30,6 +30,7 @@ import {
   collectionSettingsItem,
   cursorsItem,
   historyImportedItem,
+  lastFullSyncItem,
   lastTabsUploadItem,
   saveAccountLimits,
   tabsEpochItem,
@@ -64,7 +65,18 @@ const FULL_SYNC_WHILE_PUSH_UP_MS = 14 * 60_000;
 /** Being unreachable longer than this counts as a problem, not a blip. */
 const OFFLINE_ERROR_AFTER_MS = 30 * 60_000;
 const TAB_CHANGE_DEBOUNCE_MS = 5_000;
-const TAB_TITLE_DEBOUNCE_MS = 60_000;
+/**
+ * Unread counts, timers and tickers change titles all day, and each upload costs as much as a real
+ * change, so a title alone waits for the next one, or this long.
+ */
+const TAB_TITLE_DEBOUNCE_MS = 10 * 60_000;
+/** A title this soon after a tab opened or went somewhere is the page's first, not a ticker. */
+const PAGE_LOAD_MS = 60_000;
+const PAGE_TITLE_DEBOUNCE_MS = 15_000;
+/** A sync also takes changes due this soon after, rather than making them wait for their own. */
+const TOGETHER_MS = 15_000;
+/** How long a starting background waits for the push channel, whose `ready` syncs, before it syncs without. */
+const START_SYNC_MS = 10_000;
 const HISTORY_CHANGE_DEBOUNCE_MS = 15_000;
 const BOOKMARK_CHANGE_DEBOUNCE_MS = 5_000;
 /** The server's Retry-After while an account is copied to another cell. */
@@ -75,7 +87,7 @@ const LIMITS_MAX_AGE_MS = 60 * 60_000;
 export interface SyncHooks {
   /** Runs immediately when `/v1/state` returns, before collections sync. */
   onState?: (state: StateResponse) => Promise<void>;
-  /** Runs after every full sync, successful or not. `usedState` is true when `/v1/state` already ran `onState`. */
+  /** Runs after every full sync, successful or not. `usedState` is true when `onState` already ran. */
   afterSync?: (usedState: boolean) => Promise<void>;
   /** Runs after every sync of only some collections, successful or not. */
   afterPartialSync?: () => Promise<void>;
@@ -86,14 +98,15 @@ export interface SyncHooks {
 export class Syncer {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private timerDue = Infinity;
-  /** The collections the pending timer will sync. */
-  private pending = new Set<string>();
+  /** The collections waiting to sync, and when each is due. */
+  private readonly pending = new Map<string, number>();
+  private lastPageLoad = 0;
+  /** Runs when the push channel did not come up after a start. */
+  private startTimer: ReturnType<typeof setTimeout> | undefined;
   private onState: (state: StateResponse) => Promise<void> = async () => undefined;
   private afterSync: (usedState: boolean) => Promise<void> = async () => undefined;
   private afterPartialSync: () => Promise<void> = async () => undefined;
   private pushConnected: () => boolean = () => false;
-  /** When the last full sync started; 0 after the background restarts. */
-  private lastFullSync = 0;
   /** In-flight `syncAll` run, so concurrent triggers take turns and queue at most one follow-up. */
   private fullSyncRun: Promise<LastSync> | undefined;
   private fullSyncAgain = false;
@@ -145,12 +158,14 @@ export class Syncer {
       if (!existing) void browser.alarms.create(PERIODIC_ALARM, { periodInMinutes: 5 });
     });
     browser.alarms.onAlarm.addListener((alarm) => {
-      if (alarm.name !== PERIODIC_ALARM) return;
-      if (this.pushConnected() && Date.now() - this.lastFullSync < FULL_SYNC_WHILE_PUSH_UP_MS) return;
-      void this.syncAll();
+      // An alarm that woke the background comes while the sync of its start is still to run.
+      if (alarm.name === PERIODIC_ALARM && this.startTimer === undefined) void this.periodicSync();
     });
 
-    const tabsChanged = () => this.schedule(TAB_CHANGE_DEBOUNCE_MS, 'tabs');
+    const tabsChanged = () => {
+      this.lastPageLoad = Date.now();
+      this.schedule(TAB_CHANGE_DEBOUNCE_MS, 'tabs');
+    };
     browser.tabs.onCreated.addListener(tabsChanged);
     browser.tabs.onRemoved.addListener(tabsChanged);
     // Not every mobile browser has these.
@@ -158,7 +173,10 @@ export class Syncer {
     browser.tabs.onAttached?.addListener(tabsChanged);
     browser.tabs.onUpdated.addListener((_id, change) => {
       if (change.url !== undefined || change.pinned !== undefined) tabsChanged();
-      else if (change.title !== undefined) this.schedule(TAB_TITLE_DEBOUNCE_MS, 'tabs');
+      else if (change.title !== undefined) {
+        const loading = Date.now() - this.lastPageLoad < PAGE_LOAD_MS;
+        this.schedule(loading ? PAGE_TITLE_DEBOUNCE_MS : TAB_TITLE_DEBOUNCE_MS, 'tabs');
+      }
     });
 
     // History and bookmarks are optional permissions, so their APIs may not exist
@@ -169,7 +187,12 @@ export class Syncer {
       this.watchBookmarks();
       this.watchHistory();
     });
-    void this.syncAll();
+    this.startTimer = setTimeout(() => void this.syncAll(), START_SYNC_MS);
+  }
+
+  private async periodicSync(): Promise<void> {
+    if (this.pushConnected() && Date.now() - (await lastFullSyncItem.getValue()) < FULL_SYNC_WHILE_PUSH_UP_MS) return;
+    await this.syncAll();
   }
 
   private watching = { bookmarks: false, history: false };
@@ -200,28 +223,36 @@ export class Syncer {
     if (await record()) this.schedule(HISTORY_CHANGE_DEBOUNCE_MS, 'history');
   }
 
-  /** Runs a debounced sync now, if one is waiting. For moments the browser may be about to stop. */
+  /** Runs the debounced syncs now, if any wait. For moments the browser may be about to stop. */
   flush(): void {
-    if (this.timer === undefined) return;
-    clearTimeout(this.timer);
-    this.runPending();
+    this.runPending(Infinity);
   }
 
-  /** Syncs `collection` after `ms`, together with whatever else is pending, unless due sooner. */
+  /** Syncs `collection` after `ms`, unless due sooner. */
   private schedule(ms: number, collection: string): void {
-    this.pending.add(collection);
-    const due = Date.now() + ms;
-    if (this.timer !== undefined && this.timerDue <= due) return;
-    clearTimeout(this.timer);
-    this.timerDue = due;
-    this.timer = setTimeout(() => this.runPending(), ms);
+    const due = Math.min(Date.now() + ms, this.pending.get(collection) ?? Infinity);
+    this.pending.set(collection, due);
+    this.arm();
   }
 
-  private runPending(): void {
+  /** Sets the timer for whichever waiting collection is due first. */
+  private arm(): void {
+    const next = Math.min(...this.pending.values());
+    if (this.timer !== undefined && this.timerDue <= next) return;
+    clearTimeout(this.timer);
     this.timer = undefined;
-    this.timerDue = Infinity;
-    const names = [...this.pending];
-    this.pending.clear();
+    if (next === Infinity) return;
+    this.timerDue = next;
+    this.timer = setTimeout(() => this.runPending(Date.now() + TOGETHER_MS), Math.max(0, next - Date.now()));
+  }
+
+  /** Syncs the waiting collections due before `until`. */
+  private runPending(until: number): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    const names = [...this.pending].filter(([, due]) => due <= until).map(([name]) => name);
+    for (const name of names) this.pending.delete(name);
+    this.arm();
     // These changes are local, so an upload can go first.
     if (names.length > 0) void this.syncSome(names, { uploadFirst: true });
   }
@@ -238,6 +269,8 @@ export class Syncer {
   /** Syncs every collection. Never throws; the outcome is recorded as LastSync.
    *  Concurrent calls take turns and queue at most one follow-up run. */
   syncAll(): Promise<LastSync> {
+    clearTimeout(this.startTimer);
+    this.startTimer = undefined;
     if (this.fullSyncRun) {
       this.fullSyncAgain = true;
       return this.fullSyncRun;
@@ -247,7 +280,7 @@ export class Syncer {
       try {
         do {
           this.fullSyncAgain = false;
-          this.lastFullSync = Date.now();
+          await lastFullSyncItem.setValue(Date.now());
           const res = await this.syncCollections(undefined, { checkFirst: true });
           outcome = res.outcome;
           await this.afterSync(res.usedState).catch((err: unknown) =>
@@ -318,19 +351,22 @@ export class Syncer {
   ): Promise<{ outcome: LastSync; usedState: boolean }> {
     let outcome: LastSync;
     let usedState = false;
+    const previous = await lastSyncItem.getValue();
     const freeLater: Array<{ free(): void }> = [];
     let token: string | undefined;
     try {
       const { account, key, client } = await this.account.requireUnlocked();
       token = account.deviceToken;
       const settings = await collectionSettingsItem.getValue();
-      const limits = await this.limits(client);
+      const server = options.checkFirst ? await this.readState(client) : undefined;
+      usedState = server?.state !== undefined;
+      const limits = server?.state ? await saveAccountLimits(server.state.usage) : await this.limits(client);
       const engine = new SyncEngine(client, key, storageCursorStore(cursorsItem));
       // Collections the account's limits deny are left alone; what they hold stays on the server.
       const wanted = (name: string) => (!only || only.has(name)) && !limits.deniedCollections.includes(name);
       const collections = await this.buildCollections({ account, key, settings, limits, wanted, freeLater });
-      usedState = await this.runCollections(engine, client, collections, limits, options);
-      outcome = { at: Date.now() };
+      const uploaded = await this.runCollections(engine, collections, limits, options, server?.collections);
+      outcome = { at: Date.now(), uploadedAt: uploaded > 0 ? Date.now() : previous?.uploadedAt };
       // Large first uploads are split across syncs.
       if (settings.history && wanted('history') && (await this.historyStore.countDirty()) > 0) {
         this.schedule(2_000, 'history');
@@ -409,62 +445,58 @@ export class Syncer {
     return collections;
   }
 
-  /** Syncs each collection in turn; one failing must not stop the others. Throws the first failure that ends the sync or is left over. */
+  /** Asks the server what changed, and passes on the keys, devices and commands that come with the answer. */
+  private async readState(
+    client: SyncClient,
+  ): Promise<{ state?: StateResponse; collections: StateResponse['collections'] }> {
+    let state: StateResponse;
+    try {
+      state = await client.state();
+    } catch (err) {
+      // A server without `/v1/state` only lists its collections, and needs an update.
+      if (!(err instanceof ApiError && err.status === 404)) throw err;
+      await updateNoticeItem.setValue('server');
+      return { collections: await client.collections() };
+    }
+    if ((await updateNoticeItem.getValue()) !== null) await updateNoticeItem.setValue(null);
+    // Apply keys and device list immediately, before collections sync, so a
+    // passphrase change made during the sync is never overwritten afterwards.
+    await this.onState(state).catch((err: unknown) => console.warn('[ubs] state hook failed', err));
+    // Tabs are only published, so a restored server shows here and not in a pull.
+    const known = (await tabsEpochItem.getValue()) ?? (await cursorsItem.getValue()).tabs?.epoch;
+    if (known !== undefined && known !== state.epoch) await lastTabsUploadItem.setValue(null);
+    if (known !== state.epoch || (await tabsEpochItem.getValue()) === null) await tabsEpochItem.setValue(state.epoch);
+    return { state, collections: state.collections };
+  }
+
+  /**
+   * Syncs each collection in turn; one failing must not stop the others. Throws the first failure
+   * that ends the sync or is left over. Returns how many records went up.
+   */
   private async runCollections(
     engine: SyncEngine,
-    client: SyncClient,
     collections: Collection[],
     limits: AccountLimits,
-    options: SyncOptions & { checkFirst?: boolean },
-  ): Promise<boolean> {
+    options: SyncOptions,
+    server?: StateResponse['collections'],
+  ): Promise<number> {
     // A collection is unchanged if the server's last-modified time is the one
     // our cursor already has; the engine then uploads first, and pulls only on
     // a conflict or if its last pull didn't finish.
-    let unchanged = (_name: string) => false;
-    let usedState = false;
-    if (options.checkFirst) {
-      let collectionList: Array<{ name: string; last_modified: number }>;
-      try {
-        const state = await client.state();
-        usedState = true;
-        if ((await updateNoticeItem.getValue()) !== null) await updateNoticeItem.setValue(null);
-        // Apply keys and device list immediately, before collections sync, so a
-        // passphrase change made during the sync is never overwritten afterwards.
-        await this.onState(state).catch((err: unknown) => console.warn('[ubs] state hook failed', err));
-        collectionList = state.collections;
-        // Detect backup-restore epoch changes for publish-only tabs without pulling it.
-        if (state.epoch) {
-          const prevEpoch = await tabsEpochItem.getValue();
-          const cursors = await cursorsItem.getValue();
-          const knownEpoch = prevEpoch ?? cursors.tabs?.epoch ?? null;
-          if (knownEpoch !== null && knownEpoch !== state.epoch) {
-            await lastTabsUploadItem.setValue(null);
-          }
-          if (prevEpoch !== state.epoch) {
-            await tabsEpochItem.setValue(state.epoch);
-          }
-        }
-      } catch (err) {
-        // Older /v1 servers without GET /v1/state fall back to GET /v1/collections and prompt an update.
-        if (err instanceof ApiError && err.status === 404) {
-          await updateNoticeItem.setValue('server');
-          collectionList = collections.length > 0 ? await client.collections() : [];
-        } else {
-          throw err;
-        }
-      }
-      const server = new Map(collectionList.map((c) => [c.name, c.last_modified]));
-      const cursors = await cursorsItem.getValue();
-      unchanged = (name) => (server.get(name) ?? 0) === (cursors[name]?.lastModified ?? -1);
-    }
+    const modified = new Map(server?.map((c) => [c.name, c.last_modified]));
+    const cursors = await cursorsItem.getValue();
+    const unchanged = (name: string) =>
+      server !== undefined && (modified.get(name) ?? 0) === (cursors[name]?.lastModified ?? -1);
+    let uploaded = 0;
     // One failing collection must not stop the others (e.g. history blocking bookmarks).
     let failure: unknown;
     for (const c of collections) {
       try {
-        await engine.sync(c, {
+        const result = await engine.sync(c, {
           uploadFirst: options.uploadFirst || unchanged(c.name),
           stillWanted: () => stillSwitchedOn(c.name),
         });
+        uploaded += result.uploaded;
       } catch (err) {
         if (isRevoked(err) || isMoved(err) || isMoving(err)) throw err;
         if (isCollectionDenied(err)) {
@@ -479,7 +511,7 @@ export class Syncer {
       }
     }
     if (failure) throw failure;
-    return usedState;
+    return uploaded;
   }
 
   /**

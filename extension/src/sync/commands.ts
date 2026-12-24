@@ -7,7 +7,7 @@
 // have handled so a replayed command does nothing. The Rust client
 // (`ubs_client::DeviceCommand`) produces the same format.
 import { TAB_TITLE_MAX } from '@/lib/limits';
-import type { Command } from '@/api/client';
+import { ApiError, type Command } from '@/api/client';
 import type { AccountKey } from '@/crypto';
 import { decodeJson, encodeJson } from '@/lib/bytes';
 import { isSyncableUrl } from '@/collections/tabs';
@@ -319,7 +319,10 @@ export class CommandProcessor {
           result.rejected += 1;
         }
         // Acknowledge everything handled, including rejects, so nothing loops forever.
-        await this.deps.api.ackCommand(c.id);
+        await this.deps.api.ackCommand(c.id).catch((err: unknown) => {
+          // Gone already: acknowledged by a run that read the same list.
+          if (!(err instanceof ApiError && err.status === 404)) throw err;
+        });
       }
     } finally {
       keys.free();

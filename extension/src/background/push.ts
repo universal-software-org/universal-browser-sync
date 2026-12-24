@@ -26,6 +26,13 @@ export interface PushOptions {
   /** Reconnect delays in ms, used in order; the last one repeats. */
   backoffMs?: number[];
   WebSocketImpl?: typeof WebSocket;
+  /**
+   * Called every `awakeMs` while connected, to do something the browser counts as activity.
+   * Firefox stops a background page 30 s after its last extension event or API call, whatever its
+   * WebSocket receives, and the connection with it.
+   */
+  keepAwake?: () => void;
+  awakeMs?: number;
 }
 
 // Mirrors `ubs_proto::close_code` (crates/ubs-proto); docs/protocol.md lists them.
@@ -43,6 +50,7 @@ interface ServerMessage {
 export class PushChannel {
   private ws: WebSocket | undefined;
   private pingTimer: ReturnType<typeof setInterval> | undefined;
+  private awakeTimer: ReturnType<typeof setInterval> | undefined;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private failures = 0;
   private stopped = true;
@@ -56,6 +64,8 @@ export class PushChannel {
   private readonly connectTimeoutMs: number;
   private readonly backoffMs: number[];
   private readonly WS: typeof WebSocket;
+  private readonly keepAwake: (() => void) | undefined;
+  private readonly awakeMs: number;
 
   constructor(
     readonly url: string,
@@ -68,6 +78,8 @@ export class PushChannel {
     this.connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
     this.backoffMs = options.backoffMs ?? [1_000, 2_000, 5_000, 10_000, 30_000, 60_000];
     this.WS = options.WebSocketImpl ?? WebSocket;
+    this.keepAwake = options.keepAwake;
+    this.awakeMs = options.awakeMs ?? 20_000;
   }
 
   /** Open, and the server has answered recently. */
@@ -90,7 +102,7 @@ export class PushChannel {
     this.stopped = true;
     clearTimeout(this.retryTimer);
     clearTimeout(this.connectTimer);
-    clearInterval(this.pingTimer);
+    this.stopPings();
     const ws = this.ws;
     this.ws = undefined;
     ws?.close(1000);
@@ -106,7 +118,7 @@ export class PushChannel {
     this.dropped ||= afterDrop;
     clearTimeout(this.retryTimer);
     clearTimeout(this.connectTimer);
-    clearInterval(this.pingTimer);
+    this.stopPings();
     const old = this.ws;
     this.ws = undefined; // so the old socket's close event is ignored
     old?.close(1000);
@@ -183,8 +195,14 @@ export class PushChannel {
     notify();
   }
 
-  private startPings(ws: WebSocket): void {
+  private stopPings(): void {
     clearInterval(this.pingTimer);
+    clearInterval(this.awakeTimer);
+  }
+
+  private startPings(ws: WebSocket): void {
+    this.stopPings();
+    if (this.keepAwake) this.awakeTimer = setInterval(this.keepAwake, this.awakeMs);
     this.pingTimer = setInterval(() => {
       // A socket can look open long after its network path is gone (until
       // TCP gives up); the server sends a 1-byte keepalive every 25s (and
@@ -197,7 +215,7 @@ export class PushChannel {
 
   private onClose(event: CloseEvent): void {
     clearTimeout(this.connectTimer);
-    clearInterval(this.pingTimer);
+    this.stopPings();
     this.ws = undefined;
     if (this.stopped) return;
     if (event.code === CLOSE_REVOKED) return this.stopThen(() => this.handlers.onRevoked());

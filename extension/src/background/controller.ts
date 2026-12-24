@@ -5,7 +5,7 @@ import { initCrypto } from '@/crypto';
 import { isAndroid } from '@/lib/platform';
 import { browser } from 'wxt/browser';
 
-import { ApiError, type StateResponse, isNetworkError, pushUrl } from '@/api/client';
+import { ApiError, type Command, type StateResponse, isNetworkError, pushUrl } from '@/api/client';
 import { isSyncableUrl } from '@/collections/tabs';
 import { UNNAMED_DEVICE, openDevices } from '@/lib/device-meta';
 import { coalesce } from '@/lib/coalesce';
@@ -52,7 +52,7 @@ import { ShareHistory } from '@/sync/share-history';
 import { AccountManager, type BrowserName, NotUnlockedError } from './account';
 import { BrowseCache } from './browse';
 import { JoinFlow, OfferFlow } from './pairing';
-import { PushChannel } from './push';
+import { PushChannel, type PushHandlers } from './push';
 import { canDownload, saveReceivedFile } from './downloads';
 import { showSharedPage } from './pages';
 import { checkServer } from './server';
@@ -94,6 +94,8 @@ export class Controller {
   private readonly cancelled = new Set<string>();
   /** What this device sent and received. */
   private readonly history = new ShareHistory(shareHistoryItem, waitingFilesItem);
+  /** Commands the server's state just listed, for the next run to handle without asking again. */
+  private listed: Command[] | undefined;
   private offer: OfferFlow | undefined;
   private joining:
     | { flow: JoinFlow; serverUrl: string; deviceName: string; replaceLocal: boolean; accepted: boolean }
@@ -116,7 +118,11 @@ export class Controller {
       .then(() => this.pruneOutbox())
       .catch((err: unknown) => console.warn('[ubs] could not restore waiting files', err));
     this.syncer.start({
-      onState: (state) => this.refreshDevices(state),
+      onState: async (state) => {
+        await this.refreshDevices(state);
+        this.listed = state.commands;
+        void this.processCommands();
+      },
       afterSync: (usedState) => this.afterSync(usedState),
       afterPartialSync: () => this.afterPartialSync(),
       pushConnected: () => this.push?.connected ?? false,
@@ -709,11 +715,13 @@ export class Controller {
   private async afterSync(usedState = false): Promise<void> {
     await this.updateBadge();
     if (!(await accountItem.getValue())) return this.afterSignOut();
-    if (!usedState) await this.refreshDevices();
+    if (!usedState) {
+      await this.refreshDevices();
+      // The state would have brought them; without a push channel, this is how send-tab commands arrive.
+      await this.processCommands();
+    }
     await this.flushSendQueue();
     await this.resumeFileSends();
-    // Without a working push channel, the periodic sync is also how send-tab commands arrive.
-    await this.processCommands();
     await this.forgetSavedFiles().catch((err: unknown) => console.warn('[ubs] could not clear saved files', err));
   }
 
@@ -812,10 +820,13 @@ export class Controller {
       return;
     }
     await initCrypto(); // pushUrl reads the token's cell
+    // A phone's battery is worth more than sent tabs arriving at once: there the background may sleep.
+    const stayAwake = this.browserName === 'firefox' && !(await isAndroid());
+    // Nothing may wait between here and the new channel, or two calls could each open one.
     const url = pushUrl(account.serverUrl, account.deviceToken);
     if (this.push?.url === url && this.push.token === account.deviceToken) return;
     this.push?.stop();
-    this.push = new PushChannel(url, account.deviceToken, {
+    const handlers: PushHandlers = {
       // The full sync also processes commands.
       onReady: ({ afterDrop }) => {
         const delay = afterDrop ? Math.random() * CATCH_UP_SPREAD_MS : 0;
@@ -841,7 +852,9 @@ export class Controller {
       onCommand: () => void this.processCommands(),
       onRevoked: () => void this.account.revoked(account.deviceToken),
       onMoved: (cell) => void this.account.moved(account.deviceToken, cell),
-    });
+    };
+    const keepAwake = stayAwake ? () => void browser.runtime.getPlatformInfo() : undefined;
+    this.push = new PushChannel(url, account.deviceToken, handlers, { keepAwake });
     this.push.start();
   }
 
@@ -855,8 +868,14 @@ export class Controller {
   private async processCommandsOnce(): Promise<void> {
     try {
       const { account, key, client } = await this.account.requireUnlocked();
+      const listed = this.listed;
+      this.listed = undefined;
       await new CommandProcessor({
-        api: client,
+        api: {
+          sendCommand: (target, payload) => client.sendCommand(target, payload),
+          commands: () => (listed ? Promise.resolve(listed) : client.commands()),
+          ackCommand: (id) => client.ackCommand(id),
+        },
         key,
         deviceId: account.deviceId,
         seen: seenCommandsItem,
