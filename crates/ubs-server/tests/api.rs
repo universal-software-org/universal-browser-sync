@@ -2072,6 +2072,14 @@ async fn commands(dbs: &Databases) {
     );
     assert_eq!(inbox[0].payload, b"encrypted open-tab");
 
+    // The state a full sync asks for carries them too, with the account's usage and limits.
+    let state = b.client.state().await.unwrap();
+    assert_eq!(state.commands, inbox);
+    assert!(a.client.state().await.unwrap().commands.is_empty());
+    let usage = b.client.usage().await.unwrap();
+    assert!(usage.quota_bytes > 0);
+    assert_eq!(state.usage, usage);
+
     // Only the target can acknowledge.
     assert_eq!(
         a.client.ack_command(&sent.id).await.err().unwrap().code(),

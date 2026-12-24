@@ -265,14 +265,21 @@ pub async fn usage(
     State(state): State<AppState>,
     auth: DeviceAuth,
 ) -> ApiResult<Json<ubs_proto::AccountUsage>> {
-    let (used_bytes, limits) = state.store.usage(auth.account_id).await?;
-    Ok(Json(ubs_proto::AccountUsage {
+    account_usage(&state, auth.account_id).await.map(Json)
+}
+
+pub(super) async fn account_usage(
+    state: &AppState,
+    account_id: Uuid,
+) -> ApiResult<ubs_proto::AccountUsage> {
+    let (used_bytes, limits) = state.store.usage(account_id).await?;
+    Ok(ubs_proto::AccountUsage {
         used_bytes,
         quota_bytes: limits.quota_bytes,
         denied_collections: limits.denied_collections,
         retention_days: limits.retention_days,
         max_file_bytes: limits.max_file_bytes,
-    }))
+    })
 }
 
 /// Checks the account's current auth key, counting failures against the

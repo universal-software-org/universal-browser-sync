@@ -47,15 +47,15 @@ pub async fn info(
 }
 
 /// Combined state snapshot: collections `last_modified`, account keys, devices,
-/// and sync epoch in a single request.
+/// sync epoch, waiting commands and usage in a single request.
 #[utoipa::path(get, path = "/state", operation_id = "get_state", tag = "meta", security(("device_token" = [])),
     responses((status = 200, body = ubs_proto::StateResponse, content_type = "application/cbor")))]
 pub async fn state(
     axum::extract::State(state): axum::extract::State<AppState>,
     auth: crate::auth::DeviceAuth,
 ) -> crate::error::ApiResult<crate::cbor::Cbor<ubs_proto::StateResponse>> {
-    use crate::store::{AccountStore, DeviceStore, RecordStore};
-    let (collections, account, devices, epoch_read) = tokio::try_join!(
+    use crate::store::{AccountStore, CommandStore, DeviceStore, RecordStore};
+    let (collections, account, devices, epoch_read, commands, usage) = tokio::try_join!(
         state.store.list_collections(auth.account_id),
         state.store.account_keys(auth.account_id),
         state.store.list_devices(auth.account_id, auth.device_id),
@@ -67,12 +67,16 @@ pub async fn state(
             ubs_proto::RecordOrder::Asc,
             1,
         ),
+        state.store.list_commands(auth.device_id),
+        accounts::account_usage(&state, auth.account_id),
     )?;
     Ok(crate::cbor::Cbor(ubs_proto::StateResponse {
         collections,
         account,
         devices,
         epoch: epoch_read.epoch,
+        commands,
+        usage,
     }))
 }
 

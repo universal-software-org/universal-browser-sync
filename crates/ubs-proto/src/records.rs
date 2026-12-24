@@ -107,8 +107,7 @@ pub struct CollectionInfo {
 }
 
 /// Combined state snapshot returned by `GET /v1/state` (CBOR).
-/// Replaces three separate full-sync requests (`collections`, `accounts/me`,
-/// `devices`) and carries the account's current sync epoch.
+/// Everything a full sync asks before it moves records, in one request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct StateResponse {
@@ -116,6 +115,9 @@ pub struct StateResponse {
     pub account: crate::AccountKeys,
     pub devices: Vec<crate::Device>,
     pub epoch: String,
+    /// Commands waiting for the calling device, oldest first, as `GET /v1/commands` lists them.
+    pub commands: Vec<Command>,
+    pub usage: crate::AccountUsage,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
