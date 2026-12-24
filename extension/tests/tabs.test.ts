@@ -214,6 +214,16 @@ describe('TabsCollection', () => {
     expect(await c.collectOutgoing()).toHaveLength(1);
   });
 
+  it('builds no change on a snapshot that a deletion with a lost answer removed', async () => {
+    const { c, state } = collection([tab({ url: 'https://a.example/' })]);
+    await c.collectOutgoing();
+    await c.onUploaded();
+    state.shared = false;
+    await c.collectOutgoing(); // reached the server; onUploaded never ran
+    state.shared = true;
+    expect((await c.collectOutgoing())[0]!.id).toBe('me');
+  });
+
   it('uploads again when tabs return to what was last confirmed after an upload whose answer was lost', async () => {
     const { c, state } = collection([tab({ url: 'https://a.example/' })]);
     await c.collectOutgoing();

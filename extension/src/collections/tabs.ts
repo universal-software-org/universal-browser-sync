@@ -115,6 +115,8 @@ export class TabsCollection implements Collection {
       // If the deletion's answer is lost, the snapshot may be gone while the old digest still stands:
       // sharing again must not take the unchanged snapshot for one the server already has.
       await this.deps.lastUpload.setValue(UNCONFIRMED);
+      // Nor may a change build on it.
+      await this.deps.chain.setValue(null);
       this.sent = undefined;
       const changes = await this.deps.changeRecords.getValue();
       const ids = Array.from({ length: changes }, (_, i) => changeId(this.deps.deviceId, i + 1));

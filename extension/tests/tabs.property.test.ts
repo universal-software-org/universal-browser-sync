@@ -141,12 +141,21 @@ describe('tab snapshots, property tests', () => {
       }),
     },
   );
+  // Random plans rarely switch sharing off and on again around a failed upload, with nothing in between.
+  const toggled = fc.constantFrom<Fate>('down', 'lost').map((fate): Step[] => [
+    { do: 'share', on: false },
+    { do: 'sync', fate },
+    { do: 'share', on: true },
+  ]);
+  const plans = fc
+    .array(fc.oneof({ weight: 12, arbitrary: step.map((s) => [s]) }, toggled), { maxLength: 24 })
+    .map((parts) => parts.flat());
 
   it('show another device what this one has open, however uploads fail', async () => {
     // Across all runs, so a generator that never reaches the hard cases can't pass.
     const reached = { shown: 0, hidden: 0, lost: 0, changes: 0, lostChanges: 0 };
     await fc.assert(
-      fc.asyncProperty(fc.array(step, { maxLength: 24 }), async (plan) => {
+      fc.asyncProperty(plans, async (plan) => {
         const a = await signupDevice();
         const b = await addDevice(a);
         const state = { tabs: MANY, shared: true };

@@ -4,6 +4,7 @@
 // with the native client through the real server.
 import { type BrowserContext, chromium, expect, test } from '@playwright/test';
 import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { type AddressInfo, type Socket, createConnection, createServer as createTcpServer } from 'node:net';
@@ -383,8 +384,9 @@ test('the storage line updates after a sync, without a reload', async () => {
 
   // A settings tab nobody is looking at doesn't ask.
   await visibility('hidden');
-  // Another device uploads ~20 KiB; the push makes this one sync, and the line follows.
-  const title = 'x'.repeat(20_000);
+  // Another device uploads ~20 KiB (random, so it doesn't compress); the push makes this one
+  // sync, and the line follows.
+  const title = randomBytes(15_000).toString('base64');
   ubs(
     session,
     'put',
