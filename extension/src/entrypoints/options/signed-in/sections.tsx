@@ -9,7 +9,7 @@ import { historyWindowMs } from '@/collections/history';
 import { accountLimitsItem, lastSyncItem, receiveFilesItem } from '@/lib/page-state';
 import type { CollectionSettings } from '@/lib/storage';
 import { Form } from '@/ui/components';
-import { errorMessage, useAsync, useBusy, useStorageItem } from '@/ui/hooks';
+import { errorMessage, useAsync, useBusy, useStorageItem, useWhileVisible } from '@/ui/hooks';
 import { fileLimit, formatSize } from '@/ui/size';
 
 import { useApp } from '../context';
@@ -18,10 +18,10 @@ import { PassphraseStrength, checkNewPassphrase } from '../passphrase';
 
 let usageAsked: { at: number; answer: Promise<{ usedBytes: number; quotaBytes: number }> } | undefined;
 
-/** Storage used: asked once per page, and again when a sync has uploaded something. */
+/** Storage used: asked once per page, and again when a sync has uploaded something and the page is looked at. */
 function useUsage() {
   const last = useStorageItem(lastSyncItem);
-  const at = last === undefined ? undefined : (last?.uploadedAt ?? 0);
+  const at = useWhileVisible(last === undefined ? undefined : (last?.uploadedAt ?? 0));
   return useAsync(async () => {
     if (at === undefined) return undefined;
     if (usageAsked?.at !== at) usageAsked = { at, answer: send('getUsage', {}) };

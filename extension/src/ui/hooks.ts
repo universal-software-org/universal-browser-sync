@@ -116,3 +116,16 @@ export function useStorageItem<T>(item: Watchable<T>, initial?: T): T | undefine
   }, [item]);
   return value;
 }
+
+/** `value` as it was when the page was last looked at, for what costs a request to follow. */
+export function useWhileVisible<T>(value: T): T {
+  const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
+  const shown = useRef(value);
+  useEffect(() => {
+    const update = () => setVisible(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', update);
+    return () => document.removeEventListener('visibilitychange', update);
+  }, []);
+  if (visible) shown.current = value;
+  return shown.current;
+}

@@ -373,8 +373,16 @@ test('the storage line updates after a sync, without a reload', async () => {
   await options.goto(`${extensionUrl}/options.html`);
   const usage = options.getByText(/^Storage: \d+ KiB of \d+ (MiB|GiB) used$/);
   await expect(usage).toBeVisible({ timeout: 15_000 });
-  const before = Number((await usage.textContent())!.match(/\d+/)![0]);
+  const shown = async () => Number((await usage.textContent())!.match(/\d+/)![0]);
+  const before = await shown();
+  const visibility = (state: string) =>
+    options.evaluate((state) => {
+      Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, state);
 
+  // A settings tab nobody is looking at doesn't ask.
+  await visibility('hidden');
   // Another device uploads ~20 KiB; the push makes this one sync, and the line follows.
   const title = 'x'.repeat(20_000);
   ubs(
@@ -386,8 +394,14 @@ test('the storage line updates after a sync, without a reload', async () => {
     '--raw-id',
   );
   await expect
-    .poll(async () => Number((await usage.textContent())!.match(/\d+/)![0]), { timeout: 15_000 })
-    .toBeGreaterThanOrEqual(before + 15);
+    .poll(() => options.evaluate(() => chrome.bookmarks.search({ url: 'https://example.org/big' })), {
+      timeout: 15_000,
+    })
+    .toHaveLength(1);
+  await options.waitForTimeout(1_000);
+  expect(await shown()).toBe(before);
+  await visibility('visible');
+  await expect.poll(shown, { timeout: 15_000 }).toBeGreaterThanOrEqual(before + 15);
 });
 
 test('a collection the account may not grow is shown switched off, and files capped by its storage', async () => {
