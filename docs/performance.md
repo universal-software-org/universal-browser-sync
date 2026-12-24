@@ -272,7 +272,7 @@ In the reconnect storm (20,000 browsers), `lean` was back in sync 99% after
 It made 6,502 pulls instead of 68,458, and request p99 during the storm was
 2.0 s instead of 3.7 s.
 
-**`v1-opt`** (December 2026, current):
+**`v1-opt`** (December 2026):
 
 - `tabs` is publish-only: `TabsCollection.applyIncoming()` was a no-op (the
   Open Tabs view fetches peers on demand), so peers now ignore
@@ -311,6 +311,63 @@ Compressing tabs before encryption was ruled out (a CRIME attack against the
 bytes by ~2.3x over `lean` — reaching 7–10x fewer operations requires holding
 uploads for ~4 minutes, which trades away freshness if a device sleeps
 abruptly.
+
+**`tunnel`** (24 December 2026, current):
+
+- API requests go over the push channel while it is up, so a browser keeps one
+  connection and makes no HTTP requests; the channel's `ready` brings the state;
+- a small change, or a command, comes with the news of it, so other devices
+  don't fetch it;
+- a tab change uploads a small record instead of every tab, up to 64 of them
+  before the next full snapshot;
+- a page visit uploads its tabs and history in one request and one transaction;
+- while the channel is up, a full sync runs once an hour, or after 15 minutes if
+  something failed or waits to be sent;
+- Firefox's background page is kept awake on desktop, so its channel stays up.
+
+Three alternating rounds against `v1-opt` (5,000 users, 10,000 browsers, normal
+speed, held 120 s, tab snapshots of 24 KiB for both, 0 errors in every run),
+medians:
+
+| metric | `v1-opt` | `tunnel` | change |
+|---|---|---|---|
+| requests / user-hour | 279.7 | 156.3 | −44% |
+| of them over HTTP (per second, all users) | 388 | 6 (files) | −98% |
+| sync KiB / user-hour | 1,617 | 176 | −89% (9.2x) |
+| server CPU (cores) | 0.40 | 0.23 | −43% |
+| server memory (MiB) | 231 | 265 | +15% |
+| database (MiB) | 520 | 370 | −29% |
+| upload p99 | 15.2 ms | 13.7 ms | same, within noise |
+| push delivery p99 | 15.0 ms | 13.7 ms | same, within noise |
+
+In the simulation tabs and history change independently, so few uploads are
+joined; a real page visit changes both.
+
+### In real browsers
+
+`npm run traffic` in `extension/` runs Chromium and Firefox behind a proxy that
+counts every request, connection and byte, headers and keepalives included, but
+not TLS and TCP/IP. Before (`efa00064`) and after:
+
+| | before | after |
+|---|---|---|
+| Firefox idle | 55 requests and 11 new channels an hour, up 9% of the time | 1 message in 65 min on the same channel, up 100%, 3 KiB |
+| Chromium idle | 0 requests in 11 min | 1 message in 65 min on the same channel, up 100%, 1.8 KiB |
+| 10 page visits, 1 tab open: Firefox | 55 requests, 70 KiB | 10 messages, 12 KiB |
+| 10 page visits, 1 tab open: Chromium | 20 requests, 27 KiB | 10 messages, 12 KiB |
+| 10 page visits, 100 tabs open: Firefox | 45 requests, 202 KiB | 10 messages, 9.6 KiB |
+| 10 page visits, 100 tabs open: Chromium | 20 requests, 172 KiB | 10 messages, 9.4 KiB |
+| 5 history changes elsewhere: Chromium | 5 requests, 6.3 KiB | 0 requests, 2.7 KiB |
+| 5 history changes elsewhere: Firefox | none arrived within 100 s | 0 requests, 2.7 KiB |
+| tab sent to an idle Firefox opens after | 235 s | 0.05 s |
+
+"Messages" are API requests on the open channel; none went over HTTP.
+
+What is left of a page visit is 885 bytes up and 74 down. 594 of them are its two
+records, encrypted and padded to 256 bytes so that their size doesn't give the
+page away; most of the rest is record IDs and field names. An idle browser is
+down to one 1-byte keepalive every 45 s, which stops proxies from dropping the
+connection, and one 1.5 KB state check an hour.
 
 ## What limits one server
 
