@@ -9,7 +9,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { loadTabs } from '@/background/browse';
-import { type RawTab, TabsCollection, isSyncableUrl, snapshotWindows } from '@/collections/tabs';
+import { type RawTab, type TabsChain, TabsCollection, isSyncableUrl, snapshotWindows } from '@/collections/tabs';
 import { SyncEngine } from '@/sync/engine';
 import type { RecordApi } from '@/sync/engine';
 
@@ -38,6 +38,22 @@ const rawTab: fc.Arbitrary<RawTab> = fc.record({
   incognito: fc.boolean(),
   lastAccessed: fc.option(fc.nat(), { nil: undefined }),
 });
+
+const MANY: RawTab[] = Array.from({ length: 30 }, (_, index) => ({
+  windowId: 1 + (index % 3),
+  index,
+  url: `https://site-${index}.example/some/page`,
+  title: `The title of page ${index}`,
+  pinned: false,
+  incognito: false,
+}));
+
+/** `tabs` with the one at `at` replaced, or closed. */
+function edited(tabs: RawTab[], at: number, tab: RawTab | null): RawTab[] {
+  const next = [...tabs];
+  next.splice(at, 1, ...(tab ? [tab] : []));
+  return next;
+}
 
 describe('tab snapshots, property tests', () => {
   it('keep to the size limit, and carry only safe tabs that are not private', () => {
@@ -96,28 +112,53 @@ describe('tab snapshots, property tests', () => {
   });
 
   type Fate = 'pass' | 'down' | 'lost';
-  type Step = { do: 'tabs'; tabs: RawTab[] } | { do: 'share'; on: boolean } | { do: 'sync'; fate: Fate };
+  /** `edit` changes one of many tabs, as people do; `restart` is the browser starting again. */
+  type Step =
+    | { do: 'tabs'; tabs: RawTab[] }
+    | { do: 'edit'; at: number; tab: RawTab | null }
+    | { do: 'restart' }
+    | { do: 'share'; on: boolean }
+    | { do: 'sync'; fate: Fate };
   const step: fc.Arbitrary<Step> = fc.oneof(
     fc.record({ do: fc.constant('tabs' as const), tabs: fc.array(rawTab, { maxLength: 6 }) }),
-    fc.record({ do: fc.constant('share' as const), on: fc.boolean() }),
-    fc.record({ do: fc.constant('sync' as const), fate: fc.constantFrom<Fate>('pass', 'pass', 'down', 'lost') }),
+    {
+      weight: 6,
+      arbitrary: fc.record({
+        do: fc.constant('edit' as const),
+        at: fc.nat({ max: 40 }),
+        tab: fc.option(rawTab, { nil: null }),
+      }),
+    },
+    fc.record({ do: fc.constant('restart' as const) }),
+    { weight: 2, arbitrary: fc.record({ do: fc.constant('share' as const), on: fc.boolean() }) },
+    {
+      weight: 8,
+      arbitrary: fc.record({
+        do: fc.constant('sync' as const),
+        fate: fc.constantFrom<Fate>('pass', 'pass', 'down', 'lost'),
+      }),
+    },
   );
 
   it('show another device what this one has open, however uploads fail', async () => {
     // Across all runs, so a generator that never reaches the hard cases can't pass.
-    const reached = { shown: 0, hidden: 0, lost: 0 };
+    const reached = { shown: 0, hidden: 0, lost: 0, changes: 0, lostChanges: 0 };
     await fc.assert(
-      fc.asyncProperty(fc.array(step, { maxLength: 14 }), async (plan) => {
+      fc.asyncProperty(fc.array(step, { maxLength: 24 }), async (plan) => {
         const a = await signupDevice();
         const b = await addDevice(a);
-        const state = { tabs: [] as RawTab[], shared: true };
+        const state = { tabs: MANY, shared: true };
+        const chain = memoryItem<TabsChain | null>(null);
         let fate: Fate = 'pass';
         const api: RecordApi = {
           getRecords: (c, q) => a.client.getRecords(c, q),
           uploadRecords: async (c, records, since) => {
             if (fate === 'down') throw new TypeError('Failed to fetch');
+            const change = records.length === 1 && records[0]!.id.includes('.');
+            if (change) reached.changes++;
             const result = await a.client.uploadRecords(c, records, since);
             if (fate === 'lost') {
+              if (change) reached.lostChanges++;
               reached.lost++; // the server has it, and the device was told it failed
               throw new TypeError('Failed to fetch');
             }
@@ -133,10 +174,14 @@ describe('tab snapshots, property tests', () => {
             return state.shared;
           },
           lastUpload: memoryItem<string | null>(null),
+          chain,
+          changeRecords: memoryItem(0),
         });
         const engine = new SyncEngine(api, a.key, memoryCursors(), {}, 'a');
         for (const s of plan) {
           if (s.do === 'tabs') state.tabs = s.tabs;
+          else if (s.do === 'restart') await chain.setValue(null);
+          else if (s.do === 'edit') state.tabs = edited(state.tabs, s.at, s.tab);
           else if (s.do === 'share') state.shared = s.on;
           else {
             fate = s.fate;
@@ -157,6 +202,10 @@ describe('tab snapshots, property tests', () => {
             snapshotWindows(state.tabs).map((w) => w.map((t) => expect.objectContaining(t))),
           );
         }
+        if (!state.shared) {
+          const left = (await b.client.getRecords('tabs', { limit: 1000 })).records.filter((r) => !r.deleted);
+          expect(left).toEqual([]);
+        }
         // Settled: nothing more to say.
         expect(await collection.collectOutgoing()).toEqual([]);
       }),
@@ -166,6 +215,8 @@ describe('tab snapshots, property tests', () => {
       expect(reached.shown).toBeGreaterThan(0);
       expect(reached.hidden).toBeGreaterThan(0);
       expect(reached.lost).toBeGreaterThan(0);
+      expect(reached.changes).toBeGreaterThan(0);
+      expect(reached.lostChanges).toBeGreaterThan(0);
     }
   }, 600_000);
 });

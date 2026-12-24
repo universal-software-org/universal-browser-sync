@@ -1,11 +1,15 @@
-// Open tabs: each device publishes one record (ID = its device ID) holding a
-// snapshot of its windows. Syncing only uploads this device's snapshot; the
+// Open tabs: each device publishes a snapshot of its windows (ID = its device ID), then a small
+// record per change (`<device ID>.<n>`, n from 1, see tabs-delta.ts) until those add up and a new snapshot
+// takes over. A change names its snapshot, so the leftovers of an older
+// snapshot are ignored, and their records reused. Syncing only uploads this device's tabs; the
 // Open tabs view fetches the others' when it opens (see background/browse.ts),
 // so it works even where tabs sync is off. Turning tabs sync off deletes this
 // device's snapshot from the server. Tabs are never mirrored into local windows.
 import { TAB_FAVICON_URL_MAX, TAB_TITLE_MAX, TAB_URL_MAX } from '@/lib/limits';
 import { sha256, toBase64 } from '@/lib/bytes';
 import type { Collection, Outgoing } from '@/sync/engine';
+
+import { type TabsDelta, applyDelta, diffWindows, parseDelta } from './tabs-delta';
 
 export interface TabEntry {
   url: string;
@@ -20,6 +24,19 @@ export interface TabsRecord {
   browser: string;
   /** Milliseconds since the epoch when the snapshot was taken. */
   updated: number;
+  windows: TabEntry[][];
+}
+
+/** What the server holds of this device: a snapshot and the changes after it. */
+export interface TabsChain {
+  base: string;
+  /** Changes uploaded since the snapshot. */
+  seq: number;
+  /** JSON sizes: of the snapshot, and of the changes together. */
+  baseSize: number;
+  changesSize: number;
+  deviceName: string;
+  week: number;
   windows: TabEntry[][];
 }
 
@@ -49,6 +66,10 @@ export interface TabsDeps {
   /** Off: delete this device's snapshot from the server instead of uploading one. */
   shared: boolean;
   lastUpload: Item<string | null>;
+  /** Holds addresses and titles, so it must be kept in memory only. Lost: the next upload is a snapshot. */
+  chain: Item<TabsChain | null>;
+  /** How many change records the server may hold, to delete them all when sharing stops. */
+  changeRecords: Item<number>;
   now?(): number;
 }
 
@@ -62,6 +83,10 @@ const TTL_SECS = 21 * 24 * 3600;
 const REFRESH_MS = 7 * 24 * 3600 * 1000;
 /** Stands in for a digest while the server's copy is uncertain, as when an answer is lost; no snapshot has this digest. */
 const UNCONFIRMED = 'deleting';
+/** After this many changes comes a new snapshot. */
+export const MAX_CHANGES = 64;
+/** As it does once they add up to this many times the snapshot: whoever looks at the tabs downloads both. */
+const MAX_CHANGES_SIZE = 2;
 /** Stays well under the server's 256 KiB record limit after encryption. */
 const MAX_SNAPSHOT_BYTES = 200 * 1024;
 
@@ -75,6 +100,9 @@ export class TabsCollection implements Collection {
   readonly schema = TABS_SCHEMA;
   readonly publishOnly = true;
 
+  /** What `lastUpload` and `chain` become once the server has what `collectOutgoing` returned. */
+  private sent: { digest: string; chain: TabsChain } | undefined;
+
   constructor(private readonly deps: TabsDeps) {}
 
   /** Other devices' snapshots are fetched by the Open tabs view, not kept here. */
@@ -87,7 +115,10 @@ export class TabsCollection implements Collection {
       // If the deletion's answer is lost, the snapshot may be gone while the old digest still stands:
       // sharing again must not take the unchanged snapshot for one the server already has.
       await this.deps.lastUpload.setValue(UNCONFIRMED);
-      return [{ id: this.deps.deviceId, data: null }];
+      this.sent = undefined;
+      const changes = await this.deps.changeRecords.getValue();
+      const ids = Array.from({ length: changes }, (_, i) => changeId(this.deps.deviceId, i + 1));
+      return [this.deps.deviceId, ...ids].map((id) => ({ id, data: null }));
     }
     const tabs = await this.deps.readTabs();
     // No browser window, only installed web apps or private windows: keep the last
@@ -96,36 +127,110 @@ export class TabsCollection implements Collection {
     const windows = snapshotWindows(tabs);
     const last = await this.deps.lastUpload.getValue();
     const updated = (this.deps.now ?? Date.now)();
-    if ((await snapshotDigest(this.deps.deviceName, windows, updated)) === last) return [];
+    const digest = await snapshotDigest(this.deps.deviceName, windows, updated);
+    if (digest === last) return [];
     // If the answer is lost the server may hold a snapshot this device never heard of, not the one it
     // last heard the server took: stopping sharing must still delete it, and tabs that go back to
     // the old snapshot must still replace it.
     await this.deps.lastUpload.setValue(UNCONFIRMED);
-    const record: TabsRecord = {
+    const change = last === null ? undefined : await this.change(windows, updated);
+    if (change) {
+      const { seq } = change.chain;
+      // First: if the answer is lost, the record may be there and must be deleted one day.
+      if (seq > (await this.deps.changeRecords.getValue())) await this.deps.changeRecords.setValue(seq);
+      this.sent = { digest, chain: change.chain };
+      return [{ id: changeId(this.deps.deviceId, seq), data: change.data, ttlSecs: TTL_SECS }];
+    }
+    const base = crypto.randomUUID();
+    const record: TabsRecord & { base: string } = {
       deviceId: this.deps.deviceId,
       deviceName: this.deps.deviceName,
       browser: this.deps.browser,
       updated,
       windows,
+      base,
     };
+    // If the answer is lost the old snapshot may be gone, so nothing may build on it.
+    await this.deps.chain.setValue(null);
+    const { deviceName } = this.deps;
+    const baseSize = JSON.stringify(record).length;
+    const chain = { base, seq: 0, baseSize, changesSize: 0, deviceName, week: weekOf(updated), windows };
+    this.sent = { digest, chain };
     return [{ id: this.deps.deviceId, data: record, ttlSecs: TTL_SECS }];
+  }
+
+  /**
+   * What changed since the last upload the server confirmed, if that is worth sending instead of a
+   * snapshot. A change whose answer was lost is replaced by the next one, which has the same number.
+   */
+  private async change(
+    windows: TabEntry[][],
+    updated: number,
+  ): Promise<{ data: TabsDelta; chain: TabsChain } | undefined> {
+    const chain = await this.deps.chain.getValue();
+    if (!chain || chain.seq >= MAX_CHANGES) return undefined;
+    // The name is only in the snapshot, and the snapshot has to be renewed before it expires.
+    if (chain.deviceName !== this.deps.deviceName || chain.week !== weekOf(updated)) return undefined;
+    const seq = chain.seq + 1;
+    const data: TabsDelta = { base: chain.base, updated, windows: diffWindows(chain.windows, windows) };
+    const size = JSON.stringify(data).length;
+    const changesSize = chain.changesSize + size;
+    if (size > chain.baseSize / 2 || changesSize > chain.baseSize * MAX_CHANGES_SIZE) return undefined;
+    return { data, chain: { ...chain, seq, changesSize, windows } };
   }
 
   async forgetRemote(): Promise<void> {
     await this.deps.lastUpload.setValue(null);
   }
 
-  async onUploaded(records: Outgoing[]): Promise<void> {
-    const record = records[0]?.data as TabsRecord | null | undefined;
-    if (record === null) await this.deps.lastUpload.setValue(null);
-    else if (record)
-      await this.deps.lastUpload.setValue(await snapshotDigest(record.deviceName, record.windows, record.updated));
+  async onUploaded(): Promise<void> {
+    const { sent } = this;
+    if (sent) {
+      await this.deps.chain.setValue(sent.chain);
+      await this.deps.lastUpload.setValue(sent.digest);
+    } else {
+      await this.deps.chain.setValue(null);
+      await this.deps.changeRecords.setValue(0);
+      await this.deps.lastUpload.setValue(null);
+    }
   }
+}
+
+/** The record of a device's `seq`th change since its snapshot. Device IDs have no dots. */
+function changeId(deviceId: string, seq: number): string {
+  return `${deviceId}.${seq}`;
+}
+
+function weekOf(ms: number): number {
+  return Math.floor(ms / REFRESH_MS);
+}
+
+/** Puts the records of the collection (payloads by ID) together into each device's tabs as last uploaded. */
+export function joinTabs(records: Map<string, unknown>): TabsRecord[] {
+  return [...records].flatMap(([id, data]) => {
+    if (id.includes('.')) return [];
+    let device = parseTabsRecord(data, id);
+    if (!device) return [];
+    const { base, windows } = data as { base?: unknown; windows: unknown[] };
+    // Changes count tabs in the windows as they were written, so check the tabs only at the end.
+    let raw = windows.filter(Array.isArray) as unknown[][];
+    let { updated } = device;
+    for (let seq = 1; seq <= MAX_CHANGES; seq++) {
+      const delta = parseDelta(records.get(changeId(id, seq)));
+      if (!delta || delta.base !== base) break;
+      const next = applyDelta(raw, delta);
+      if (!next) break;
+      raw = next;
+      ({ updated } = delta);
+    }
+    device = parseTabsRecord({ ...(data as object), updated, windows: raw }, id);
+    return device ? [device] : [];
+  });
 }
 
 /** Identifies a snapshot, and the week it was uploaded in, without keeping its URLs and titles on disk. */
 async function snapshotDigest(deviceName: string, windows: TabEntry[][], updated: number): Promise<string> {
-  return toBase64(await sha256(JSON.stringify([deviceName, windows, Math.floor(updated / REFRESH_MS)])));
+  return toBase64(await sha256(JSON.stringify([deviceName, windows, weekOf(updated)])));
 }
 
 /** Groups syncable, non-private tabs by window in tab order, dropping the

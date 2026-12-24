@@ -177,7 +177,8 @@ it can drop what is gone (only bookmarks need this: history and tabs expire).
 
 **Collections** all implement one interface (apply incoming, collect outgoing):
 
-- **tabs**: each device publishes one record with its windows and tabs.
+- **tabs**: each device publishes one record with its windows and tabs, then a
+  small one per change, and a new full one once those add up (at most 64).
   Syncing only uploads; the Open tabs view fetches the other devices' records
   when it opens. Remote tabs are never opened automatically.
 - **history**: one record per URL, keyed by an HMAC of the URL, holding the

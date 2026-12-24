@@ -16,15 +16,15 @@ import {
   parseBookmarkRecord,
 } from '@/collections/bookmarks';
 import { HISTORY_SCHEMA, parseHistoryRecord } from '@/collections/history';
-import { TABS_SCHEMA, type TabsRecord, parseTabsRecord } from '@/collections/tabs';
+import { TABS_SCHEMA, type TabsRecord, joinTabs } from '@/collections/tabs';
 import type { AccountKey } from '@/crypto';
 import { type Incoming, type RecordApi, decryptRecords } from '@/sync/engine';
 
 type PageCursor = NonNullable<RecordPage['next']>;
 
 const BOOKMARK_PAGE = 1000;
-/** One record per device, each up to 256 KiB. */
-const TABS_PAGE = 50;
+/** A device has a snapshot, up to 256 KiB, and up to 64 small changes. */
+const TABS_PAGE = 200;
 export const HISTORY_PAGE = 100;
 
 export type BookmarkView =
@@ -213,7 +213,7 @@ function canReadOn(mark: ReadMark, page: RecordPage): boolean {
 /** Every device's open tabs snapshot that hasn't expired. */
 export async function loadTabs(api: Api, key: AccountKey): Promise<TabsView> {
   const keys = key.collection('tabs');
-  const records = new Map<string, TabsRecord>();
+  const records = new Map<string, unknown>();
   try {
     let cursor: PageCursor | null | undefined;
     do {
@@ -223,16 +223,15 @@ export async function loadTabs(api: Api, key: AccountKey): Promise<TabsView> {
         limit: TABS_PAGE,
       });
       for (const r of decryptRecords(keys, page.records).incoming) {
-        const record = r.deleted || r.schema !== TABS_SCHEMA ? null : parseTabsRecord(r.data, r.id);
-        if (record) records.set(r.id, record);
-        else records.delete(r.id);
+        if (r.deleted || r.schema !== TABS_SCHEMA) records.delete(r.id);
+        else records.set(r.id, r.data);
       }
       cursor = page.next;
     } while (cursor);
   } finally {
     keys.free();
   }
-  return { devices: [...records.values()].sort((a, b) => b.updated - a.updated), loadedAt: Date.now() };
+  return { devices: joinTabs(records).sort((a, b) => b.updated - a.updated), loadedAt: Date.now() };
 }
 
 /**

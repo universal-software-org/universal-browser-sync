@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
 import { loadTabs } from '@/background/browse';
-import { type RawTab, TabsCollection, type TabsRecord, parseTabsRecord, snapshotWindows } from '@/collections/tabs';
+import {
+  type RawTab,
+  type TabsChain,
+  TabsCollection,
+  type TabsRecord,
+  parseTabsRecord,
+  snapshotWindows,
+} from '@/collections/tabs';
 import { SyncEngine } from '@/sync/engine';
 
 import { addDevice, memoryCursors, memoryItem, signupDevice } from './helpers';
@@ -120,6 +127,8 @@ describe('TabsCollection', () => {
         return state.shared;
       },
       lastUpload: memoryItem<string | null>(null),
+      chain: memoryItem<TabsChain | null>(null),
+      changeRecords: memoryItem(0),
       now: () => state.now,
     });
     return { c, state };
@@ -130,7 +139,7 @@ describe('TabsCollection', () => {
     const first = await c.collectOutgoing();
     expect(first).toHaveLength(1);
     expect(first[0]).toMatchObject({ id: 'me', ttlSecs: 21 * 24 * 3600 });
-    await c.onUploaded(first);
+    await c.onUploaded();
     expect(await c.collectOutgoing()).toEqual([]);
 
     state.tabs = [...state.tabs, tab({ index: 1, url: 'https://b.example/' })];
@@ -139,13 +148,14 @@ describe('TabsCollection', () => {
 
   it('uploads the same tabs again before the snapshot on the server expires', async () => {
     const { c, state } = collection([tab({ url: 'https://a.example/' })]);
-    await c.onUploaded(await c.collectOutgoing());
+    await c.collectOutgoing();
+    await c.onUploaded();
     const DAY = 24 * 3600 * 1000;
     let uploads = 0;
     for (let day = 1; day <= 42; day++) {
       state.now = 1234 + day * DAY;
       const again = await c.collectOutgoing();
-      await c.onUploaded(again);
+      await c.onUploaded();
       uploads += again.length;
       if (day === 20) expect(uploads).toBeGreaterThan(0);
     }
@@ -154,7 +164,8 @@ describe('TabsCollection', () => {
 
   it('keeps the last snapshot while no browser window is open', async () => {
     const { c, state } = collection([tab({ url: 'https://a.example/' })]);
-    await c.onUploaded(await c.collectOutgoing());
+    await c.collectOutgoing();
+    await c.onUploaded();
 
     // Only an installed web app is left, or only a private window.
     state.tabs = [];
@@ -165,7 +176,8 @@ describe('TabsCollection', () => {
 
   it('uploads the unchanged snapshot again after the server lost it', async () => {
     const { c } = collection([tab({ url: 'https://a.example/' })]);
-    await c.onUploaded(await c.collectOutgoing());
+    await c.collectOutgoing();
+    await c.onUploaded();
     expect(await c.collectOutgoing()).toEqual([]);
     await c.forgetRemote();
     expect(await c.collectOutgoing()).toHaveLength(1);
@@ -177,11 +189,12 @@ describe('TabsCollection', () => {
     expect(await c.collectOutgoing()).toEqual([]); // never uploaded
 
     state.shared = true;
-    await c.onUploaded(await c.collectOutgoing());
+    await c.collectOutgoing();
+    await c.onUploaded();
     state.shared = false;
     const deletion = await c.collectOutgoing();
     expect(deletion).toEqual([{ id: 'me', data: null }]);
-    await c.onUploaded(deletion);
+    await c.onUploaded();
     expect(await c.collectOutgoing()).toEqual([]);
 
     state.shared = true;
@@ -190,7 +203,8 @@ describe('TabsCollection', () => {
 
   it('uploads again after sharing resumes, when the answer to its deletion was lost', async () => {
     const { c, state } = collection([tab({ url: 'https://a.example/' })]);
-    await c.onUploaded(await c.collectOutgoing());
+    await c.collectOutgoing();
+    await c.onUploaded();
     state.shared = false;
     // The deletion reached the server; the device never heard, so it never called onUploaded.
     expect(await c.collectOutgoing()).toEqual([{ id: 'me', data: null }]);
@@ -202,13 +216,25 @@ describe('TabsCollection', () => {
 
   it('uploads again when tabs return to what was last confirmed after an upload whose answer was lost', async () => {
     const { c, state } = collection([tab({ url: 'https://a.example/' })]);
-    await c.onUploaded(await c.collectOutgoing());
+    await c.collectOutgoing();
+    await c.onUploaded();
     state.tabs = [tab({ url: 'https://b.example/' })];
     expect(await c.collectOutgoing()).toHaveLength(1); // reached the server; onUploaded never ran
     // The tabs go back to the snapshot the device last heard the server took, which is no longer
     // the one it holds.
     state.tabs = [tab({ url: 'https://a.example/' })];
     expect(await c.collectOutgoing()).toHaveLength(1);
+  });
+
+  it('builds no change on a snapshot that one with a lost answer may have replaced', async () => {
+    const many = Array.from({ length: 20 }, (_, i) => tab({ index: i, url: `https://a-${i}.example/` }));
+    const { c, state } = collection(many);
+    await c.collectOutgoing();
+    await c.onUploaded();
+    state.tabs = many.map((t) => ({ ...t, url: `${t.url}elsewhere` }));
+    expect((await c.collectOutgoing())[0]!.id).toBe('me'); // reached the server; onUploaded never ran
+    state.tabs = many.slice(1);
+    expect((await c.collectOutgoing())[0]!.id).toBe('me');
   });
 
   it('deletes its snapshot when sharing stops after an upload whose answer was lost', async () => {
@@ -241,4 +267,46 @@ describe('TabsCollection', () => {
     await engineA.sync(devA.c);
     expect((await loadTabs(b.client, b.key)).devices).toEqual([]);
   });
+
+  it('sends a changed tab, not a hundred: 20 times less over a day of changes', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    // As in the measurements behind docs/performance.md: 23.6 KB for 100 tabs.
+    const page = (i: number, visit = 0) =>
+      tab({
+        index: i,
+        url: `https://www.site-${i}.example/articles/2026/12/a-page-with-a-long-name-${i}-${visit}?ref=home`,
+        title: `Article number ${i}.${visit} with a title of the usual length | Site ${i}`,
+        favIconUrl: `https://www.site-${i}.example/favicon.ico`,
+      });
+    const { c, state } = collection(
+      Array.from({ length: 100 }, (_, i) => page(i)),
+      a.deviceId,
+    );
+    let bytes = 0;
+    const api = {
+      getRecords: a.client.getRecords.bind(a.client),
+      uploadRecords: (...args: Parameters<typeof a.client.uploadRecords>) => {
+        bytes += args[1].reduce((sum, r) => sum + r.payload.length + r.id.length, 0);
+        return a.client.uploadRecords(...args);
+      },
+    };
+    const engine = new SyncEngine(api, a.key, memoryCursors(), {}, 'a');
+    await engine.sync(c);
+    const full = bytes;
+    bytes = 0;
+    const CHANGES = 200;
+    for (let n = 1; n <= CHANGES; n++) {
+      const at = (n * 37) % state.tabs.length;
+      if (n % 10 === 0) state.tabs = state.tabs.filter((_, i) => i !== at);
+      else if (n % 10 === 5) state.tabs = [...state.tabs, { ...page(200 + n), index: 1000 + n }];
+      else state.tabs = state.tabs.map((t, i) => (i === at ? { ...page(i, n), index: t.index } : t));
+      expect((await engine.sync(c)).uploaded).toBe(1);
+      if (n % 20 === 0 || n < 5) {
+        const [seen] = (await loadTabs(b.client, b.key)).devices;
+        expect(seen!.windows).toEqual(snapshotWindows(state.tabs));
+      }
+    }
+    expect((full * CHANGES) / bytes).toBeGreaterThan(20);
+  }, 60_000);
 });

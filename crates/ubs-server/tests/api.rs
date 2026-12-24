@@ -874,6 +874,7 @@ async fn revoked_device_tabs_deleted(dbs: &Databases) {
     let srv = TestServer::new(dbs).await;
     let a = srv.signup("tabs-revoke@example.com").await;
     let b = srv.login("tabs-revoke@example.com").await;
+    let change_of_b = format!("{}.12", b.device_id);
     let tabs = |device: &str, n: usize| RecordUpload {
         id: device.into(),
         schema: 1,
@@ -886,12 +887,16 @@ async fn revoked_device_tabs_deleted(dbs: &Databases) {
         .await
         .unwrap();
     b.client
-        .upload_records("tabs", &[tabs(&b.device_id, 500)], None)
+        .upload_records(
+            "tabs",
+            &[tabs(&b.device_id, 500), tabs(&change_of_b, 100)],
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(
         used_bytes(&srv.db, "tabs-revoke@example.com").await,
-        800 + 2 * OV
+        900 + 3 * OV
     );
 
     a.client.revoke_device(&b.device_id).await.unwrap();

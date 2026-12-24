@@ -79,7 +79,8 @@ Record IDs:
   devices agree on IDs without the server learning URLs.
 - **Bookmarks**: random 12-character GUIDs, except the roots `toolbar`,
   `other`, `mobile` and `menu`.
-- **Tabs**: the device ID (which the server knows anyway).
+- **Tabs**: the device ID (which the server knows anyway), and that with the
+  number of a change since the last full snapshot.
 
 **Send-tab commands** are sealed under the `commands` collection key with the
 *target* device ID as the record ID, so the server cannot redirect a command
@@ -194,7 +195,8 @@ exception (the last item):
 - **The history mirror and Chrome's synthetic visits** are keyed by record ID
   (the HMAC of the URL) and hold only visit times.
 - **The last tabs upload** is kept as a SHA-256, only to skip unchanged
-  uploads.
+  uploads. The tabs themselves, to work out what changed, are kept in session
+  storage, which is in memory only.
 - **Files in transit** are kept in plaintext, in the `ubs-files` IndexedDB
   database: a file chosen to send waits in the outbox until it is uploaded,
   with its file key and how far its upload got, so that a send cut off can
@@ -254,7 +256,8 @@ its secret, so the server never holds a token for it, not even briefly.
 
 Login names; each device's last-seen time (to within five minutes); how many
 records of each collection exist, their size bucket, and when they changed; tab
-record IDs (= device IDs); command timing; which device sends a file to which,
+record IDs (= device IDs), how many changes followed each device's last full
+tabs snapshot and the size bucket of each; command timing; which device sends a file to which,
 its exact size, and when it was fetched. Account, device and command IDs are
 random, so they do not reveal when they were created. History expiry is a flat
 window from upload time, so it does not reveal when a page was last visited.

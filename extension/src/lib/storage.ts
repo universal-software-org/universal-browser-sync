@@ -21,6 +21,7 @@ import {
   waitingFilesItem,
 } from './page-state';
 
+import type { TabsChain } from '@/collections/tabs';
 import type { Cursor } from '@/sync/engine';
 
 /** base64 account key while unlocked. */
@@ -30,6 +31,11 @@ export const cursorsItem = storage.defineItem<Record<string, Cursor>>('local:cur
 
 /** SHA-256 of the tabs snapshot last uploaded, to skip no-op uploads; null when none is on the server. */
 export const lastTabsUploadItem = storage.defineItem<string | null>('local:lastTabsUpload', { fallback: null });
+
+/** What the server holds of this device's tabs, kept in memory while the browser runs. See `collections/tabs.ts`. */
+export const tabsChainItem = storage.defineItem<TabsChain | null>('session:tabsChain', { fallback: null });
+
+export const tabsChangeRecordsItem = storage.defineItem<number>('local:tabsChangeRecords', { fallback: 0 });
 
 /** When the last full sync started, kept while the browser runs: its background may stop and start again. */
 export const lastFullSyncItem = storage.defineItem<number>('session:lastFullSync', { fallback: 0 });
@@ -101,6 +107,8 @@ export async function clearAccountData(): Promise<void> {
     cursorsItem,
     lastSyncItem,
     lastTabsUploadItem,
+    tabsChainItem,
+    tabsChangeRecordsItem,
     tabsEpochItem,
     lastFullSyncItem,
     devicesItem,

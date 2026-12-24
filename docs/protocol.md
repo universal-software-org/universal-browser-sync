@@ -133,9 +133,14 @@ in that pass as deleted.
 
 | Name | Record ID | Payload (JSON, then encrypted) |
 |---|---|---|
-| `tabs` | device ID | `{deviceId, deviceName, browser, updated, windows: [[{url, title, favIconUrl?, pinned}]]}`; expires after 21 days, and is uploaded again weekly if nothing changed |
+| `tabs` | device ID | `{deviceId, deviceName, browser, updated, base, windows: [[{url, title, favIconUrl?, pinned}]]}`: all its tabs, `base` being a new random ID each time; expires after 21 days, and is uploaded again weekly |
+| `tabs` | device ID, `.`, n | `{base, updated, windows}`: the nth change (1 to 64) since that snapshot. In `windows`, `[first, count]` stands for tabs of the windows before this change, numbered through all windows in order |
 | `history` | HMAC of URL | `{url, title, visits: [ms, newest first, ≤20], deletedAt?}`, where `deletedAt` removes the visits from before it that aren't listed, and no visits means the page was deleted; expires a sync window after it was uploaded: `retention_days` (90 by default), at most 90 days from Chrome, which can't backdate visits |
 | `bookmarks` | GUID or root name | `{type: "folder", parentId, title, children}`, `{type: "bookmark", parentId, title, url}` or `{type: "separator", parentId}`; roots have `parentId: "places"` |
+
+A device's tabs are its snapshot with changes 1, 2, … applied, up to the first
+that is missing or names another `base`. A new snapshot doesn't delete the
+changes to the old one: they are overwritten in turn, or expire.
 
 Receivers validate every payload and ignore what they cannot use. Only
 `http(s)` URLs are ever opened from tabs, history or commands.

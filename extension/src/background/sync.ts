@@ -33,6 +33,8 @@ import {
   lastFullSyncItem,
   lastTabsUploadItem,
   saveAccountLimits,
+  tabsChainItem,
+  tabsChangeRecordsItem,
   tabsEpochItem,
 } from '@/lib/storage';
 import {
@@ -429,6 +431,8 @@ export class Syncer {
           readTabs: () => browser.tabs.query({ windowType: 'normal' }) as Promise<RawTab[]>,
           shared: settings.tabs,
           lastUpload: lastTabsUploadItem,
+          chain: tabsChainItem,
+          changeRecords: tabsChangeRecordsItem,
         }),
       );
     }

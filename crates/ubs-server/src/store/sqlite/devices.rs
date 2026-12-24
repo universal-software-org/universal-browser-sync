@@ -36,19 +36,18 @@ pub(super) async fn forget_device(
     .fetch_all(&mut *conn)
     .await?;
     super::refund(conn, account_id, blob_costs.iter().sum()).await?;
-    let freed: Option<i64> = sqlx::query_scalar(
-        "DELETE FROM records WHERE account_id = $1 AND collection = 'tabs' AND id = $2
+    // `<device>` and `<device>.<n>`; '/' is the character after '.'.
+    let freed: Vec<i64> = sqlx::query_scalar(
+        "DELETE FROM records WHERE account_id = $1 AND collection = 'tabs'
+           AND (id = $2 OR (id > $2 || '.' AND id < $2 || '/'))
          RETURNING length(payload) + $3",
     )
     .bind(account_id)
     .bind(device_id.to_string())
     .bind(crate::RECORD_OVERHEAD_BYTES)
-    .fetch_optional(&mut *conn)
+    .fetch_all(&mut *conn)
     .await?;
-    if let Some(freed) = freed {
-        super::refund(conn, account_id, freed).await?;
-    }
-    Ok(())
+    super::refund(conn, account_id, freed.iter().sum()).await
 }
 
 /// Registers a device under a known token hash. The device starts unnamed; it
