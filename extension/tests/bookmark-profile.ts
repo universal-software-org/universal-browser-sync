@@ -30,6 +30,13 @@ export function browserProfile(
         alive();
         await real.putMirror(guid, entry);
       },
+      async added(guid, nativeId, entry) {
+        // One transaction. The browser added the bookmark just before, and stops after or, `losesAdded`, before it.
+        budget -= 1;
+        if (losesAdded) alive();
+        await real.added(guid, nativeId, entry);
+        alive();
+      },
       async putMirrors(entries) {
         budget -= 1;
         alive();
@@ -51,10 +58,13 @@ export function browserProfile(
     return { dbName, cursors, sync: () => engine.sync(collection) };
   };
   let budget = Number.POSITIVE_INFINITY;
+  let losesAdded = false;
   let state = fresh();
   return {
     bookmarks,
-    stopAfter: (changes: number) => {
+    /** Stops the extension after so many writes; `unnoted`: even a bookmark it just added is not written down. */
+    stopAfter: (changes: number, { unnoted = false } = {}) => {
+      losesAdded = unnoted;
       budget = changes;
     },
     get dbName() {

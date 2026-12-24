@@ -475,6 +475,48 @@ describe('bookmark sync through the real server', () => {
     }
   }, 30_000);
 
+  it('a bookmark deleted after a sync was stopped while adding it stays deleted, on its own or in a folder', async () => {
+    for (let changes = 0; changes < 8; changes++) {
+      const { a, b } = await twoProfiles('chrome', 'firefox');
+      await settle(a, b);
+      const folder = await a.bookmarks.create({ parentId: '1', title: 'Folder' });
+      for (const [parentId, name] of [
+        ['1', 'one'],
+        [folder.id, 'two'],
+        [folder.id, 'three'],
+      ] as const) {
+        await a.bookmarks.create({ parentId, title: name, url: `https://${name}.example/` });
+      }
+      await a.sync();
+
+      b.stopAfter(changes);
+      await b.sync().catch(() => undefined);
+      b.stopAfter(Number.POSITIVE_INFINITY);
+      const arrived = ['one', 'two', 'three'].filter((name) => b.bookmarks.find((n) => n.title === name));
+      for (const name of arrived) await b.bookmarks.remove(b.bookmarks.find((n) => n.title === name)!.id);
+      await settle(a, b);
+      for (const [p, name] of [a, b].flatMap((p) => ['one', 'two', 'three'].map((name) => [p, name] as const))) {
+        const there = p.bookmarks.find((n) => n.title === name) !== undefined;
+        expect(there, `${name}, stopped after ${changes}`).toBe(!arrived.includes(name));
+      }
+      await expectStable(a, b);
+    }
+  }, 30_000);
+
+  it('a bookmark added right before the browser was killed, too soon to be noted, is not added twice', async () => {
+    const { a, b } = await twoProfiles('chrome', 'firefox');
+    await settle(a, b);
+    await a.bookmarks.create({ parentId: '1', title: 'one', url: 'https://one.example/' });
+    await a.sync();
+    b.stopAfter(0, { unnoted: true });
+    await b.sync().catch(() => undefined);
+    b.stopAfter(Number.POSITIVE_INFINITY);
+    expect(b.bookmarks.find((n) => n.title === 'one')).toBeDefined();
+    await settle(a, b);
+    for (const p of [a, b]) expect(p.bookmarks.shape(p.bookmarks.root('toolbar'))).toHaveLength(1);
+    await expectStable(a, b);
+  });
+
   it('does not duplicate bookmarks both browsers already had before the first sync', async () => {
     const { a, b } = await twoProfiles('chrome', 'firefox');
     for (const p of [a, b]) {

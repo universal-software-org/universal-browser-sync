@@ -26,6 +26,9 @@ export interface BookmarkStore {
   clearMirror(): Promise<void>;
   allMap(): Promise<Map<string, string>>;
   setMap(guid: string, nativeId: string): Promise<void>;
+  /** An item added here for a record: its GUID and mirror at once. With only the first written, a
+   *  deletion made here before the next sync would pass for an addition that never finished. */
+  added(guid: string, nativeId: string, entry: BookmarkMirrorEntry): Promise<void>;
   deleteMap(guid: string): Promise<void>;
   /** Maps local items to GUIDs new with them, provisional until their upload succeeds. */
   addProvisional(items: Iterable<[guid: string, nativeId: string]>): Promise<void>;
@@ -144,6 +147,15 @@ export function createBookmarkStore(keys: LocalKeys, dbName = DEFAULT_NAME): Boo
     },
     async setMap(guid, nativeId) {
       await (await db()).put('bookmarkMap', nativeId, guid);
+    },
+    async added(guid, nativeId, entry) {
+      const sealed = seal('mirror', guid, entry);
+      const tx = (await db()).transaction(['bookmarkMap', 'bookmarkMirror'], 'readwrite');
+      await Promise.all([
+        tx.objectStore('bookmarkMap').put(nativeId, guid),
+        tx.objectStore('bookmarkMirror').put(sealed, guid),
+        tx.done,
+      ]);
     },
     async deleteMap(guid) {
       const tx = (await db()).transaction(['bookmarkMap', 'bookmarkProvisional'], 'readwrite');

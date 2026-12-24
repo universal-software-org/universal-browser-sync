@@ -763,10 +763,9 @@ export class BookmarksCollection implements Collection {
       if (local === 'later') return false;
       if (local) {
         claimed.add(local.node.id);
-        await store.setMap(guid, local.node.id);
+        await store.added(guid, local.node.id, { record: beforeOrdering(guid, record, mirror) });
         if (local.adopted) tree.adopted(local.node.id, guid);
         else tree.added(local.node, guid);
-        await remember({ record: beforeOrdering(guid, record, mirror) });
       } else {
         await remember({ record, unrepresentable: true });
       }
