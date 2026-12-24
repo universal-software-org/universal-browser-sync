@@ -51,6 +51,7 @@ utoipa = "6"
 utoipa-axum = "0.3"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 x25519-dalek = { version = "3", features = ["static_secrets"] }
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [profile.release]

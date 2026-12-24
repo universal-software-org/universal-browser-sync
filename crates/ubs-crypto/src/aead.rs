@@ -3,7 +3,8 @@
 //! Version 1 encrypts the plaintext as is, for fixed-size secrets (the account
 //! key, wrapped or sent while pairing). Version 2, for everything else, first frames it as
 //! `[len: u32 BE][data][zero padding]` and pads to a bucket size, so the length of
-//! a stored ciphertext says less about the URL, title or name inside it. Each
+//! a stored ciphertext says less about the URL, title or name inside it. Data that takes fewer
+//! steps compressed (see [`compress`]) is, with the top bit of `len`, its own length, set. Each
 //! opener accepts only its own version, and version 2 also authenticates its
 //! version byte, so an envelope cannot be relabelled.
 
@@ -11,7 +12,7 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use zeroize::Zeroizing;
 
-use crate::{Error, KEY_LEN, Result};
+use crate::{Error, KEY_LEN, Result, compress};
 
 pub(crate) const ENVELOPE_V1: u8 = 1;
 /// First byte of a padded envelope.
@@ -68,25 +69,35 @@ pub(crate) fn padded_len(data_len: usize) -> usize {
     framed.div_ceil(step) * step
 }
 
-/// Like [`seal`], but writes a version-2 envelope with a padded plaintext.
-pub(crate) fn seal_padded(key: &[u8; KEY_LEN], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
-    let mut framed = vec![0u8; padded_len(plaintext.len())];
-    framed[..LEN_PREFIX].copy_from_slice(
-        &u32::try_from(plaintext.len())
-            .expect("records are far below 4 GiB")
-            .to_be_bytes(),
-    );
-    framed[LEN_PREFIX..LEN_PREFIX + plaintext.len()].copy_from_slice(plaintext);
+/// Set in the length of a compressed plaintext.
+const COMPRESSED: u32 = 1 << 31;
 
-    let out = envelope(
+/// Like [`seal`], but writes a version-2 envelope with a padded plaintext, compressed if that saves a step.
+pub(crate) fn seal_padded(key: &[u8; KEY_LEN], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
+    let plain_len = padded_len(plaintext.len());
+    let packed = (plain_len > FINE_STEP)
+        .then(|| compress::compress(plaintext, plaintext.len()))
+        .flatten()
+        .filter(|packed| padded_len(packed.len()) < plain_len);
+    let (data, flag) = match &packed {
+        Some(packed) => (packed.as_slice(), COMPRESSED),
+        None => (plaintext, 0),
+    };
+    let len = u32::try_from(plaintext.len())
+        .ok()
+        .filter(|len| len & COMPRESSED == 0)
+        .expect("records are far below 2 GiB");
+    let mut framed = Zeroizing::new(vec![0u8; padded_len(data.len())]);
+    framed[..LEN_PREFIX].copy_from_slice(&(len | flag).to_be_bytes());
+    framed[LEN_PREFIX..LEN_PREFIX + data.len()].copy_from_slice(data);
+
+    envelope(
         ENVELOPE_V2,
         key,
         &crate::random_bytes(),
         &v2_aad(aad),
         &framed,
-    );
-    framed.fill(0);
-    out
+    )
 }
 
 fn v2_aad(aad: &[u8]) -> Vec<u8> {
@@ -118,16 +129,24 @@ pub(crate) fn open_padded(key: &[u8; KEY_LEN], aad: &[u8], envelope: &[u8]) -> R
             )
             .map_err(|_| Error::Decrypt)?,
     );
-    let len = framed
+    let prefix = framed
         .get(..LEN_PREFIX)
         .and_then(|p| p.try_into().ok())
         .map(u32::from_be_bytes)
-        .ok_or(Error::MalformedEnvelope)? as usize;
+        .ok_or(Error::MalformedEnvelope)?;
+    let len = (prefix & !COMPRESSED) as usize;
+    let rest = &framed[LEN_PREFIX..];
+    let (data, used) = if prefix & COMPRESSED != 0 {
+        compress::decompress(rest, len)
+    } else {
+        rest.get(..len).map(|data| (data.to_vec(), len))
+    }
+    .ok_or(Error::MalformedEnvelope)?;
     // The framing is authenticated, so a bad length means a buggy writer, not tampering.
-    if len > framed.len() - LEN_PREFIX || framed.len() != padded_len(len) {
+    if framed.len() != padded_len(used) {
         return Err(Error::MalformedEnvelope);
     }
-    Ok(framed[LEN_PREFIX..LEN_PREFIX + len].to_vec())
+    Ok(data)
 }
 
 /// Splits an envelope of the `expected` version into its nonce and ciphertext.
@@ -164,6 +183,13 @@ mod tests {
 
     const KEY: [u8; KEY_LEN] = [7; KEY_LEN];
 
+    /// Bytes that don't compress.
+    fn noise(len: usize) -> Vec<u8> {
+        let mut out = vec![0; len];
+        getrandom::fill(&mut out).unwrap();
+        out
+    }
+
     #[test]
     fn buckets_round_up_to_the_step() {
         // 4 bytes of length prefix count toward the bucket.
@@ -181,7 +207,7 @@ mod tests {
         for n in [
             0usize, 1, 251, 252, 253, 255, 256, 4091, 4092, 4093, 4096, 4097, 100_000,
         ] {
-            let data: Vec<u8> = (0..n).map(|i| i as u8).collect();
+            let data = noise(n);
             let env = seal_padded(&KEY, b"aad", &data);
             assert_eq!(env[0], ENVELOPE_V2);
             assert_eq!(env.len(), 1 + NONCE_LEN + padded_len(n) + TAG_LEN, "n={n}");
@@ -194,7 +220,7 @@ mod tests {
         let a = seal_padded(&KEY, b"aad", &[1; 20]);
         let b = seal_padded(&KEY, b"aad", &[2; 200]);
         assert_eq!(a.len(), b.len());
-        assert!(seal_padded(&KEY, b"aad", &[3; 300]).len() > a.len());
+        assert!(seal_padded(&KEY, b"aad", &noise(300)).len() > a.len());
     }
 
     #[test]

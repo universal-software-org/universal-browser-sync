@@ -268,10 +268,14 @@ describe('TabsCollection', () => {
     expect((await loadTabs(b.client, b.key)).view.devices).toEqual([]);
   });
 
-  it('sends a changed tab, not a hundred: 20 times less over a day of changes', async () => {
+  // Bytes a change may take, with its share of the snapshots. The smallest record takes 335, with its ID.
+  it.each([
+    [100, 380],
+    [5, 350],
+    [1, 345],
+  ])('sends a changed tab, not all: with %i open, a change takes less than %i bytes', async (open, most) => {
     const a = await signupDevice();
     const b = await addDevice(a);
-    // As in the measurements behind docs/performance.md: 23.6 KB for 100 tabs.
     const page = (i: number, visit = 0) =>
       tab({
         index: i,
@@ -280,7 +284,7 @@ describe('TabsCollection', () => {
         favIconUrl: `https://www.site-${i}.example/favicon.ico`,
       });
     const { c, state } = collection(
-      Array.from({ length: 100 }, (_, i) => page(i)),
+      Array.from({ length: open }, (_, i) => page(i)),
       a.deviceId,
     );
     let bytes = 0;
@@ -293,13 +297,14 @@ describe('TabsCollection', () => {
     };
     const engine = new SyncEngine(api, a.key, memoryCursors(), {}, 'a');
     await engine.sync(c);
-    const full = bytes;
+    // 23.6 KB before snapshots were compressed.
+    expect(bytes).toBeLessThan(600 + 50 * open);
     bytes = 0;
     const CHANGES = 200;
     for (let n = 1; n <= CHANGES; n++) {
       const at = (n * 37) % state.tabs.length;
-      if (n % 10 === 0) state.tabs = state.tabs.filter((_, i) => i !== at);
-      else if (n % 10 === 5) state.tabs = [...state.tabs, { ...page(200 + n), index: 1000 + n }];
+      if (n % 10 === 0 && open > 1) state.tabs = state.tabs.filter((_, i) => i !== at);
+      else if (n % 10 === 5 && open > 1) state.tabs = [...state.tabs, { ...page(200 + n), index: 1000 + n }];
       else state.tabs = state.tabs.map((t, i) => (i === at ? { ...page(i, n), index: t.index } : t));
       expect((await engine.sync(c)).uploaded).toBe(1);
       if (n % 20 === 0 || n < 5) {
@@ -307,6 +312,6 @@ describe('TabsCollection', () => {
         expect(seen!.windows).toEqual(snapshotWindows(state.tabs));
       }
     }
-    expect((full * CHANGES) / bytes).toBeGreaterThan(20);
+    expect(bytes / CHANGES).toBeLessThan(most);
   }, 60_000);
 });

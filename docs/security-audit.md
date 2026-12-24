@@ -120,7 +120,7 @@ Accepted:
 | Passphrase KDF | Argon2id m=64 MiB, t=3, p=1; refuses below 19 MiB, t=2, p=1 | OWASP minimum 19 MiB, t=2, p=1; RFC 9106 second option 64 MiB, t=3 | Exceeds |
 | Login vs encryption key | HKDF split; server stores Argon2id of `auth_key` | Same split as Firefox Sync (1,000 PBKDF2 rounds) and Bitwarden | Meets |
 | Record encryption | XChaCha20-Poly1305, random 24-byte nonces | libsodium's recommended AEAD; random nonces safe at any volume | Meets |
-| Size hiding | Padding to buckets | Standard defence against length leaks | Meets |
+| Size hiding | Padding to buckets, after compression | Standard defence against length leaks. Compression adds a theoretical one for tabs snapshots, which hold several sites' text: see [crypto.md](crypto.md#records) | Meets |
 | Key commitment | Poly1305 is not key-committing | Partitioning oracles need a password-derived key opening attacker ciphertexts; only the wrapped account key qualifies, and a hostile server already gets `auth_key` for offline guessing | Optional |
 | Pairing | X25519 plus a 128-bit out-of-band secret, typed 6-digit code | Server can't sit in the middle without the secret | Meets |
 | Quantum resistance | 256-bit symmetric keys at rest; pairing and TLS key exchange are classical | Stored data is safe; pairing and TLS can be recorded now and broken later (see [Post-quantum review](#post-quantum-review-december-2026)) | Partly |

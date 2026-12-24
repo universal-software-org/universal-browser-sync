@@ -13,6 +13,7 @@
 //! bound to its context through associated data.
 
 mod aead;
+mod compress;
 mod error;
 mod file;
 mod kdf;

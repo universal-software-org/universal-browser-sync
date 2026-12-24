@@ -85,8 +85,8 @@ const REFRESH_MS = 7 * 24 * 3600 * 1000;
 const UNCONFIRMED = 'deleting';
 /** After this many changes comes a new snapshot. */
 export const MAX_CHANGES = 64;
-/** As it does once they add up to this many times the snapshot: whoever looks at the tabs downloads both. */
-const MAX_CHANGES_SIZE = 2;
+/** As it does once they add up to more than twice the snapshot and this: whoever looks at the tabs downloads both. */
+const CHANGES_SIZE = 32 * 1024;
 /** Stays well under the server's 256 KiB record limit after encryption. */
 const MAX_SNAPSHOT_BYTES = 200 * 1024;
 
@@ -175,7 +175,7 @@ export class TabsCollection implements Collection {
     const data: TabsDelta = { base: chain.base, updated, windows: diffWindows(chain.windows, windows) };
     const size = JSON.stringify(data).length;
     const changesSize = chain.changesSize + size;
-    if (size > chain.baseSize / 2 || changesSize > chain.baseSize * MAX_CHANGES_SIZE) return undefined;
+    if (size >= chain.baseSize || changesSize > Math.max(chain.baseSize * 2, CHANGES_SIZE)) return undefined;
     return { data, chain: { ...chain, seq, changesSize, windows } };
   }
 

@@ -544,3 +544,58 @@ mod hostile_envelopes {
         }
     }
 }
+
+mod compression {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn sealed(data: &[u8]) -> usize {
+        let keys = AccountKey::generate().collection_keys("tabs");
+        let envelope = keys.encrypt("id", 1, data);
+        assert_eq!(keys.decrypt("id", 1, &envelope).unwrap(), data);
+        envelope.len()
+    }
+
+    /// The smallest envelope: one 256-byte step, and 41 bytes around it.
+    const SMALLEST: usize = 297;
+
+    #[test]
+    fn a_long_address_and_title_still_fit_the_smallest_envelope() {
+        let tab = r#"{"base":"0b7efaf8-f28d-4c1a-9d41-2f1c5dae1e3c","updated":1798113034916,"windows":[[[0,14],{"url":"https://www.example.co.uk/news/2026/dec/24/government-budget-housing-energy-review-before-the-election","title":"Government budget: housing and energy under review before the election | Example News","pinned":false,"favIconUrl":"https://static.example.co.uk/icons/favicon-32.png"},[15,85]]]}"#;
+        assert!(tab.len() > 330);
+        assert_eq!(sealed(tab.as_bytes()), SMALLEST);
+    }
+
+    #[test]
+    fn a_hundred_tabs_shrink_to_less_than_half() {
+        let tabs: Vec<_> = (0..100)
+            .map(|i| format!(r#"{{"url":"https://site{}.example/articles/{}/some-long-readable-name","title":"Article number {} on site {}","pinned":false}}"#, i % 9, i * 7919, i, i % 9))
+            .collect();
+        let json = format!("[{}]", tabs.join(","));
+        assert!(sealed(json.as_bytes()) * 2 < json.len());
+    }
+
+    #[test]
+    fn what_does_not_shrink_costs_nothing_extra() {
+        let noise: Vec<u8> = (0..63)
+            .flat_map(|_| *AccountKey::generate().as_bytes())
+            .collect();
+        // As without compression: 4 bytes of length, in steps of 256.
+        for len in [0, 252, 253, 1000, 2000] {
+            assert_eq!(
+                sealed(&noise[..len]),
+                (len + 4).div_ceil(256) * 256 + 41,
+                "{len}"
+            );
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn anything_comes_back_as_it_was(
+            parts in proptest::collection::vec("[a-c]{0,40}|\\PC{0,20}|\"url\":\"https://www\\.", 0..200),
+        ) {
+            sealed(parts.concat().as_bytes());
+        }
+    }
+}

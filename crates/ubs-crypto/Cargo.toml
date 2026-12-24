@@ -16,6 +16,7 @@ data-encoding.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
 getrandom.workspace = true
+miniz_oxide.workspace = true
 serde.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
