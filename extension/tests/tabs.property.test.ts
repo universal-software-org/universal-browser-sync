@@ -9,7 +9,14 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { BrowseCache, loadTabs } from '@/background/browse';
-import { type RawTab, type TabsChain, TabsCollection, isSyncableUrl, snapshotWindows } from '@/collections/tabs';
+import {
+  MAX_CHANGES,
+  type RawTab,
+  type TabsChain,
+  TabsCollection,
+  isSyncableUrl,
+  snapshotWindows,
+} from '@/collections/tabs';
 import { SyncEngine } from '@/sync/engine';
 import type { RecordApi } from '@/sync/engine';
 
@@ -141,26 +148,45 @@ describe('tab snapshots, property tests', () => {
       }),
     },
   );
-  // Random plans rarely switch sharing off and on again around a failed upload, with nothing in between.
+  // What random plans rarely hold: sharing switched off and on again around a failed upload with
+  // nothing in between, and one upload after another of an ordinary change.
   const toggled = fc.constantFrom<Fate>('down', 'lost').map((fate): Step[] => [
     { do: 'share', on: false },
     { do: 'sync', fate },
     { do: 'share', on: true },
   ]);
+  const visited = fc
+    .record({
+      at: fc.nat({ max: 29 }),
+      page: fc.nat({ max: 3 }),
+      fate: fc.constantFrom<Fate>('pass', 'pass', 'pass', 'pass', 'down', 'lost'),
+    })
+    .map(({ at, page, fate }): Step[] => [
+      { do: 'edit', at, tab: { ...MANY[at]!, url: `https://site-${at}.example/${page}` } },
+      { do: 'sync', fate },
+    ]);
   const plans = fc
-    .array(fc.oneof({ weight: 12, arbitrary: step.map((s) => [s]) }, toggled), { maxLength: 24 })
+    .array(
+      fc.oneof(
+        { weight: 6, arbitrary: step.map((s) => [s]) },
+        { weight: 1, arbitrary: toggled },
+        { weight: 12, arbitrary: visited },
+      ),
+      { maxLength: 24, size: 'max' },
+    )
     .map((parts) => parts.flat());
 
   it('show another device what this one has open, however uploads fail', async () => {
     // Across all runs, so a generator that never reaches the hard cases can't pass.
-    const reached = { shown: 0, hidden: 0, lost: 0, changes: 0, lostChanges: 0 };
+    const reached = { shown: 0, hidden: 0, lost: 0, changes: 0, lostChanges: 0, merged: 0, lostMerged: 0 };
     await fc.assert(
-      fc.asyncProperty(plans, async (plan) => {
+      fc.asyncProperty(plans, fc.constantFrom(2, 5, MAX_CHANGES), async (plan, maxChanges) => {
         const a = await signupDevice();
         const b = await addDevice(a);
         const state = { tabs: MANY, shared: true };
         const reader = new BrowseCache();
         const chain = chromeItem<TabsChain | null>(null);
+        let last = 0;
         let fate: Fate = 'pass';
         const api: RecordApi = {
           getRecords: (c, q) => a.client.getRecords(c, q),
@@ -168,12 +194,17 @@ describe('tab snapshots, property tests', () => {
             if (fate === 'down') throw new TypeError('Failed to fetch');
             const change = records.length === 1 && records[0]!.id.includes('.');
             if (change) reached.changes++;
+            const seq = change ? Number(records[0]!.id.split('.')[1]) : 0;
+            const merged = seq === 1 && last > 0;
+            if (merged) reached.merged++;
             const result = await a.client.uploadRecords(c, records, since);
             if (fate === 'lost') {
               if (change) reached.lostChanges++;
+              if (merged) reached.lostMerged++;
               reached.lost++; // the server has it, and the device was told it failed
               throw new TypeError('Failed to fetch');
             }
+            last = seq;
             return result;
           },
         };
@@ -188,6 +219,7 @@ describe('tab snapshots, property tests', () => {
           lastUpload: memoryItem<string | null>(null),
           chain,
           changeRecords: memoryItem(0),
+          maxChanges,
         });
         const engine = new SyncEngine(api, a.key, memoryCursors(), {}, 'a');
         for (const s of plan) {
@@ -233,6 +265,8 @@ describe('tab snapshots, property tests', () => {
       expect(reached.lost).toBeGreaterThan(0);
       expect(reached.changes).toBeGreaterThan(0);
       expect(reached.lostChanges).toBeGreaterThan(0);
+      expect(reached.merged).toBeGreaterThan(0);
+      expect(reached.lostMerged).toBeGreaterThan(0);
     }
   }, 600_000);
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { loadTabs } from '@/background/browse';
+import { BrowseCache, loadTabs } from '@/background/browse';
 import {
   type RawTab,
   type TabsChain,
@@ -276,6 +276,80 @@ describe('TabsCollection', () => {
     devA.state.shared = false;
     await engineA.sync(devA.c);
     expect((await loadTabs(b.client, b.key)).view.devices).toEqual([]);
+  });
+
+  it('merges the changes after 64 of them, while few tabs of many have changed', async () => {
+    const a = await signupDevice();
+    const b = await addDevice(a);
+    const many = Array.from({ length: 100 }, (_, i) =>
+      tab({ index: i, url: `https://site-${i}.example/`, title: `A page of site ${i}` }),
+    );
+    const { c, state } = collection(many, a.deviceId);
+    const sent: Array<{ id: string; size: number }> = [];
+    const engine = new SyncEngine(
+      {
+        getRecords: a.client.getRecords.bind(a.client),
+        uploadRecords: (...args: Parameters<typeof a.client.uploadRecords>) => {
+          sent.push(...args[1].map((r) => ({ id: r.id, size: r.payload.length })));
+          return a.client.uploadRecords(...args);
+        },
+      },
+      a.key,
+      memoryCursors(),
+      {},
+      'a',
+    );
+    const reader = new BrowseCache();
+    await engine.sync(c);
+    for (let n = 1; n <= 200; n++) {
+      // One tab is browsed in, then another.
+      const at = 40 + Math.floor(n / 80);
+      state.tabs = state.tabs.with(at, tab({ index: at, url: `https://site-${at}.example/page/${n}` }));
+      await engine.sync(c);
+      if (n % 64 < 3 || n % 31 === 0) {
+        for (const view of [(await loadTabs(b.client, b.key)).view, await reader.tabs(b.client, b.key)]) {
+          expect(view.devices[0]!.windows).toEqual(snapshotWindows(state.tabs));
+        }
+      }
+    }
+    expect(sent.filter(({ id }) => id === a.deviceId)).toHaveLength(1);
+    expect(sent.filter(({ id }) => id === `${a.deviceId}.1`).length).toBeGreaterThan(2);
+    expect(Math.max(...sent.slice(1).map(({ size }) => size))).toBeLessThan(600);
+  });
+
+  it('builds no change on the ones that a merge with a lost answer replaced', async () => {
+    const { c, state } = collection(
+      Array.from({ length: 100 }, (_, i) => tab({ index: i, url: `https://site-${i}.example/${'a'.repeat(200)}` })),
+    );
+    await c.collectOutgoing();
+    await c.onUploaded();
+    // Long addresses add up well before 64 changes, and the last of them brings the merge forward.
+    let id = '';
+    for (let n = 1; id !== 'me.1' || n === 2; n++) {
+      if (n > 1) await c.onUploaded();
+      state.tabs = state.tabs.with(5, tab({ index: 5, url: `https://site-5.example/${n}/${'b'.repeat(3900)}` }));
+      id = (await c.collectOutgoing())[0]!.id;
+      expect(n).toBeLessThan(40);
+    }
+    // It reached the server; onUploaded never ran. A short change would fit beside the others.
+    state.tabs = state.tabs.with(5, tab({ index: 5, url: 'https://site-5.example/' }));
+    expect((await c.collectOutgoing())[0]!.id).toBe('me.1');
+  });
+
+  it('sends every tab again once many have changed', async () => {
+    const page = (i: number, n: number) => tab({ index: i, url: `https://site-${i}.example/${n}` });
+    const { c, state } = collection(Array.from({ length: 80 }, (_, i) => page(i, 0)));
+    const ids: string[] = [];
+    const sync = async () => {
+      ids.push(...(await c.collectOutgoing()).map((r) => r.id));
+      await c.onUploaded();
+    };
+    await sync();
+    for (let i = 0; i < 80; i++) {
+      state.tabs = state.tabs.with(i, page(i, 1));
+      await sync();
+    }
+    expect(ids.lastIndexOf('me')).toBe(65);
   });
 
   // Bytes a change may take, with its share of the snapshots. The smallest record takes 335, with its ID.

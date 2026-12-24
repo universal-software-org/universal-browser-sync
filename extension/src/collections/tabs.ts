@@ -1,7 +1,7 @@
 // Open tabs: each device publishes a snapshot of its windows (ID = its device ID), then a small
-// record per change (`<device ID>.<n>`, n from 1, see tabs-delta.ts) until those add up and a new snapshot
-// takes over. A change names its snapshot, so the leftovers of an older
-// snapshot are ignored, and their records reused. Syncing only uploads this device's tabs; the
+// record per change (`<device ID>.<n>`, n from 1, see tabs-delta.ts). When those add up they are merged
+// into one, which is the first again, or a new snapshot takes over if most tabs changed. A change names
+// what it builds on, so the leftovers from before are ignored, and their records reused. Syncing only uploads this device's tabs; the
 // Open tabs view fetches the others' when it opens (see background/browse.ts),
 // so it works even where tabs sync is off. Turning tabs sync off deletes this
 // device's snapshot from the server. Tabs are never mirrored into local windows.
@@ -30,7 +30,11 @@ export interface TabsRecord {
 /** What the server holds of this device: a snapshot and the changes after it. */
 export interface TabsChain {
   base: string;
-  /** Changes uploaded since the snapshot. */
+  /** The snapshot's tabs, which merged changes are told against. */
+  baseWindows: TabEntry[][];
+  /** What the next change builds on: the snapshot, or the changes last merged. */
+  head: string;
+  /** Change records in use. */
   seq: number;
   /** JSON sizes: of the snapshot, and of the changes together. */
   baseSize: number;
@@ -71,6 +75,8 @@ export interface TabsDeps {
   /** How many change records the server may hold, to delete them all when sharing stops. */
   changeRecords: Item<number>;
   now?(): number;
+  /** Changes before they are merged. */
+  maxChanges?: number;
 }
 
 export const TABS_SCHEMA = 1;
@@ -83,9 +89,9 @@ const TTL_SECS = 21 * 24 * 3600;
 const REFRESH_MS = 7 * 24 * 3600 * 1000;
 /** Stands in for a digest while the server's copy is uncertain, as when an answer is lost; no snapshot has this digest. */
 const UNCONFIRMED = 'deleting';
-/** After this many changes comes a new snapshot. */
+/** After this many, the changes are merged. */
 export const MAX_CHANGES = 64;
-/** As it does once they add up to more than twice the snapshot and this: whoever looks at the tabs downloads both. */
+/** As they are once they add up to more than twice the snapshot and this: whoever looks at the tabs downloads both. */
 const CHANGES_SIZE = 32 * 1024;
 /** Stays well under the server's 256 KiB record limit after encryption. */
 const MAX_SNAPSHOT_BYTES = 200 * 1024;
@@ -156,7 +162,18 @@ export class TabsCollection implements Collection {
     await this.deps.chain.setValue(null);
     const { deviceName } = this.deps;
     const baseSize = JSON.stringify(record).length;
-    const chain = { base, seq: 0, baseSize, changesSize: 0, deviceName, week: weekOf(updated), windows };
+    const week = weekOf(updated);
+    const chain = {
+      base,
+      baseWindows: windows,
+      head: base,
+      seq: 0,
+      baseSize,
+      changesSize: 0,
+      deviceName,
+      week,
+      windows,
+    };
     this.sent = { digest, chain };
     return [{ id: this.deps.deviceId, data: record, ttlSecs: TTL_SECS }];
   }
@@ -170,15 +187,34 @@ export class TabsCollection implements Collection {
     updated: number,
   ): Promise<{ data: TabsDelta; chain: TabsChain } | undefined> {
     const chain = await this.deps.chain.getValue();
-    if (!chain || chain.seq >= MAX_CHANGES) return undefined;
+    if (!chain) return undefined;
     // The name is only in the snapshot, and the snapshot has to be renewed before it expires.
     if (chain.deviceName !== this.deps.deviceName || chain.week !== weekOf(updated)) return undefined;
     const seq = chain.seq + 1;
-    const data: TabsDelta = { base: chain.base, updated, windows: diffWindows(chain.windows, windows) };
+    const data: TabsDelta = { base: chain.head, updated, windows: diffWindows(chain.windows, windows) };
     const size = JSON.stringify(data).length;
     const changesSize = chain.changesSize + size;
-    if (size >= chain.baseSize || changesSize > Math.max(chain.baseSize * 2, CHANGES_SIZE)) return undefined;
-    return { data, chain: { ...chain, seq, changesSize, windows } };
+    if (
+      seq <= (this.deps.maxChanges ?? MAX_CHANGES) &&
+      size < chain.baseSize &&
+      changesSize <= Math.max(chain.baseSize * 2, CHANGES_SIZE)
+    ) {
+      return { data, chain: { ...chain, seq, changesSize, windows } };
+    }
+
+    const head = crypto.randomUUID();
+    const merged: TabsDelta = {
+      base: chain.base,
+      head,
+      updated,
+      windows: diffWindows(chain.baseWindows, windows),
+    };
+    const mergedSize = JSON.stringify(merged).length;
+    if (mergedSize * 2 > chain.baseSize) return undefined;
+    // If the answer is lost the first change may be gone, so nothing may build on the ones after it:
+    // the next upload has to merge as well.
+    await this.deps.chain.setValue({ ...chain, seq: Number.MAX_SAFE_INTEGER });
+    return { data: merged, chain: { ...chain, head, seq: 1, changesSize: mergedSize, windows } };
   }
 
   async forgetRemote(): Promise<void> {
@@ -214,15 +250,17 @@ export function joinTabs(records: Map<string, unknown>): TabsRecord[] {
     let device = parseTabsRecord(data, id);
     if (!device) return [];
     const { base, windows } = data as { base?: unknown; windows: unknown[] };
+    let head = base;
     // Changes count tabs in the windows as they were written, so check the tabs only at the end.
     let raw = windows.filter(Array.isArray) as unknown[][];
     let { updated } = device;
     for (let seq = 1; seq <= MAX_CHANGES; seq++) {
       const delta = parseDelta(records.get(changeId(id, seq)));
-      if (!delta || delta.base !== base) break;
+      if (!delta || delta.base !== head) break;
       const next = applyDelta(raw, delta);
       if (!next) break;
       raw = next;
+      head = delta.head ?? head;
       ({ updated } = delta);
     }
     device = parseTabsRecord({ ...(data as object), updated, windows: raw }, id);

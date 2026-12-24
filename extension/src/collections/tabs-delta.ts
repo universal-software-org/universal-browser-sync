@@ -6,8 +6,10 @@ import type { TabEntry } from './tabs';
 type Run = [first: number, count: number];
 
 export interface TabsDelta {
-  /** The full snapshot this belongs to; its record's ID says how many changes came before it. */
+  /** The snapshot or the merged changes this builds on; its record's ID says how many changes came in between. */
   base: string;
+  /** On merged changes: what those after it build on. */
+  head?: string;
   updated: number;
   windows: Array<Array<TabEntry | Run>>;
 }
@@ -72,5 +74,6 @@ export function parseDelta(data: unknown): TabsDelta | null {
   const d = data as Record<string, unknown>;
   if (typeof d.base !== 'string' || !Number.isFinite(d.updated)) return null;
   if (!Array.isArray(d.windows)) return null;
-  return { base: d.base, updated: d.updated as number, windows: d.windows };
+  const head = typeof d.head === 'string' ? { head: d.head } : {};
+  return { base: d.base, ...head, updated: d.updated as number, windows: d.windows };
 }
