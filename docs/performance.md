@@ -305,8 +305,9 @@ identically at 10x, 0.00% errors on every run):
 
 What remains at 15 s freshness is mostly history uploads (~96/user-hour), the
 history pulls they trigger (~96/user-hour), and tabs uploads (~57/user-hour).
-Compressing tabs before encryption was ruled out (a CRIME attack against the
-256 B / 1 KiB padding buckets still leaks cross-tab secrets), and a full
+Compressing tabs together before encryption was ruled out (a CRIME attack against
+the 256 B / 1 KiB padding buckets still leaks cross-tab secrets; `tunnel` compresses
+each tab on its own, which doesn't), and a full
 `/v2` binary-WebSocket + event-log prototype only cut equal-freshness sync
 bytes by ~2.3x over `lean` — reaching 7–10x fewer operations requires holding
 uploads for ~4 minutes, which trades away freshness if a device sleeps

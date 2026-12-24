@@ -280,7 +280,7 @@ describe('TabsCollection', () => {
 
   // Bytes a change may take, with its share of the snapshots. The smallest record takes 335, with its ID.
   it.each([
-    [100, 380],
+    [100, 550],
     [5, 350],
     [1, 345],
   ])(
@@ -309,8 +309,8 @@ describe('TabsCollection', () => {
       };
       const engine = new SyncEngine(api, a.key, memoryCursors(), {}, 'a');
       await engine.sync(c);
-      // 23.6 KB before snapshots were compressed.
-      expect(bytes).toBeLessThan(600 + 50 * open);
+      // 23.6 KB for 100 tabs before snapshots were compressed.
+      expect(bytes).toBeLessThan(600 + 140 * open);
       bytes = 0;
       const CHANGES = 200;
       for (let n = 1; n <= CHANGES; n++) {

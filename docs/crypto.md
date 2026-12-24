@@ -59,20 +59,21 @@ Every ciphertext is an envelope `version ‖ nonce (24) ‖ XChaCha20-Poly1305(c
 with a random nonce. Records are always version 2, which first frames the plaintext as
 `len (4, big-endian) ‖ data ‖ zero padding` and pads it to a multiple of 256 bytes
 (1 KiB above 4 KiB), so stored sizes show only a size bucket, not the exact length of
-a URL or title. Data that takes fewer steps compressed is raw DEFLATE instead, with a
-preset dictionary (`DICTIONARY` in `ubs-crypto/src/compress.rs`); the top bit of `len`,
-still the length of the data itself, says so. Version 2 also authenticates its own version byte. Version 1
+a URL or title. Version 2 also authenticates its own version byte. Version 1
 (unpadded) is for what padding wouldn't hide: the account key, which is always
 32 bytes (wrapped, or sent to a new device while pairing), and file chunks,
 whose size the server knows anyway (see below). Each opener refuses the other
-version. Compressing before encrypting means a size depends a little on the content, not only
-its length. For a single page's record that hides more than before: nearly all of them
-now take the smallest envelope. A tabs snapshot holds the tabs of several sites, so in
-theory a site that works with the server, and can see its own tab's title change the
-snapshot's size bucket, could test guesses about the other tabs. It would need a great
-many snapshots with nothing else changing, and one is sent only at the browser's start,
-once a week and after 64 changes. Nothing the user types elsewhere, and no key, is ever
-compressed together with a page's text.
+version.
+
+Data that takes fewer steps compressed is raw DEFLATE instead; the top bit of `len`,
+still the length of the data itself, says so. Each object in the JSON is a DEFLATE
+stream of its own, one after another, and each starts from the same preset dictionary
+(`RECORDS` in `ubs-crypto/src/compress.rs`). So the text of one tab can't shorten
+another's: compressed together, a site working with the server could have tested guesses
+about the other tabs by the size of a snapshot, as in the CRIME attack. What is left is
+that a size depends a little on what a page's address and title say, not only on how long
+they are. For a single page's record that hides more than before, as nearly all now take
+the smallest envelope.
 
 Associated data binds the envelope to its place:
 

@@ -43,22 +43,89 @@ pub fn compress(dictionary: &[u8], data: &[u8], limit: usize) -> Option<Zeroizin
 
 /// The `len` bytes that [`compress`] was given, and how much of `packed` it took to say so.
 pub fn decompress(dictionary: &[u8], packed: &[u8], len: usize) -> Option<(Vec<u8>, usize)> {
-    // No DEFLATE stream says more than this: don't make room for a length that can't be true.
-    if len > packed.len().saturating_mul(1032) {
+    let mut streams = Unpacker::new(dictionary, packed, len)?;
+    let (data, read) = streams.next(packed, len)?;
+    (data.len() == len).then(|| (data.to_vec(), read))
+}
+
+/// Reads streams that all start from the same dictionary.
+struct Unpacker {
+    state: Box<DecompressorOxide>,
+    /// The dictionary, then room for a stream's data.
+    window: Zeroizing<Vec<u8>>,
+    dictionary: usize,
+}
+
+impl Unpacker {
+    fn new(dictionary: &[u8], packed: &[u8], len: usize) -> Option<Self> {
+        // No DEFLATE stream says more than this: don't make room for a length that can't be true.
+        if len > packed.len().saturating_mul(1032) {
+            return None;
+        }
+        let mut window = Zeroizing::new(vec![0; dictionary.len() + len]);
+        window[..dictionary.len()].copy_from_slice(dictionary);
+        Some(Self {
+            state: Box::new(DecompressorOxide::new()),
+            window,
+            dictionary: dictionary.len(),
+        })
+    }
+
+    /// The data of the stream `packed` starts with, at most `limit` bytes, and the stream's length.
+    fn next(&mut self, packed: &[u8], limit: usize) -> Option<(&[u8], usize)> {
+        self.state.init();
+        let (status, read, written) = inflate(
+            &mut self.state,
+            packed,
+            &mut self.window[..self.dictionary + limit],
+            self.dictionary,
+            TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
+        );
+        (status == TINFLStatus::Done).then(|| (&self.window[self.dictionary..][..written], read))
+    }
+}
+
+/// More objects than this aren't worth the time it takes to compress each.
+const MAX_OBJECTS: usize = 2000;
+
+/// JSON, as a stream for each object in it: an object's text can't shorten another's, so the size
+/// tells a site whose tab is in a list nothing about the tabs beside it (as in CRIME).
+///
+/// `None` unless that takes less than `limit` bytes.
+pub(crate) fn compress_objects(json: &[u8], limit: usize) -> Option<Zeroizing<Vec<u8>>> {
+    // Strings hold no bare quote, so none can hide where an object starts. One that ends in `{` looks
+    // like a start as well, which only splits its own object.
+    let mut starts: Vec<usize> = (1..json.len())
+        .filter(|&i| json[i..].starts_with(b"{\""))
+        .collect();
+    if starts.len() >= MAX_OBJECTS {
         return None;
     }
-    let mut out = Zeroizing::new(vec![0; dictionary.len() + len]);
-    out[..dictionary.len()].copy_from_slice(dictionary);
-    let mut state = Box::new(DecompressorOxide::new());
-    let (status, read, written) = inflate(
-        &mut state,
-        packed,
-        &mut out,
-        dictionary.len(),
-        TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
-    );
-    (status == TINFLStatus::Done && written == len)
-        .then(|| (out[dictionary.len()..].to_vec(), read))
+    starts.push(json.len());
+    let mut out = Zeroizing::new(Vec::with_capacity(limit));
+    let mut from = 0;
+    for to in starts {
+        let room = limit.checked_sub(out.len())?;
+        out.extend_from_slice(&compress(RECORDS, &json[from..to], room)?);
+        from = to;
+    }
+    Some(out)
+}
+
+/// The `len` bytes that [`compress_objects`] was given, and how much of `packed` it took.
+pub(crate) fn decompress_objects(packed: &[u8], len: usize) -> Option<(Vec<u8>, usize)> {
+    let mut streams = Unpacker::new(RECORDS, packed, len)?;
+    let mut out = Vec::with_capacity(len);
+    let mut read = 0;
+    while out.len() < len {
+        let (data, took) = streams.next(&packed[read..], len - out.len())?;
+        if data.is_empty() {
+            return None;
+        }
+        out.extend_from_slice(data);
+        read += took;
+    }
+    Some((out, read))
 }
 
 #[cfg(test)]
@@ -79,6 +146,31 @@ mod tests {
         assert_eq!(read, packed.len());
     }
 
+    fn list(tabs: &[&str]) -> Vec<u8> {
+        let tabs: Vec<_> = tabs
+            .iter()
+            .map(|title| format!(r#"{{"url":"https://a.example/","title":{title:?}}}"#))
+            .collect();
+        format!(r#"{{"windows":[[{}]],"base":"x"}}"#, tabs.join(",")).into_bytes()
+    }
+
+    fn size(json: &[u8]) -> isize {
+        let packed = compress_objects(json, 10_000).unwrap();
+        let (data, read) = decompress_objects(&packed, json.len()).unwrap();
+        assert_eq!((data.as_slice(), read), (json, packed.len()));
+        packed.len() as isize
+    }
+
+    #[test]
+    fn a_right_guess_about_another_tab_saves_nothing() {
+        let secret = "Your verification code is 482913 - Example Bank";
+        let gain = |guess| size(&list(&[guess, secret])) - size(&list(&[guess, "nothing"]));
+        assert_eq!(
+            gain(secret),
+            gain("My pictures of a very long walk along the canal")
+        );
+    }
+
     #[test]
     fn a_wrong_length_is_refused() {
         let packed = compress(RECORDS, TAB.as_bytes(), 1000).unwrap();
@@ -89,11 +181,27 @@ mod tests {
 
     proptest! {
         #[test]
+        fn a_tab_adds_the_same_whatever_is_beside_it(
+            // Also what looks like the start of an object, or its end.
+            one in r#"([a-c]{0,8}|\{"|"\}|\\|,){0,12}"#, other in r#"([a-c]{0,8}|\{"|"\}|\\|,){0,12}"#,
+            third in r#"([a-c]{0,8}|\{"|"\}|\\|,){0,12}"#, fourth in r#"([a-c]{0,8}|\{"|"\}|\\|,){0,12}"#,
+        ) {
+            prop_assert_eq!(
+                size(&list(&[&one, &third])) - size(&list(&[&other, &third])),
+                size(&list(&[&one, &fourth])) - size(&list(&[&other, &fourth])),
+            );
+        }
+
+        #[test]
         fn noise_is_refused_or_read_but_never_panics(
             noise in proptest::collection::vec(any::<u8>(), 0..600),
             len in 0usize..5000,
         ) {
             if let Some((data, read)) = decompress(RECORDS, &noise, len) {
+                prop_assert_eq!(data.len(), len);
+                prop_assert!(read <= noise.len());
+            }
+            if let Some((data, read)) = decompress_objects(&noise, len) {
                 prop_assert_eq!(data.len(), len);
                 prop_assert!(read <= noise.len());
             }
