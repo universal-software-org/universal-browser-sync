@@ -130,6 +130,16 @@ describe('requests', () => {
     expect(openDevices(other.key, [self])[0]!.receivesFiles).toBe(true);
   });
 
+  it('the open tabs view asks for the tabs and the state, which has the device list', async () => {
+    await signedIn();
+    const requests = countRequests();
+    const c = controller();
+    c.start();
+    await quiet(requests);
+    await c.handlers().browseTabs({ type: 'browseTabs' });
+    expect((await quiet(requests)).sort()).toEqual(['ws GET /v1/collections/tabs', 'ws GET /v1/state']);
+  });
+
   it('a tab that was waiting is opened from the state, without fetching commands', async () => {
     const { login, deviceId } = await signedIn();
     const other = await addDevice({ login });

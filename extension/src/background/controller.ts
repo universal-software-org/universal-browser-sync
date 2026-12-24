@@ -1000,10 +1000,11 @@ export class Controller {
       const previous = await devicesItem.getValue();
       // Nothing new, unless there is something to repair.
       if (state && !state.identity && previous.find((d) => d.current)?.receivesFiles === receivesFiles) return;
-      const identity = state?.identity;
-      let tag = identity ? state.identity_tag : null;
-      await this.account.refreshKeys(identity ? identity.account : await client.me());
-      let raw = identity ? identity.devices : await client.devices();
+      const { identity, identity_tag } = state?.identity ? state : await client.state();
+      if (!identity) throw new Error('The server left out the device list');
+      let tag: string | null = identity_tag;
+      await this.account.refreshKeys(identity.account);
+      let raw = identity.devices;
       // A device whose name upload failed repairs itself.
       if (raw.some((d) => d.current && !d.meta)) {
         await this.account.uploadOwnDeviceMeta();
