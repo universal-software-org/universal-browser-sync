@@ -50,6 +50,9 @@ pub struct PushOptions {
     /// changes it later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Vec<String>>,
+    /// As in [`crate::StateQuery`], for the state in `ready`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known: Option<String>,
 }
 
 /// A small write to a collection, sent along with the news of it.

@@ -43,6 +43,7 @@ import {
   type LastSync,
   accountItem,
   accountLimitsItem,
+  identityTagItem,
   lastSyncItem,
   updateNoticeItem,
 } from '@/lib/page-state';
@@ -493,7 +494,7 @@ export class Syncer {
   ): Promise<{ state?: StateResponse; collections: StateResponse['collections'] }> {
     let state: StateResponse;
     try {
-      state = brought ?? (await client.state());
+      state = brought ?? (await client.state(await identityTagItem.getValue()));
     } catch (err) {
       // A server without `/v1/state` only lists its collections, and needs an update.
       if (!(err instanceof ApiError && err.status === 404)) throw err;

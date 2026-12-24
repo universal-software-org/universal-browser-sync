@@ -48,19 +48,23 @@ pub async fn info(
 
 /// Combined state snapshot: collections `last_modified`, account keys, devices,
 /// sync epoch, waiting commands and usage in a single request.
-#[utoipa::path(get, path = "/state", operation_id = "get_state", tag = "meta", security(("device_token" = [])),
+#[utoipa::path(get, path = "/state", operation_id = "get_state", tag = "meta", params(ubs_proto::StateQuery), security(("device_token" = [])),
     responses((status = 200, body = ubs_proto::StateResponse, content_type = "application/cbor")))]
 pub async fn state(
     axum::extract::State(state): axum::extract::State<AppState>,
+    axum::extract::Query(query): axum::extract::Query<ubs_proto::StateQuery>,
     auth: crate::auth::DeviceAuth,
 ) -> crate::error::ApiResult<crate::cbor::Cbor<ubs_proto::StateResponse>> {
-    state_of(&state, auth).await.map(crate::cbor::Cbor)
+    state_of(&state, auth, query.known.as_deref())
+        .await
+        .map(crate::cbor::Cbor)
 }
 
 /// What [`state`] answers for a device.
 pub(crate) async fn state_of(
     state: &AppState,
     auth: crate::auth::DeviceAuth,
+    known: Option<&str>,
 ) -> crate::error::ApiResult<ubs_proto::StateResponse> {
     use crate::store::{AccountStore, CommandStore, DeviceStore, RecordStore};
     let (collections, account, devices, epoch_read, commands, usage) = tokio::try_join!(
@@ -78,14 +82,28 @@ pub(crate) async fn state_of(
         state.store.list_commands(auth.device_id),
         accounts::account_usage(state, auth.account_id),
     )?;
+    let identity = ubs_proto::Identity { account, devices };
+    let identity_tag = tag_of(&identity);
     Ok(ubs_proto::StateResponse {
         collections,
-        account,
-        devices,
+        identity: (known != Some(&identity_tag)).then_some(identity),
+        identity_tag,
         epoch: epoch_read.epoch,
         commands,
         usage,
     })
+}
+
+/// Stays the same until something in `identity` other than `last_seen` changes.
+fn tag_of(identity: &ubs_proto::Identity) -> String {
+    use sha2::Digest;
+    let mut same = identity.clone();
+    for device in &mut same.devices {
+        device.last_seen = 0;
+    }
+    let bytes = serde_json::to_vec(&same).expect("an identity serializes");
+    let digest = sha2::Sha256::digest(bytes);
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn v1() -> OpenApiRouter<AppState> {

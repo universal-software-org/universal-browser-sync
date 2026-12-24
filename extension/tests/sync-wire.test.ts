@@ -52,13 +52,7 @@ function withoutUnimplementedEvents() {
 function serverState(epoch: string): StateResponse {
   return {
     collections: [],
-    account: {
-      login: 'a@example.com',
-      salt: '',
-      kdf: { alg: 'argon2id', m_cost: 65536, t_cost: 3, p_cost: 1 },
-      wrapped_ak: '',
-    },
-    devices: [],
+    identity_tag: '',
     epoch,
     commands: [],
     usage: { used_bytes: 0, quota_bytes: 1, denied_collections: [], retention_days: 90, max_file_bytes: 0 },

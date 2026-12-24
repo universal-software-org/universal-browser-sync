@@ -45,8 +45,10 @@ export type Device = Schemas['Device'];
 export type Command = Omit<Schemas['Command'], 'payload'> & { payload: Uint8Array };
 export type StateResponse = {
   collections: CollectionInfo[];
-  account: AccountKeys;
-  devices: Device[];
+  /** Left out if we named its tag as the one we know. */
+  identity?: { account: AccountKeys; devices: Device[] };
+  /** Names the account's current keys and device list. */
+  identity_tag: string;
   epoch: string;
   /** Commands waiting for this device, oldest first. */
   commands: Command[];
@@ -408,9 +410,9 @@ export class SyncClient {
     return this.unwrap(this.json.GET('/v1/collections'));
   }
 
-  /** Everything a full sync asks before it moves records. */
-  state(): Promise<StateResponse> {
-    return this.cbor('/state', {}, MAX_COMMANDS_BYTES);
+  /** Everything a full sync asks before it moves records. `known`: the `identity_tag` of the last state taken over. */
+  state(known?: string | null): Promise<StateResponse> {
+    return this.cbor(known ? `/state?known=${known}` : '/state', {}, MAX_COMMANDS_BYTES);
   }
 
   /** `meta`: base64 of the device's name and browser, sealed under the account key. */

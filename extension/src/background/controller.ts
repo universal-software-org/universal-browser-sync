@@ -3,6 +3,7 @@
 // "Send to device" menu.
 import { initCrypto } from '@/crypto';
 import { isAndroid } from '@/lib/platform';
+import { storage } from 'wxt/utils/storage';
 import { browser } from 'wxt/browser';
 
 import { ApiError, type Command, type StateResponse, isNetworkError, pushUrl } from '@/api/client';
@@ -34,7 +35,7 @@ import {
   seenCommandsItem,
   sendQueueItem,
 } from '@/lib/storage';
-import { accountItem, devicesItem } from '@/lib/page-state';
+import { accountItem, devicesItem, identityTagItem } from '@/lib/page-state';
 import {
   CommandProcessor,
   type FileCommand,
@@ -865,7 +866,10 @@ export class Controller {
       onMoved: (cell) => void this.account.moved(account.deviceToken, cell),
     };
     const keepAwake = stayAwake ? () => void browser.runtime.getPlatformInfo() : undefined;
-    this.push = new PushChannel(url, account.deviceToken, handlers, { keepAwake });
+    this.push = new PushChannel(url, account.deviceToken, handlers, {
+      keepAwake,
+      known: () => identityTagItem.getValue(),
+    });
     this.push.watch(watched);
     this.push.start();
   }
@@ -983,22 +987,32 @@ export class Controller {
   private async refreshDevices(state?: StateResponse): Promise<void> {
     try {
       const { key, client } = await this.account.requireUnlocked();
-      await this.account.refreshKeys(state ? state.account : await client.me());
-      let raw = state ? state.devices : await client.devices();
+      const receivesFiles = await receiveFilesItem.getValue();
+      const previous = await devicesItem.getValue();
+      // Nothing new, unless there is something to repair.
+      if (state && !state.identity && previous.find((d) => d.current)?.receivesFiles === receivesFiles) return;
+      const identity = state?.identity;
+      let tag = identity ? state.identity_tag : null;
+      await this.account.refreshKeys(identity ? identity.account : await client.me());
+      let raw = identity ? identity.devices : await client.devices();
       // A device whose name upload failed repairs itself.
       if (raw.some((d) => d.current && !d.meta)) {
         await this.account.uploadOwnDeviceMeta();
         raw = await client.devices();
+        tag = null;
       }
       let devices = openDevices(key, raw);
       // This device's files setting didn't reach the server (offline or locked): publish it again.
       const self = devices.find((d) => d.current);
-      if (self && self.receivesFiles !== (await receiveFilesItem.getValue())) {
+      if (self && self.receivesFiles !== receivesFiles) {
         await this.account.uploadOwnDeviceMeta();
         devices = openDevices(key, await client.devices());
+        tag = null;
       }
-      const previous = await devicesItem.getValue();
-      await devicesItem.setValue(devices);
+      await storage.setItems([
+        { item: devicesItem, value: devices },
+        { item: identityTagItem, value: tag },
+      ]);
       if (JSON.stringify(previous) !== JSON.stringify(devices)) await this.rebuildMenus(devices);
     } catch (err) {
       if (!(err instanceof NotUnlockedError)) console.warn('[ubs] could not refresh devices', err);

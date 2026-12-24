@@ -1615,6 +1615,20 @@
         ],
         "summary": "Combined state snapshot: collections `last_modified`, account keys, devices,\nsync epoch, waiting commands and usage in a single request.",
         "operationId": "get_state",
+        "parameters": [
+          {
+            "name": "known",
+            "in": "path",
+            "description": "The `identity_tag` of the last state the caller took over.",
+            "required": true,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -1905,6 +1919,25 @@
           },
           "message": {
             "type": "string"
+          }
+        }
+      },
+      "Identity": {
+        "type": "object",
+        "description": "The part of the state that rarely changes, and takes the most room.",
+        "required": [
+          "account",
+          "devices"
+        ],
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/AccountKeys"
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Device"
+            }
           }
         }
       },
@@ -2517,16 +2550,12 @@
         "description": "Combined state snapshot returned by `GET /v1/state` (CBOR).\nEverything a full sync asks before it moves records, in one request.",
         "required": [
           "collections",
-          "account",
-          "devices",
+          "identity_tag",
           "epoch",
           "commands",
           "usage"
         ],
         "properties": {
-          "account": {
-            "$ref": "#/components/schemas/AccountKeys"
-          },
           "collections": {
             "type": "array",
             "items": {
@@ -2540,14 +2569,23 @@
             },
             "description": "Commands waiting for the calling device, oldest first, as `GET /v1/commands` lists them."
           },
-          "devices": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Device"
-            }
-          },
           "epoch": {
             "type": "string"
+          },
+          "identity": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Identity",
+                "description": "Left out if the caller named its [`Self::identity_tag`] as the one it knows."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "identity_tag": {
+            "type": "string",
+            "description": "Names the current identity, whatever [`Device::last_seen`](crate::Device::last_seen) says."
           },
           "usage": {
             "$ref": "#/components/schemas/AccountUsage"

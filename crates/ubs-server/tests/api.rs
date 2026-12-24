@@ -340,6 +340,7 @@ scenarios!(
     disk_full,
     push_rechecks_revocation,
     last_seen_refreshes,
+    state_leaves_out_a_known_identity,
     state_endpoint_returns_combined_snapshot,
     server_keepalive_sends_one_byte_frame,
     pairing_token_reuse,
@@ -2089,9 +2090,9 @@ async fn commands(dbs: &Databases) {
     );
 
     // The state a full sync asks for carries them too, with the account's usage and limits.
-    let state = b.client.state().await.unwrap();
+    let state = b.client.state(None).await.unwrap();
     assert_eq!(state.commands, inbox);
-    assert!(a.client.state().await.unwrap().commands.is_empty());
+    assert!(a.client.state(None).await.unwrap().commands.is_empty());
     let usage = b.client.usage().await.unwrap();
     assert!(usage.quota_bytes > 0);
     assert_eq!(state.usage, usage);
@@ -2583,13 +2584,23 @@ async fn push_targets_devices(dbs: &Databases) {
 
 /// A channel that carries requests, and the state its `ready` brought.
 async fn tunnel(session: &Session, client: Option<&str>) -> (Ws, ubs_proto::StateResponse) {
+    let options = ubs_proto::PushOptions {
+        client: client.map(Into::into),
+        ..Default::default()
+    };
+    tunnel_with(session, options).await
+}
+
+async fn tunnel_with(
+    session: &Session,
+    options: ubs_proto::PushOptions,
+) -> (Ws, ubs_proto::StateResponse) {
     let mut ws = ws_raw(session).await;
     let auth = ClientMessage::Auth {
         token: session.device_token().to_owned(),
         options: ubs_proto::PushOptions {
             requests: true,
-            client: client.map(Into::into),
-            ..Default::default()
+            ..options
         },
     };
     send_json(&mut ws, &auth).await;
@@ -2648,7 +2659,7 @@ async fn push_channel_carries_requests(dbs: &Databases) {
         .unwrap();
     let (mut wa, state) = tunnel(&a, None).await;
     let mut wb = push_channel(&b).await;
-    assert_eq!(state.devices.len(), 2);
+    assert_eq!(state.identity.unwrap().devices.len(), 2);
     assert_eq!(state.commands[0].payload, b"open-tab");
 
     let upload = RecordUpload {
@@ -3747,11 +3758,53 @@ async fn state_endpoint_returns_combined_snapshot(dbs: &Databases) {
         )
         .await
         .unwrap();
-    let st = b.client.state().await.unwrap();
+    let st = b.client.state(None).await.unwrap();
     assert_eq!(st.collections.len(), 1);
     assert_eq!(st.collections[0].name, "tabs");
-    assert_eq!(st.devices.len(), 2);
+    assert_eq!(st.identity.as_ref().unwrap().devices.len(), 2);
     assert!(!st.epoch.is_empty());
+}
+
+/// A device that names the keys and device list it already has isn't sent them again until they change.
+async fn state_leaves_out_a_known_identity(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
+    let a = srv.signup("known@example.com").await;
+    let b = srv.login("known@example.com").await;
+    let state = async |known: &str| b.client.state(Some(known)).await.unwrap();
+    let on_connect = async |known: &str| {
+        let options = ubs_proto::PushOptions {
+            known: Some(known.into()),
+            ..Default::default()
+        };
+        tunnel_with(&b, options).await.1
+    };
+
+    let first = b.client.state(None).await.unwrap();
+    assert!(first.identity.is_some());
+    let tag = first.identity_tag;
+    for again in [state(&tag).await, on_connect(&tag).await] {
+        assert_eq!(again.identity, None);
+        assert_eq!(again.identity_tag, tag);
+        assert_eq!(again.epoch, first.epoch);
+    }
+    // When a device was last seen changes all the time, and is not worth sending.
+    sqlx::query("UPDATE devices SET last_seen = last_seen - 100000")
+        .execute(&srv.db)
+        .await
+        .unwrap();
+    assert_eq!(state(&tag).await.identity, None);
+
+    a.client
+        .set_device_meta(&a.device_id, vec![2; 64])
+        .await
+        .unwrap();
+    for changed in [state(&tag).await, on_connect(&tag).await] {
+        assert_ne!(changed.identity_tag, tag);
+        assert_eq!(changed.identity.unwrap().devices.len(), 2);
+    }
+    let tag = state(&tag).await.identity_tag;
+    srv.login("known@example.com").await;
+    assert_eq!(state(&tag).await.identity.unwrap().devices.len(), 3);
 }
 
 async fn server_keepalive_sends_one_byte_frame(dbs: &Databases) {

@@ -257,7 +257,7 @@ async fn session(
             })
         });
     let ready = match &requests {
-        Some(_) => tunnel_ready(&state, auth).await,
+        Some(_) => tunnel_ready(&state, auth, options.known.as_deref()).await,
         None => json(&PushMessage::Ready),
     };
     if socket.send(ready).await.is_err() {
@@ -311,8 +311,8 @@ async fn session(
 
 /// The first message of a channel that carries requests: the state is read after the channel
 /// subscribed, so nothing that changes later goes unannounced.
-async fn tunnel_ready(state: &AppState, device: DeviceAuth) -> Message {
-    let found = crate::routes::state_of(state, device).await.ok();
+async fn tunnel_ready(state: &AppState, device: DeviceAuth, known: Option<&str>) -> Message {
+    let found = crate::routes::state_of(state, device, known).await.ok();
     let ready = |state| tunnel::encode(&TunnelMessage::Ready { state });
     ready(found.map(Box::new))
         .or_else(|| ready(None))

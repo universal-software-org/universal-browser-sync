@@ -152,13 +152,11 @@ impl Api {
         request.await
     }
 
-    pub async fn state(&self) -> Result<StateResponse> {
-        match self
-            .tunnelled("GET", "/v1/state".into(), None, Body::none())
-            .await?
-        {
+    pub async fn state(&self, known: Option<&str>) -> Result<StateResponse> {
+        let path = known.map_or("/v1/state".into(), |k| format!("/v1/state?known={k}"));
+        match self.tunnelled("GET", path, None, Body::none()).await? {
             Some(body) => from_cbor(&body),
-            None => self.http(0, self.client.state(), cbor_len).await,
+            None => self.http(0, self.client.state(known), cbor_len).await,
         }
     }
 

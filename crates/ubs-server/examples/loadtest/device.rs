@@ -418,6 +418,8 @@ pub struct Device {
     missed: bool,
     /// The server's epoch, as last heard.
     epoch: Option<String>,
+    /// The `identity_tag` of the last state.
+    known: Option<String>,
     /// Tab changes uploaded since the last snapshot.
     tab_changes: usize,
     rng: Rng,
@@ -478,6 +480,7 @@ impl Device {
             news: Default::default(),
             missed: false,
             epoch: None,
+            known: None,
             // As if it had been running a while.
             tab_changes: (rng.next_f64() * (model::MAX_CHANGES + 1) as f64) as usize,
             rng,
@@ -527,6 +530,7 @@ impl Device {
                 client: tunnel.then(|| concat!("cli/", env!("CARGO_PKG_VERSION")).to_owned()),
                 // Tabs are only published.
                 watch: tunnel.then(|| vec!["history".to_owned(), "bookmarks".to_owned()]),
+                known: self.known.clone().filter(|_| tunnel),
             },
         }
     }
@@ -820,7 +824,7 @@ impl Device {
         let mut state = brought;
         if state.is_none() && matches!(self.model, ClientModel::V1Opt | ClientModel::Tunnel) {
             state = self
-                .timed("state", self.api.state())
+                .timed("state", self.api.state(self.known.as_deref()))
                 .await
                 .ok()
                 .map(Box::new);
@@ -850,6 +854,9 @@ impl Device {
         // before it asked for them all the same.
         let commands = state.and_then(|st| {
             self.epoch = Some(st.epoch);
+            if self.model == ClientModel::Tunnel {
+                self.known = Some(st.identity_tag);
+            }
             (self.model == ClientModel::Tunnel).then_some(st.commands)
         });
         for (c, unchanged) in unchanged.into_iter().enumerate() {

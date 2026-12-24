@@ -41,6 +41,8 @@ export interface PushOptions {
    * WebSocket receives. For Chrome, traffic counts too, but the server's keepalives come less often.
    */
   keepAwake?: () => void;
+  /** The `identity_tag` we know, so that the state in `ready` can leave the rest out. */
+  known?: () => Promise<string | null>;
   awakeMs?: number;
 }
 
@@ -98,6 +100,7 @@ export class PushChannel implements Tunnel {
   private readonly WS: typeof WebSocket;
   private readonly keepAwake: (() => void) | undefined;
   private readonly awakeMs: number;
+  private readonly known: () => Promise<string | null>;
   private watched: string[] | undefined;
 
   constructor(
@@ -114,6 +117,7 @@ export class PushChannel implements Tunnel {
     this.backoffMs = options.backoffMs ?? [1_000, 2_000, 5_000, 10_000, 30_000, 60_000];
     this.WS = options.WebSocketImpl ?? WebSocket;
     this.keepAwake = options.keepAwake;
+    this.known = options.known ?? (async () => null);
     this.awakeMs = options.awakeMs ?? 20_000;
   }
 
@@ -212,7 +216,11 @@ export class PushChannel implements Tunnel {
     }, this.connectTimeoutMs);
     const client = clientHeader() ?? undefined;
     const auth = { type: 'auth', token: this.token, keepalive: 'server', requests: true, client };
-    ws.onopen = () => ws.send(JSON.stringify({ ...auth, watch: this.watched }));
+    const known = this.known().catch(() => null);
+    ws.onopen = async () => {
+      const tag = (await known) ?? undefined;
+      if (this.ws === ws) ws.send(JSON.stringify({ ...auth, known: tag, watch: this.watched }));
+    };
     ws.onmessage = (event) => {
       if (this.ws !== ws) return;
       this.lastHeard = Date.now();

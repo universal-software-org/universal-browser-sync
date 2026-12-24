@@ -630,6 +630,11 @@ export interface components {
             error: string;
             message: string;
         };
+        /** @description The part of the state that rarely changes, and takes the most room. */
+        Identity: {
+            account: components["schemas"]["AccountKeys"];
+            devices: components["schemas"]["Device"][];
+        };
         KdfParams: {
             /**
              * @description Which KDF, such as `argon2id`. Clients know the names; the server only
@@ -889,12 +894,13 @@ export interface components {
          *     Everything a full sync asks before it moves records, in one request.
          */
         StateResponse: {
-            account: components["schemas"]["AccountKeys"];
             collections: components["schemas"]["CollectionInfo"][];
             /** @description Commands waiting for the calling device, oldest first, as `GET /v1/commands` lists them. */
             commands: components["schemas"]["Command"][];
-            devices: components["schemas"]["Device"][];
             epoch: string;
+            identity?: components["schemas"]["Identity"] | null;
+            /** @description Names the current identity, whatever [`Device::last_seen`](crate::Device::last_seen) says. */
+            identity_tag: string;
             usage: components["schemas"]["AccountUsage"];
         };
         UploadResult: {
@@ -2041,7 +2047,10 @@ export interface operations {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                /** @description The `identity_tag` of the last state the caller took over. */
+                known: string | null;
+            };
             cookie?: never;
         };
         requestBody?: never;

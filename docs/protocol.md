@@ -60,8 +60,11 @@ before it, even if the server clock goes backwards.
 
 - `GET /collections`: each collection's `last_modified`.
 - `GET /state` (CBOR): everything a full sync asks first, in one request:
-  `collections`, `account` (keys/KDF parameters), `devices`, the account's
-  current `epoch`, the `commands` waiting for this device and the `usage`.
+  `collections`, `identity` (the `account`'s keys and KDF parameters, and the
+  `devices`), the account's current `epoch`, the `commands` waiting for this
+  device and the `usage`. `identity_tag` names the current `identity`; with
+  `?known=<identity_tag>` an identity that is still the same is left out. The tag
+  doesn't change with a device's `last_seen`, so that can be older than it was.
 - `GET /collections/{name}?since=&after_id=&limit=`: records changed after a
   cursor, oldest first. The response has `records`, the collection's
   `last_modified`, `tombstones_purged_until` (the newest tombstone the server
@@ -232,6 +235,8 @@ stands in for the `X-UBS-Client` header. The messages are binary frames of CBOR:
 - The server's `ready` becomes `{type: "ready", state}`, where `state` is what
   `GET /state` would answer, or null if it is too large to send here. It is read
   after the channel started listening, so anything later is announced.
+  `"known":"<identity_tag>"` in the first message does what `known` does for
+  `GET /state`.
 - Request: `{id, method, path, since?, json?, body?}`. `id` is the client's
   choice, above 0; `path` starts with `/v1/` and includes the query; `since` is
   `X-If-Unmodified-Since`; `body` is CBOR, or JSON with `json: true`. At most

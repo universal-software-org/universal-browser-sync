@@ -3,13 +3,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 
-import type { Command } from '@/api/client';
+import type { Command, StateResponse } from '@/api/client';
 import type { AccountManager } from '@/background/account';
 import { Controller } from '@/background/controller';
 import { PushChannel } from '@/background/push';
 import { encodeJson, toBase64 } from '@/lib/bytes';
+import { openDevices } from '@/lib/device-meta';
 import { idbHistoryStore } from '@/lib/history-store';
-import { type LastSync, accountItem } from '@/lib/page-state';
+import { type LastSync, accountItem, devicesItem, receiveFilesItem } from '@/lib/page-state';
 import { collectionSettingsItem, lastFullSyncItem, sendQueueItem } from '@/lib/storage';
 import { sendTab } from '@/sync/commands';
 
@@ -50,6 +51,10 @@ async function quiet(requests: () => string[], ms = 400): Promise<string[]> {
     all.push(...more);
   }
 }
+
+/** Where `onReady(ws, state)` can be watched. */
+const PushHandlersOf = () =>
+  PushChannel.prototype as unknown as { onReady(ws: WebSocket, state?: StateResponse): void };
 
 function controller(): Controller {
   const c = new Controller('firefox');
@@ -92,6 +97,37 @@ describe('requests', () => {
     controller().start();
     await fakeBrowser.alarms.onAlarm.trigger({ name: 'ubs-periodic-sync', scheduledTime: Date.now() } as never);
     expect(await quiet(requests)).toEqual([]);
+  });
+
+  it('the keys and device list come along only when they changed', async () => {
+    const { login } = await signedIn();
+    const channel = PushChannel.prototype as unknown as { onReady(ws: WebSocket, state?: StateResponse): void };
+    const brought = vi.spyOn(channel, 'onReady');
+    const requests = countRequests();
+    const start = async () => {
+      const c = controller();
+      c.start();
+      await vi.waitFor(() => expect(brought).toHaveBeenCalled(), 5_000);
+      const made = await quiet(requests);
+      const state = brought.mock.calls.splice(0)[0]![1]!;
+      (c as unknown as { push: PushChannel }).push.stop();
+      return { identity: state.identity, made };
+    };
+    const known = async () => (await devicesItem.getValue()).length;
+
+    expect((await start()).identity).toBeTruthy();
+    expect((await start()).identity).toBeUndefined();
+    const other = await addDevice({ login });
+    expect((await start()).identity).toBeTruthy();
+    expect(await known()).toBe(2);
+    expect((await start()).identity).toBeUndefined();
+    expect(await known()).toBe(2);
+
+    // The setting couldn't be published, so the next state does it though nothing changed there.
+    await receiveFilesItem.setValue(true);
+    expect((await start()).made).toContainEqual(expect.stringMatching('^ws PATCH /v1/devices/'));
+    const self = (await other.client.devices()).find((d) => !d.current)!;
+    expect(openDevices(other.key, [self])[0]!.receivesFiles).toBe(true);
   });
 
   it('a tab that was waiting is opened from the state, without fetching commands', async () => {
@@ -246,9 +282,13 @@ describe('requests', () => {
     requests();
     const opened = async (url: string) => expect(await fakeBrowser.tabs.query({ url })).toHaveLength(1);
     await vi.waitFor(() => opened('https://example.com/one').then(() => opened('https://example.com/two')), 5_000);
-    const made = await quiet(requests);
+    const made: string[] = [];
+    await vi.waitFor(() => {
+      made.push(...requests());
+      expect(made.filter((r) => r.startsWith('ws DELETE'))).toHaveLength(2);
+    }, 5_000);
+    made.push(...(await quiet(requests)));
     expect(made.filter((r) => r.startsWith('ws GET'))).toEqual([]);
-    expect(made.filter((r) => r.startsWith('ws DELETE'))).toHaveLength(2);
   });
 
   it('a tab whose news overtakes an older state answer is still opened', async () => {

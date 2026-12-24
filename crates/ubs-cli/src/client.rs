@@ -268,8 +268,13 @@ impl Client {
         self.json(self.request(Method::GET, "/collections")).await
     }
 
-    pub async fn state(&self) -> Result<StateResponse> {
-        self.cbor(self.request(Method::GET, "/state")).await
+    /// `known`: the `identity_tag` of a state already taken over, whose identity can be left out.
+    pub async fn state(&self, known: Option<&str>) -> Result<StateResponse> {
+        self.cbor(
+            self.request(Method::GET, "/state")
+                .query(&[("known", known)]),
+        )
+        .await
     }
 
     pub async fn get_records(&self, collection: &str, query: &RecordQuery) -> Result<RecordPage> {

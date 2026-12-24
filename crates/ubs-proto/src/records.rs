@@ -106,14 +106,34 @@ pub struct CollectionInfo {
     pub last_modified: Timestamp,
 }
 
+/// The part of the state that rarely changes, and takes the most room.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct Identity {
+    pub account: crate::AccountKeys,
+    pub devices: Vec<crate::Device>,
+}
+
+/// Query of `GET /v1/state`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
+pub struct StateQuery {
+    /// The `identity_tag` of the last state the caller took over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known: Option<String>,
+}
+
 /// Combined state snapshot returned by `GET /v1/state` (CBOR).
 /// Everything a full sync asks before it moves records, in one request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct StateResponse {
     pub collections: Vec<CollectionInfo>,
-    pub account: crate::AccountKeys,
-    pub devices: Vec<crate::Device>,
+    /// Left out if the caller named its [`Self::identity_tag`] as the one it knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<Identity>,
+    /// Names the current identity, whatever [`Device::last_seen`](crate::Device::last_seen) says.
+    pub identity_tag: String,
     pub epoch: String,
     /// Commands waiting for the calling device, oldest first, as `GET /v1/commands` lists them.
     pub commands: Vec<Command>,

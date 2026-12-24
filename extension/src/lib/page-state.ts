@@ -89,6 +89,12 @@ export interface DeviceInfo {
 
 export const devicesItem = storage.defineItem<DeviceInfo[]>('local:devices', { fallback: [] });
 
+/**
+ * The `identity_tag` of the state that `devicesItem` and the account's keys came from, written together
+ * with it: the server leaves both out of a state while they are the same. None if they came some other way.
+ */
+export const identityTagItem = storage.defineItem<string | null>('local:identityTag', { fallback: null });
+
 /** This device lets the account's other devices send it files, saved straight to Downloads. */
 export const receiveFilesItem = storage.defineItem<boolean>('local:receiveFiles', { fallback: false });
 
