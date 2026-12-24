@@ -99,18 +99,20 @@ describe('records sent along with a change', () => {
       id: fc.constantFrom('p', 'q', 'r'),
       data: fc.option(fc.nat(99), { nil: null }),
       /** What becomes of the news: records, only the news, or nothing, as when the connection was down. */
-      news: fc.constantFrom('records', 'records', 'records', 'announced', 'lost'),
-      late: fc.boolean(),
-      own: fc.boolean(),
+      news: fc.oneof({ weight: 8, arbitrary: fc.constant('records') }, fc.constantFrom('announced', 'lost')),
+      late: fc.nat(5).map((n) => n === 0),
+      own: fc.nat(3).map((n) => n === 0),
       sync: fc.boolean(),
     });
     await fc.assert(
-      fc.asyncProperty(fc.array(step, { minLength: 1, maxLength: 8 }), async (steps) => {
+      fc.asyncProperty(fc.array(step, { minLength: 1, maxLength: 12, size: 'max' }), async (steps) => {
         const a = await signupDevice();
         const b = await addDevice(a);
         const { calls, api } = counting(b);
         const engine = new SyncEngine(api, b.key, memoryCursors(), {}, crypto.randomUUID());
         const c = new MemoryCollection('history');
+        // With something to read, or the first news would always need a pull.
+        await write(a, 'history', [{ id: 'first', data: 0 }]);
         await engine.sync(c);
         const offers = new Offers();
         let late: RecordChange | undefined;
@@ -148,10 +150,10 @@ describe('records sent along with a change', () => {
           if (s.sync && !missed) await sync();
         }
         await engine.sync(c);
-        const { records } = await a.client.getRecords('history', { since: 0 });
-        const live = records.filter((r) => !r.deleted && r.id !== 'own').map((r) => r.id);
-        const { own: _, ...mine } = latest(c);
-        expect(Object.keys(mine).sort()).toEqual(live.sort());
+        const written = Object.fromEntries(steps.map((s) => [s.id, s.data]));
+        const live = Object.fromEntries(Object.entries(written).filter(([, data]) => data !== null));
+        const { own: _, first: _first, ...mine } = latest(c);
+        expect(mine).toEqual(live);
       }),
       { numRuns: RUNS, ...(SEED !== undefined && { seed: SEED }) },
     );
