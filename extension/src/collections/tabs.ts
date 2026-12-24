@@ -74,7 +74,7 @@ export interface TabsDeps {
 }
 
 export const TABS_SCHEMA = 1;
-/** Snapshots from devices that stop syncing expire after three weeks. */
+/** Tabs of devices that stop syncing expire after three weeks. */
 const TTL_SECS = 21 * 24 * 3600;
 /**
  * An unchanged snapshot is uploaded again this often, well before it expires, so a browser left with

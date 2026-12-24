@@ -252,20 +252,20 @@ describe('TabsCollection', () => {
 
     await engineA.sync(devA.c);
     // B fetches without syncing tabs itself.
-    expect((await loadTabs(b.client, b.key)).devices).toEqual([
+    expect((await loadTabs(b.client, b.key)).view.devices).toEqual([
       expect.objectContaining({ deviceId: a.deviceId, windows: [[expect.objectContaining({ title: 'News' })]] }),
     ]);
 
     devA.state.tabs = [tab({ url: 'about:newtab' })];
     await engineA.sync(devA.c);
-    expect((await loadTabs(b.client, b.key)).devices).toEqual([
+    expect((await loadTabs(b.client, b.key)).view.devices).toEqual([
       expect.objectContaining({ deviceId: a.deviceId, windows: [] }),
     ]);
 
     // Turning tabs off on A removes its snapshot from the server.
     devA.state.shared = false;
     await engineA.sync(devA.c);
-    expect((await loadTabs(b.client, b.key)).devices).toEqual([]);
+    expect((await loadTabs(b.client, b.key)).view.devices).toEqual([]);
   });
 
   it('sends a changed tab, not a hundred: 20 times less over a day of changes', async () => {
@@ -303,7 +303,7 @@ describe('TabsCollection', () => {
       else state.tabs = state.tabs.map((t, i) => (i === at ? { ...page(i, n), index: t.index } : t));
       expect((await engine.sync(c)).uploaded).toBe(1);
       if (n % 20 === 0 || n < 5) {
-        const [seen] = (await loadTabs(b.client, b.key)).devices;
+        const [seen] = (await loadTabs(b.client, b.key)).view.devices;
         expect(seen!.windows).toEqual(snapshotWindows(state.tabs));
       }
     }

@@ -8,7 +8,7 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { loadTabs } from '@/background/browse';
+import { BrowseCache, loadTabs } from '@/background/browse';
 import { type RawTab, type TabsChain, TabsCollection, isSyncableUrl, snapshotWindows } from '@/collections/tabs';
 import { SyncEngine } from '@/sync/engine';
 import type { RecordApi } from '@/sync/engine';
@@ -112,11 +112,12 @@ describe('tab snapshots, property tests', () => {
   });
 
   type Fate = 'pass' | 'down' | 'lost';
-  /** `edit` changes one of many tabs, as people do; `restart` is the browser starting again. */
+  /** `edit` changes one of many tabs, as people do; `restart` is the browser starting again, `look` the other device showing the tabs. */
   type Step =
     | { do: 'tabs'; tabs: RawTab[] }
     | { do: 'edit'; at: number; tab: RawTab | null }
     | { do: 'restart' }
+    | { do: 'look' }
     | { do: 'share'; on: boolean }
     | { do: 'sync'; fate: Fate };
   const step: fc.Arbitrary<Step> = fc.oneof(
@@ -130,6 +131,7 @@ describe('tab snapshots, property tests', () => {
       }),
     },
     fc.record({ do: fc.constant('restart' as const) }),
+    { weight: 2, arbitrary: fc.record({ do: fc.constant('look' as const) }) },
     { weight: 2, arbitrary: fc.record({ do: fc.constant('share' as const), on: fc.boolean() }) },
     {
       weight: 8,
@@ -148,6 +150,7 @@ describe('tab snapshots, property tests', () => {
         const a = await signupDevice();
         const b = await addDevice(a);
         const state = { tabs: MANY, shared: true };
+        const reader = new BrowseCache();
         const chain = memoryItem<TabsChain | null>(null);
         let fate: Fate = 'pass';
         const api: RecordApi = {
@@ -183,6 +186,7 @@ describe('tab snapshots, property tests', () => {
           else if (s.do === 'restart') await chain.setValue(null);
           else if (s.do === 'edit') state.tabs = edited(state.tabs, s.at, s.tab);
           else if (s.do === 'share') state.shared = s.on;
+          else if (s.do === 'look') await reader.tabs(b.client, b.key);
           else {
             fate = s.fate;
             await engine.sync(collection).catch(() => {});
@@ -191,7 +195,7 @@ describe('tab snapshots, property tests', () => {
         fate = 'pass';
         await engine.sync(collection);
 
-        const seen = (await loadTabs(b.client, b.key)).devices.filter((d) => d.deviceId === a.deviceId);
+        const seen = (await loadTabs(b.client, b.key)).view.devices.filter((d) => d.deviceId === a.deviceId);
         const open = state.tabs.filter((t) => !t.incognito);
         if (!state.shared) reached.hidden++;
         else if (open.length > 0) reached.shown++;
@@ -202,6 +206,9 @@ describe('tab snapshots, property tests', () => {
             snapshotWindows(state.tabs).map((w) => w.map((t) => expect.objectContaining(t))),
           );
         }
+        // Whoever read along only fetched what changed, and sees the same.
+        const { loadedAt: _, ...all } = (await loadTabs(b.client, b.key)).view;
+        expect(await reader.tabs(b.client, b.key)).toMatchObject(all);
         if (!state.shared) {
           const left = (await b.client.getRecords('tabs', { limit: 1000 })).records.filter((r) => !r.deleted);
           expect(left).toEqual([]);

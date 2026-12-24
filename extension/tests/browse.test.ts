@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 
 import { BrowseCache, HISTORY_PAGE, UNSORTED_LABEL, bookmarkTree } from '@/background/browse';
@@ -237,6 +237,43 @@ describe('BrowseCache against the server', () => {
     cache.clear();
     offline = true;
     await expect(cache.bookmarks(api, device.key)).rejects.toThrow('Server unreachable');
+  });
+
+  it('fetches open tabs in full once, then only what changed, and in full again a day later', async () => {
+    const device = await signupDevice();
+    const window = (url: string) => [[{ url, title: url, pinned: false }]];
+    const snapshot = (id: string, url: string) => ({
+      id,
+      data: { deviceId: id, deviceName: id, browser: 'firefox', updated: 1, base: 'b', windows: window(url) },
+    });
+    let fetched = 0;
+    const api: Parameters<BrowseCache['tabs']>[0] = {
+      getRecords: async (name, query) => {
+        const page = await device.client.getRecords(name, query);
+        fetched += page.records.length;
+        return page;
+      },
+    };
+    const look = async () => {
+      fetched = 0;
+      const { devices } = await cache.tabs(api, device.key);
+      return { fetched, urls: devices.map((d) => d.windows[0]![0]!.url).sort() };
+    };
+    const cache = new BrowseCache();
+    await upload(device, 'tabs', [snapshot('one', 'https://one.example/'), snapshot('two', 'https://two.example/')]);
+    expect(await look()).toEqual({ fetched: 2, urls: ['https://one.example/', 'https://two.example/'] });
+    expect((await look()).fetched).toBe(0);
+    await upload(device, 'tabs', [
+      { id: 'one.1', data: { base: 'b', updated: 2, windows: window('https://new.example/') } },
+    ]);
+    expect(await look()).toEqual({ fetched: 1, urls: ['https://new.example/', 'https://two.example/'] });
+
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 25 * 3600 * 1000 });
+    try {
+      expect((await look()).fetched).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('forgets everything on clear, including a load that was running', async () => {

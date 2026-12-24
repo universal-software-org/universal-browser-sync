@@ -3,9 +3,8 @@
 //
 // Decrypted data is kept only in memory: never in extension storage, so it is gone when the
 // background restarts. Everything is cached in `BrowseCache`, which the controller clears on lock
-// and sign-out, so it never outlives the unlocked key. Bookmarks and history requests after the
-// first fetch only what changed since the last one; `refresh` starts over. Open tabs change too
-// often for that and are fetched in full every time. When fetching fails, the last copy comes back
+// and sign-out, so it never outlives the unlocked key. Requests after the
+// first fetch only what changed since the last one; `refresh` starts over. When fetching fails, the last copy comes back
 // with the error, so the views still show something offline.
 import type { RecordPage } from '@/api/client';
 import {
@@ -25,6 +24,7 @@ type PageCursor = NonNullable<RecordPage['next']>;
 const BOOKMARK_PAGE = 1000;
 /** A device has a snapshot, up to 256 KiB, and up to 64 small changes. */
 const TABS_PAGE = 200;
+const TABS_REREAD_MS = 24 * 3600 * 1000;
 export const HISTORY_PAGE = 100;
 
 export type BookmarkView =
@@ -79,6 +79,14 @@ interface ReadMark {
   epoch: string;
 }
 
+interface TabsState {
+  /** Snapshots and changes, as they came. */
+  records: Map<string, unknown>;
+  mark: ReadMark;
+  readInFull: number;
+  view: TabsView;
+}
+
 interface BookmarksState {
   records: Map<string, BookmarkRecord>;
   mark: ReadMark;
@@ -122,9 +130,10 @@ class SingleFlight<V> {
 }
 
 export class BrowseCache {
-  private tabsView: TabsView | undefined;
+  private tabsState: TabsState | undefined;
   private bookmarksState: BookmarksState | undefined;
   private historyState: HistoryState | undefined;
+  private readonly tabsFlight = new SingleFlight<TabsView>();
   private readonly bookmarksFlight = new SingleFlight<BookmarksView>();
   private readonly historyFlight = new SingleFlight<HistoryView>();
   /** Bumped by clear(), so a load that was running then doesn't refill the cache. */
@@ -132,21 +141,24 @@ export class BrowseCache {
 
   clear(): void {
     this.generation += 1;
-    this.tabsView = undefined;
+    this.tabsState = undefined;
     this.bookmarksState = undefined;
     this.historyState = undefined;
+    this.tabsFlight.reset();
     this.bookmarksFlight.reset();
     this.historyFlight.reset();
   }
 
-  /** Every device's open tabs, fetched in full each time. */
+  /** Every device's open tabs; fetched in full once, then only what changed since. */
   tabs(api: Api, key: AccountKey): Promise<TabsView> {
-    const generation = this.generation;
-    const loading = loadTabs(api, key).then((view) => {
-      if (this.generation === generation) this.tabsView = view;
-      return view;
+    return this.tabsFlight.run(() => {
+      const generation = this.generation;
+      const loaded = loadTabs(api, key, this.tabsState).then((state) => {
+        if (this.generation === generation) this.tabsState = state;
+        return state.view;
+      });
+      return this.orLastCopy(loaded, generation, () => this.tabsState?.view);
     });
-    return this.orLastCopy(loading, generation, () => this.tabsView);
   }
 
   /** Every bookmark, as a tree; fetched in full once, then brought up to date on each call until `refresh`. */
@@ -210,46 +222,49 @@ function canReadOn(mark: ReadMark, page: RecordPage): boolean {
   return page.epoch === mark.epoch && page.tombstones_purged_until <= mark.upTo;
 }
 
-/** Every device's open tabs snapshot that hasn't expired. */
-export async function loadTabs(api: Api, key: AccountKey): Promise<TabsView> {
-  const keys = key.collection('tabs');
-  const records = new Map<string, unknown>();
-  try {
-    let cursor: PageCursor | null | undefined;
-    do {
-      const page = await api.getRecords('tabs', {
-        since: cursor?.since ?? 0,
-        after_id: cursor?.after_id,
-        limit: TABS_PAGE,
-      });
-      for (const r of decryptRecords(keys, page.records).incoming) {
-        if (r.deleted || r.schema !== TABS_SCHEMA) records.delete(r.id);
-        else records.set(r.id, r.data);
-      }
-      cursor = page.next;
-    } while (cursor);
-  } finally {
-    keys.free();
-  }
-  return { devices: joinTabs(records).sort((a, b) => b.updated - a.updated), loadedAt: Date.now() };
+/** Every device's open tabs that haven't expired; with `previous`, what it holds brought up to date. */
+export async function loadTabs(api: Api, key: AccountKey, previous?: TabsState): Promise<TabsState> {
+  const now = Date.now();
+  // The server drops expired records without a word to those who read them before.
+  const base = previous && now - previous.readInFull < TABS_REREAD_MS ? previous : undefined;
+  const { records, mark } = await readOn(api, key, 'tabs', TABS_PAGE, base, (r) =>
+    r.schema === TABS_SCHEMA ? r.data : null,
+  );
+  const devices = joinTabs(records).sort((a, b) => b.updated - a.updated);
+  return { records, mark, readInFull: base?.readInFull ?? now, view: { devices, loadedAt: now } };
+}
+
+/** Every bookmark, or with `previous`, the bookmarks it holds plus what changed since. */
+async function loadBookmarks(api: Api, key: AccountKey, previous: BookmarksState | undefined): Promise<BookmarksState> {
+  const { records, mark } = await readOn(api, key, 'bookmarks', BOOKMARK_PAGE, previous, (r) =>
+    r.schema === BOOKMARKS_SCHEMA ? parseBookmarkRecord(r.data) : null,
+  );
+  return { records, mark, view: { roots: bookmarkTree(records), loadedAt: Date.now() } };
 }
 
 /**
- * Every bookmark, or with `previous`, the bookmarks it holds plus what changed since. Starts over
- * if changes may have been missed (a restore, or purged tombstones).
+ * A collection's records that `parse` accepts, by ID; with `previous`, those it holds plus what
+ * changed since. Starts over if changes may have been missed (a restore, or purged tombstones).
  */
-async function loadBookmarks(api: Api, key: AccountKey, previous: BookmarksState | undefined): Promise<BookmarksState> {
-  const keys = key.collection('bookmarks');
+async function readOn<R>(
+  api: Api,
+  key: AccountKey,
+  collection: string,
+  limit: number,
+  previous: { records: Map<string, R>; mark: ReadMark } | undefined,
+  parse: (record: Incoming) => R | null,
+): Promise<{ records: Map<string, R>; mark: ReadMark }> {
+  const keys = key.collection(collection);
   let records = new Map(previous?.records);
   let since = previous?.mark.upTo ?? 0;
   let mark: ReadMark | undefined;
   try {
     let cursor: PageCursor | null | undefined;
     do {
-      const page = await api.getRecords('bookmarks', {
+      const page = await api.getRecords(collection, {
         since: cursor?.since ?? since,
         after_id: cursor?.after_id,
-        limit: BOOKMARK_PAGE,
+        limit,
       });
       if (previous && !cursor && !canReadOn(previous.mark, page)) {
         records = new Map();
@@ -258,8 +273,8 @@ async function loadBookmarks(api: Api, key: AccountKey, previous: BookmarksState
         continue;
       }
       for (const r of decryptRecords(keys, page.records).incoming) {
-        const record = r.deleted || r.schema !== BOOKMARKS_SCHEMA ? null : parseBookmarkRecord(r.data);
-        if (record) records.set(r.id, record);
+        const record = r.deleted ? null : parse(r);
+        if (record !== null) records.set(r.id, record);
         else records.delete(r.id);
       }
       cursor = page.next;
@@ -268,7 +283,7 @@ async function loadBookmarks(api: Api, key: AccountKey, previous: BookmarksState
   } finally {
     keys.free();
   }
-  return { records, mark, view: { roots: bookmarkTree(records), loadedAt: Date.now() } };
+  return { records, mark };
 }
 
 /**
