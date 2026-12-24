@@ -212,8 +212,7 @@ the server a receipt is one more command between two of the account's devices.
 
 `GET /v1/ws` upgrades to a WebSocket. The first client message must be
 `{"type":"auth","token":"…"}` (browsers cannot set headers on WebSockets, and
-a token in the URL would end up in logs), as JSON or as a packed CBOR frame like the
-messages below, which is half the size. The server answers `{"type":"ready"}`
+a token in the URL would end up in logs). The server answers `{"type":"ready"}`
 and then sends:
 
 - `{"type":"changed","collections":[…]}`: another device wrote; an empty list
@@ -228,22 +227,15 @@ into one-way server keepalives by sending `{"type":"auth","token":"…","keepali
 in which case the server sends a 1-byte `" "` text frame every 45 s (enough for
 proxies that drop a connection after a minute of silence) instead of WebSocket ping
 frames; the extension keeps its background awake by itself. The frame comes only after
-that long without an answer to a request. `"keepalive_ms":180000` in the first message, or
-`{"type":"keepalive","ms":180000}` later, asks for a longer wait, up to 5 minutes. The
-extension starts at 45 s and goes to 90 s and then 3 min after three such waits that
-went well; if the connection is lost in a longer one, it goes back for a day. Close
+that long without an answer to a request. The extension replaces a connection that has been
+silent for 70 s, looking every 15 s. Close
 codes: 4401 unauthorized, 4403 revoked, 4421 moved, 4429 too many connections.
 
 ### Requests over the push channel
 
 A client that adds `"requests":true` to its first message sends its API requests
 over the same connection, so it needs no other. `"client":"extension/<version>"`
-stands in for the `X-UBS-Client` header. The messages are CBOR maps, in binary frames.
-A frame is the map itself (first byte 0xa0 or above) or, if that is shorter, the map
-packed (`ubs-proto/src/frame.rs`): the length of its names (3 bytes, big-endian), the names
-as raw DEFLATE with a preset dictionary, then the payloads. A payload is what follows each
-`gpayloadY` (the CBOR of `"payload"` and a byte string of 256 bytes or more) and two bytes
-of length, and the names are the map without them. The messages:
+stands in for the `X-UBS-Client` header. The messages are CBOR maps, in binary frames:
 
 - The server's `ready` becomes `{type: "ready", state}`, where `state` is what
   `GET /state` would answer, or null if it is too large to send here. It is read

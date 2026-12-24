@@ -325,8 +325,7 @@ abruptly.
   encrypted;
 - the state leaves out the keys and device list while the browser has them already;
 - a page visit uploads its tabs and history in one request and one transaction;
-- while the channel is up, a full sync runs once an hour, or after 15 minutes if
-  something failed or waits to be sent;
+- while the channel is up, a full sync still runs every 15 minutes;
 - Firefox's background page is kept awake on desktop, so its channel stays up.
 
 Three alternating rounds against `v1-opt` (5,000 users, 10,000 browsers, normal
@@ -347,6 +346,12 @@ speed, held 120 s, 100 tabs open, whose snapshot takes 24 KiB for `v1-opt` and
 A backup ran on the machine during the second `v1-opt` round, which made its own
 latency and memory far worse; the medians leave that out.
 
+This was measured with messages packed by a dictionary, keepalives up to 3 minutes apart
+and hourly full syncs. All three were dropped afterwards: the first for its 250 lines and
+for decompressing before a login, the others because a dead connection or a failed sync
+went unnoticed for longer than before. One stage without them (1,000 users, held 120 s)
+took 144 KiB per user-hour, 11x less than `v1-opt`, in 159 requests.
+
 In the simulation tabs and history change independently, so few uploads are
 joined; a real page visit changes both.
 
@@ -358,41 +363,41 @@ not TLS and TCP/IP. Before (`efa00064`) and after:
 
 | | before | after |
 |---|---|---|
-| Firefox idle | 55 requests and 11 new channels an hour, up 9% of the time | 0 requests in 33 min on the same channel, up 100%, 1.5 KiB |
-| Chromium idle | 0 requests in 11 min | 1 message in 65 min on the same channel, up 100%, 0.3 KiB |
-| 10 page visits, 1 tab open: Firefox | 55 requests, 70 KiB | 10 messages, 7.5 KiB |
-| 10 page visits, 1 tab open: Chromium | 20 requests, 27 KiB | 10 messages, 7.3 KiB |
-| 10 page visits, 100 tabs open: Firefox | 45 requests, 202 KiB | 10 messages, 7.7 KiB |
-| 10 page visits, 100 tabs open: Chromium | 20 requests, 172 KiB | 10 messages, 7.3 KiB |
-| 5 history changes elsewhere: Chromium | 5 requests, 6.3 KiB | 0 requests, 2.0 KiB |
-| 5 history changes elsewhere: Firefox | none arrived within 100 s | 0 requests, 2.0 KiB |
-| tab sent to an idle Firefox opens after | 235 s | 0.04 s |
-| Firefox for Android, each wake (about every 5 min) | 5 requests, 2 connections, 5.8 KiB | 1 request (the channel's), 1.1 KiB |
-| 10 page visits: Firefox for Android (no history there) | 10 requests, 20 KiB | 10 messages, 3.9 KiB |
+| Firefox idle | 55 requests and 11 new channels an hour, up 9% of the time | 0 HTTP requests in 21 min on the same channel, up 100%, 0.5 KiB |
+| Chromium idle | 0 requests in 11 min | 0 HTTP requests in 21 min on the same channel, up 100%, 0.5 KiB |
+| 10 page visits, 1 tab open: Firefox | 55 requests, 70 KiB | 10 messages, 7.5 KiB * |
+| 10 page visits, 1 tab open: Chromium | 20 requests, 27 KiB | 10 messages, 7.3 KiB * |
+| 10 page visits, 100 tabs open: Firefox | 45 requests, 202 KiB | 10 messages, 9.4 KiB |
+| 10 page visits, 100 tabs open: Chromium | 20 requests, 172 KiB | 10 messages, 9.2 KiB |
+| 5 history changes elsewhere: Chromium | 5 requests, 6.3 KiB | 0 requests, 2.7 KiB |
+| 5 history changes elsewhere: Firefox | none arrived within 100 s | 0 requests, 2.7 KiB |
+| tab sent to an idle Firefox opens after | 235 s | 0.09 s |
+| Firefox for Android, each wake (about every 5 min) | 5 requests, 2 connections, 5.8 KiB | 1 request (the channel's), 1.1 KiB * |
+| 10 page visits: Firefox for Android (no history there) | 10 requests, 20 KiB | 10 messages, 3.9 KiB * |
 
-"Messages" are API requests on the open channel; none went over HTTP.
+"Messages" are API requests on the open channel; none went over HTTP. The rows marked *
+were measured while messages were still packed, and take somewhat more now.
 
-What is left of a page visit is about 705 bytes up and 35 down. 594 of them are its
+What is left of a page visit is about 870 bytes up and 70 down. 594 of them are its
 two records, compressed, encrypted and padded to 256 bytes so that their size doesn't
-give the page away; the rest is mostly record IDs, which don't compress. The device ID
-could be left out of a tab record's ID (5% less).
+give the page away; the rest is record IDs and field names.
 
 A tab change takes one record, 335 bytes with its ID, however many tabs are open. After
 64 changes they are merged into one that tells what differs from the last snapshot, so
-browsing in 3 of 100 tabs takes 339 bytes a change with everything counted, and changing
+browsing in 3 of 100 tabs took 339 bytes a change with everything counted (packed), and changing
 all 100 in turn 519, because then new snapshots are due.
 
 Most of Firefox's idle bytes are pings it sends by itself when the network changes, 16 bytes
 each with the answer.
 
-An idle browser is down to one 1-byte keepalive every 3 minutes, which stops proxies from
-dropping the connection, and a state check of about 170 bytes an hour. Where 3 minutes
-proves too long for a network, the keepalives go back to 90 or 45 s.
+An idle browser gets a 1-byte keepalive every 45 s, which stops proxies from dropping the
+connection after a minute, and asks for the state every 15 minutes. A connection that died
+silently is replaced within 85 s. Waiting up to 3 minutes for a keepalive saved 60 one-byte
+frames an hour, but took up to 225 s to notice, and on a network that closes connections
+after a minute it reconnected every minute.
 
-An Android wake is mostly the WebSocket's own opening: 795 of the 1,105 bytes are the
-HTTP headers of the upgrade, 203 our login and 99 the state. The login has been packed
-since, from 216 bytes to 100 before framing, which should bring a wake to about 1,000;
-that wasn't measured on Android again.
+An Android wake is mostly the WebSocket's own opening: 795 of the 1,105 bytes measured are
+the HTTP headers of the upgrade, the rest our login and the state.
 
 ## What limits one server
 

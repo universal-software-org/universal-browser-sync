@@ -15,7 +15,7 @@ description: Check a change to universal-browser-sync's sync code against its ve
 |---|---|
 | `extension/src/sync/engine.ts`, cursors, restore or purge handling | A, B, C, D |
 | `extension/src/sync/{offers,together}.ts` (changes the push channel brings, uploads sent together) | B (offers), C |
-| `extension/src/background/{push,keepalive}.ts`, `extension/src/api/tunnel.ts`, `crates/ubs-server/src/{push,tunnel}.rs` | C (`traffic`, `push`), D, E |
+| `extension/src/background/push.ts`, `extension/src/api/tunnel.ts`, `crates/ubs-server/src/{push,tunnel}.rs` | C (`traffic`, `push`), D, E |
 | `extension/src/collections/bookmarks.ts`, `extension/src/lib/bookmark-store.ts` | A, B (bookmarks), C |
 | `extension/src/collections/{history,tabs,tabs-delta}.ts`, `extension/src/lib/history-*.ts` | B (that collection), C |
 | `extension/src/background/sync.ts` (`checkFirst`, `uploadFirst`, forgetting, move and revocation handling) | B, C, E |
