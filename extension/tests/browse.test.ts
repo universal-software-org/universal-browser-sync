@@ -306,9 +306,9 @@ describe('browsing through the controller', () => {
     await upload(device, 'tabs', [{ id: 'laptop', data: tabs }]);
 
     const handlers = controller.handlers();
-    // Browsing open tabs also refreshes the device list, which is stored on purpose.
+    // Browsing open tabs also refreshes the device list, which is stored on purpose, with its tag.
     const stored = async () => {
-      const { devices: _, ...local } = await fakeBrowser.storage.local.get();
+      const { devices: _, identityTag: _tag, ...local } = await fakeBrowser.storage.local.get();
       return JSON.stringify([local, await fakeBrowser.storage.session.get()]);
     };
     const before = await stored();

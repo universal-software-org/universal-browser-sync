@@ -259,7 +259,8 @@ describe('parsers of server data', () => {
         fc.oneof(
           anyJson,
           objectOf(keys),
-          ...(['openTab', 'file', 'receipt'] as const).map((kind) =>
+          // A file has the most fields, and is only accepted when all are good.
+          ...(['openTab', 'file', 'file', 'file', 'receipt'] as const).map((kind) =>
             record({
               kind: oneOf(kind),
               id: shortId,
