@@ -39,8 +39,8 @@ change when and how requests go out. `tunnel` does what `v1-opt` does, and:
   bookmarks;
 - uses the records that come with a small write, and pulls only if they don't
   start where it has read up to;
-- uploads a tab change as a record of about 550 bytes, and a new snapshot after
-  64 of them;
+- uploads a tab change as a record of about 300 bytes, and after 64 of them one
+  of about 550 that merges them;
 - when a timer fires, also syncs what is due within 15 s;
 - after a lost connection, waits before reconnecting as `push.ts` does.
 
@@ -319,8 +319,11 @@ abruptly.
   connection and makes no HTTP requests; the channel's `ready` brings the state;
 - a small change, or a command, comes with the news of it, so other devices
   don't fetch it;
-- a tab change uploads a small record instead of every tab, up to 64 of them
-  before the next full snapshot;
+- a tab change uploads a small record instead of every tab; after 64 of them they
+  are merged into one, or a new snapshot is sent if most tabs changed;
+- records are compressed, each tab on its own, before they are padded and
+  encrypted;
+- the state leaves out the keys and device list while the browser has them already;
 - a page visit uploads its tabs and history in one request and one transaction;
 - while the channel is up, a full sync runs once an hour, or after 15 minutes if
   something failed or waits to be sent;
