@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 
 import { Controller } from '@/background/controller';
+import { PushChannel } from '@/background/push';
 import { accountItem } from '@/lib/page-state';
 import { collectionSettingsItem } from '@/lib/storage';
 import { sendTab } from '@/sync/commands';
@@ -18,9 +19,14 @@ const saved = Object.fromEntries(ABSENT.map((name) => [name, fake[name]]));
 const savedTabEvents = { onMoved: tabs.onMoved, onAttached: tabs.onAttached };
 const stops: Array<() => void> = [];
 
-/** Requests made since the last call, as "GET /v1/state". */
+/** Requests made since the last call, as "GET /v1/state": over HTTP, and on the push channel as "ws GET /v1/state". */
 function countRequests(): () => string[] {
   const seen: string[] = [];
+  const request = PushChannel.prototype.request;
+  vi.spyOn(PushChannel.prototype, 'request').mockImplementation(function (this: PushChannel, r) {
+    seen.push(`ws ${r.method} ${r.path.replace(/\?.*/, '')}`);
+    return request.call(this, r);
+  });
   const real = globalThis.fetch;
   vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
@@ -76,12 +82,12 @@ describe('requests', () => {
     vi.restoreAllMocks();
   });
 
-  it('a start of the background, woken by its alarm, asks for the state once', async () => {
+  it('a start of the background, woken by its alarm, asks for nothing: the channel brings the state', async () => {
     await signedIn();
     const requests = countRequests();
     controller().start();
     await fakeBrowser.alarms.onAlarm.trigger({ name: 'ubs-periodic-sync', scheduledTime: Date.now() } as never);
-    expect(await quiet(requests)).toEqual(['GET /v1/state']);
+    expect(await quiet(requests)).toEqual([]);
   });
 
   it('a tab that was waiting is opened from the state, without fetching commands', async () => {
@@ -96,7 +102,43 @@ describe('requests', () => {
     controller().start();
     const made = await quiet(requests);
     expect(await fakeBrowser.tabs.query({ url: 'https://example.com/waiting' })).toHaveLength(1);
-    expect(made).not.toContain('GET /v1/commands');
-    expect(await other.client.commands()).toHaveLength(1); // the receipt
+    // The receipt, and the acknowledgement.
+    expect(made).toEqual([
+      `ws POST /v1/devices/${other.deviceId}/commands`,
+      expect.stringMatching('^ws DELETE /v1/commands/'),
+    ]);
+    expect(await other.client.commands()).toHaveLength(1);
+  });
+
+  it('a change is uploaded on the push channel, and over HTTP while it is down', async () => {
+    const { login } = await signedIn();
+    const other = await addDevice({ login });
+    const c = controller();
+    c.start();
+    const requests = countRequests();
+    await quiet(requests);
+    const open = (url: string) =>
+      vi
+        .mocked(fakeBrowser.tabs.query)
+        .mockResolvedValue([{ windowId: 1, index: 0, url, pinned: false, incognito: false }] as never);
+    const { syncer, push } = c as unknown as {
+      syncer: { syncSome(names: string[], o: object): Promise<{ error?: string }> };
+      push: PushChannel;
+    };
+    const uploaded = async () => (await other.client.getRecords('tabs', {})).last_modified;
+    const before = await uploaded();
+    requests();
+    open('https://b.example/');
+    expect((await syncer.syncSome(['tabs'], { uploadFirst: true })).error).toBeUndefined();
+    expect(requests()).toEqual(['ws POST /v1/collections/tabs']);
+    const after = await uploaded();
+    expect(after).toBeGreaterThan(before);
+
+    push.stop();
+    requests();
+    open('https://c.example/');
+    expect((await syncer.syncSome(['tabs'], { uploadFirst: true })).error).toBeUndefined();
+    expect(requests()).toEqual(['POST /v1/collections/tabs']);
+    expect(await uploaded()).toBeGreaterThan(after);
   });
 });

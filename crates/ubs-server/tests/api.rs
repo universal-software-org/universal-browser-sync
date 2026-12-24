@@ -17,7 +17,7 @@ use ubs_crypto::pairing::{PairingCode, Role};
 use ubs_proto::{
     Browser, ChangePassphraseRequest, ClientMessage, DeleteAccountRequest, DeviceMeta, KdfParams,
     LoginRequest, NewPassphrase, PairingJoin, PairingOffer, PushMessage, RecordOrder, RecordQuery,
-    RecordUpload, RecoverStartRequest, SignupRequest,
+    RecordUpload, RecoverStartRequest, SignupRequest, TunnelMessage, TunnelRequest,
 };
 use ubs_server::config::{Limits, PushConfig, RateConfig, Registration};
 use ubs_server::store::{DefaultLimits, LimitChange, LimitsChange};
@@ -308,6 +308,8 @@ scenarios!(
     slow_uploads_keep_going,
     push_requires_auth,
     push_targets_devices,
+    push_channel_carries_requests,
+    push_channel_requests_obey_the_rules,
     push_revocation,
     recovery,
     change_passphrase,
@@ -1048,7 +1050,7 @@ async fn push_connection_cap(dbs: &Databases) {
         &mut third,
         &ClientMessage::Auth {
             token: a.device_token().to_owned(),
-            keepalive: None,
+            options: Default::default(),
         },
     )
     .await;
@@ -1957,7 +1959,7 @@ async fn push_channel(session: &Session) -> Ws {
         &mut ws,
         &ClientMessage::Auth {
             token: session.device_token().to_owned(),
-            keepalive: None,
+            options: Default::default(),
         },
     )
     .await;
@@ -2507,7 +2509,7 @@ async fn push_requires_auth(dbs: &Databases) {
         &mut ws,
         &ClientMessage::Auth {
             token: "not-a-token".into(),
-            keepalive: None,
+            options: Default::default(),
         },
     )
     .await;
@@ -2563,6 +2565,187 @@ async fn push_targets_devices(dbs: &Databases) {
     let stale = a.push("tabs", &[rec("r", "y")], Some(0)).await;
     assert!(stale.is_err());
     assert_silent(&mut wb).await;
+}
+
+/// A channel that carries requests, and the state its `ready` brought.
+async fn tunnel(session: &Session, client: Option<&str>) -> (Ws, ubs_proto::StateResponse) {
+    let mut ws = ws_raw(session).await;
+    let auth = ClientMessage::Auth {
+        token: session.device_token().to_owned(),
+        options: ubs_proto::PushOptions {
+            requests: true,
+            client: client.map(Into::into),
+            ..Default::default()
+        },
+    };
+    send_json(&mut ws, &auth).await;
+    let Some(TunnelMessage::Ready { state: Some(state) }) = next_tunnelled(&mut ws).await else {
+        panic!("expected a ready with the state");
+    };
+    (ws, *state)
+}
+
+/// The next binary message; text ones are passed over.
+async fn next_tunnelled(ws: &mut Ws) -> Option<TunnelMessage> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match ws.next().await? {
+                Ok(Message::Binary(b)) => {
+                    return Some(ciborium::from_reader(&b[..]).expect("CBOR"));
+                }
+                Ok(Message::Close(_)) | Err(_) => return None,
+                Ok(_) => continue,
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for a binary message")
+}
+
+fn tunnel_request(id: u32, method: &str, path: &str) -> TunnelRequest {
+    TunnelRequest {
+        id,
+        method: method.into(),
+        path: path.into(),
+        since: None,
+        json: false,
+        body: vec![],
+    }
+}
+
+/// Sends `request` over the channel and waits for its status and body.
+async fn ask(ws: &mut Ws, request: TunnelRequest) -> (u16, Vec<u8>) {
+    let mut frame = Vec::new();
+    ciborium::into_writer(&request, &mut frame).unwrap();
+    ws.send(Message::binary(frame)).await.unwrap();
+    match next_tunnelled(ws).await {
+        Some(TunnelMessage::Reply { id, status, body }) if id == request.id => (status, body),
+        other => panic!("expected the answer to {}, got {other:?}", request.id),
+    }
+}
+
+async fn push_channel_carries_requests(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
+    let a = srv.signup("tunnel@example.com").await;
+    let b = srv.login("tunnel@example.com").await;
+    b.client
+        .send_command(&a.device_id, b"open-tab".to_vec())
+        .await
+        .unwrap();
+    let (mut wa, state) = tunnel(&a, None).await;
+    let mut wb = push_channel(&b).await;
+    assert_eq!(state.devices.len(), 2);
+    assert_eq!(state.commands[0].payload, b"open-tab");
+
+    let upload = RecordUpload {
+        id: "r".into(),
+        schema: 1,
+        deleted: false,
+        payload: b"sealed".to_vec(),
+        ttl_secs: None,
+    };
+    let post = |id, since| {
+        let mut body = Vec::new();
+        ciborium::into_writer(&vec![upload.clone()], &mut body).unwrap();
+        TunnelRequest {
+            since,
+            body,
+            ..tunnel_request(id, "POST", "/v1/collections/tabs")
+        }
+    };
+    let (status, body) = ask(&mut wa, post(1, Some(0))).await;
+    assert_eq!(status, 200);
+    let written: ubs_proto::UploadResult = ciborium::from_reader(&body[..]).unwrap();
+    // It is the write HTTP would have made: others hear of it, and the precondition holds.
+    assert_eq!(
+        next_push(&mut wb).await,
+        Some(PushMessage::Changed {
+            collections: vec!["tabs".into()]
+        })
+    );
+    assert_eq!(ask(&mut wa, post(2, Some(0))).await.0, 412);
+    let (status, body) = ask(
+        &mut wa,
+        tunnel_request(3, "GET", "/v1/collections/tabs?since=0"),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let page: ubs_proto::RecordPage = ciborium::from_reader(&body[..]).unwrap();
+    assert_eq!(page.last_modified, written.modified);
+    assert_eq!(page.records[0].payload, b"sealed");
+
+    // JSON goes through as well.
+    let meta = TunnelRequest {
+        json: true,
+        body: serde_json::to_vec(&serde_json::json!({ "meta": "" })).unwrap(),
+        ..tunnel_request(4, "PATCH", &format!("/v1/devices/{}", a.device_id))
+    };
+    assert_eq!(
+        ask(&mut wa, meta).await.0,
+        400,
+        "read, and refused as too short"
+    );
+}
+
+async fn push_channel_requests_obey_the_rules(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
+    let a = srv.signup("tunnel-rules@example.com").await;
+    let b = srv.login("tunnel-rules@example.com").await;
+    let (mut wa, _) = tunnel(&a, None).await;
+    // Not through here: another channel, files, anything outside the API, nonsense.
+    for (id, path) in (1..).zip([
+        "/v1/ws",
+        "/v1/blobs/x/chunks/0",
+        "/healthz",
+        "http://other.example/v1/info",
+        "nonsense",
+    ]) {
+        assert_eq!(
+            ask(&mut wa, tunnel_request(id, "GET", path)).await.0,
+            0,
+            "{path}"
+        );
+    }
+    // An answer too large for a frame has to be fetched over HTTP.
+    let big = |id: &str| RecordUpload {
+        id: id.into(),
+        schema: 1,
+        deleted: false,
+        payload: vec![7; 150 * 1024],
+        ttl_secs: None,
+    };
+    a.client
+        .upload_records("history", &[big("x"), big("y")], None)
+        .await
+        .unwrap();
+    let all = tunnel_request(9, "GET", "/v1/collections/history?since=0");
+    assert_eq!(ask(&mut wa, all).await.0, 0);
+
+    // A client the server has outgrown is told so here too.
+    let (mut old, _) = tunnel(&a, Some("extension/0.0.1")).await;
+    assert_eq!(
+        ask(&mut old, tunnel_request(1, "GET", "/v1/state")).await.0,
+        426
+    );
+
+    // A channel that asked for no requests gets no answers.
+    let mut plain = push_channel(&a).await;
+    let mut frame = Vec::new();
+    ciborium::into_writer(&tunnel_request(1, "GET", "/v1/state"), &mut frame).unwrap();
+    plain.send(Message::binary(frame)).await.unwrap();
+    assert_silent(&mut plain).await;
+
+    // Its token is checked for each request, not only when the channel opened.
+    sqlx::query("DELETE FROM devices WHERE id = $1")
+        .bind(uuid::Uuid::parse_str(&a.device_id).unwrap())
+        .execute(&srv.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        ask(&mut wa, tunnel_request(10, "GET", "/v1/state")).await.0,
+        401
+    );
+    drop(b);
 }
 
 async fn push_revocation(dbs: &Databases) {
@@ -3427,7 +3610,10 @@ async fn server_keepalive_sends_one_byte_frame(dbs: &Databases) {
         .unwrap();
     let auth = serde_json::to_string(&ClientMessage::Auth {
         token: a.device_token().to_owned(),
-        keepalive: Some("server".into()),
+        options: ubs_proto::PushOptions {
+            keepalive: Some("server".into()),
+            ..Default::default()
+        },
     })
     .unwrap();
     ws.send(Message::Text(auth.into())).await.unwrap();
@@ -3740,7 +3926,7 @@ async fn accounts_move(dbs: &Databases) {
         &mut late,
         &ClientMessage::Auth {
             token: b.device_token().to_owned(),
-            keepalive: None,
+            options: Default::default(),
         },
     )
     .await;
@@ -4350,7 +4536,7 @@ async fn unauthenticated_push_cap(dbs: &Databases) {
         &mut first,
         &ClientMessage::Auth {
             token: a.device_token().to_owned(),
-            keepalive: None,
+            options: Default::default(),
         },
     )
     .await;

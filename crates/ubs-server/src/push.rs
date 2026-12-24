@@ -12,17 +12,25 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use ubs_store_proto::StoreError;
 
+use std::net::IpAddr;
+
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use tokio::sync::broadcast;
-use ubs_proto::{ClientMessage, PushMessage, close_code};
+use ubs_proto::{
+    ClientMessage, MAX_TUNNEL_REQUEST, PushMessage, PushOptions, TunnelMessage, close_code,
+};
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::{self, DeviceAuth};
 use crate::error::ApiError;
+use crate::limits::ClientIp;
 use crate::store::DeviceStore;
+use crate::tunnel::{self, Requests, Tunnel};
 
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 /// Interval for opt-in one-way 1-byte server keepalives (under Chrome MV3's 30s limit).
@@ -105,19 +113,23 @@ impl Drop for Subscription {
 pub async fn ws(
     State(state): State<AppState>,
     slot: Option<axum::Extension<crate::limits::PendingPushSlot>>,
+    tunnel: Option<axum::Extension<Tunnel>>,
+    axum::Extension(ClientIp(ip)): axum::Extension<ClientIp>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     // Push traffic is a few small messages, but a server holds one channel per
     // browser. The library's defaults (a 128 KiB read buffer allocated up front)
     // made each idle channel cost ~130 KiB.
     upgrade
-        .max_message_size(4096)
+        .max_message_size(MAX_TUNNEL_REQUEST)
         .read_buffer_size(4096)
         // Messages are written as they're sent; nothing is worth batching.
         .write_buffer_size(0)
         // Writes only pile up while the socket is failing; don't let them grow without bound.
-        .max_write_buffer_size(64 * 1024)
-        .on_upgrade(move |socket| session(state, socket, slot.map(|s| s.0)))
+        .max_write_buffer_size(2 * tunnel::MAX_FRAME)
+        .on_upgrade(move |socket| {
+            session(state, socket, slot.map(|s| s.0), tunnel.map(|t| t.0), ip)
+        })
 }
 
 fn json(msg: &PushMessage) -> Message {
@@ -137,26 +149,30 @@ async fn close(mut socket: WebSocket, code: u16, reason: impl Into<axum::extract
         .await;
 }
 
-/// The device behind the first message's token, the token's hash, and whether
-/// the client opted into one-way server keepalives.
-async fn authenticate(
-    state: &AppState,
-    socket: &mut WebSocket,
-) -> Result<(DeviceAuth, [u8; 32], bool), ApiError> {
+/// A push channel whose client has proven which device it is.
+struct Authenticated {
+    device: DeviceAuth,
+    token: String,
+    token_hash: [u8; 32],
+    options: PushOptions,
+}
+
+/// The device behind the first message's token, and what the client asks of the channel.
+async fn authenticate(state: &AppState, socket: &mut WebSocket) -> Result<Authenticated, ApiError> {
     let Ok(Some(Ok(Message::Text(text)))) = tokio::time::timeout(AUTH_TIMEOUT, socket.recv()).await
     else {
         return Err(ApiError::Store(StoreError::Unauthorized));
     };
-    let Ok(ClientMessage::Auth { token, keepalive }) = serde_json::from_str(&text) else {
+    let Ok(ClientMessage::Auth { token, options }) = serde_json::from_str(&text) else {
         return Err(ApiError::Store(StoreError::Unauthorized));
     };
-    let server_keepalive = keepalive.as_deref() == Some("server");
-    let hash = auth::token_hash(&token).ok_or(ApiError::Store(StoreError::Unauthorized))?;
-    Ok((
-        state.store.authenticate(&hash).await?,
-        hash,
-        server_keepalive,
-    ))
+    let token_hash = auth::token_hash(&token).ok_or(ApiError::Store(StoreError::Unauthorized))?;
+    Ok(Authenticated {
+        device: state.store.authenticate(&token_hash).await?,
+        token,
+        token_hash,
+        options,
+    })
 }
 
 /// Whether a device that no longer exists here was revoked or moved away.
@@ -207,11 +223,18 @@ async fn session(
     state: AppState,
     mut socket: WebSocket,
     slot: Option<crate::limits::PendingPushSlot>,
+    tunnel: Option<Tunnel>,
+    ip: IpAddr,
 ) {
-    let auth = authenticate(&state, &mut socket).await;
+    let found = authenticate(&state, &mut socket).await;
     // Authenticated or not, it no longer counts as waiting.
     drop(slot);
-    let (auth, token_hash, server_keepalive) = match auth {
+    let Authenticated {
+        device: auth,
+        token,
+        token_hash,
+        options,
+    } = match found {
         Ok(found) => found,
         Err(ApiError::Store(StoreError::AccountMoved(cell))) => return moved(socket, cell).await,
         Err(_) => return close(socket, close_code::UNAUTHORIZED, "unauthorized").await,
@@ -224,7 +247,22 @@ async fn session(
         return close(socket, close_code::TOO_MANY, "too many connections").await;
     };
     let _gauge = ConnectionGauge::new(&state);
-    if socket.send(json(&PushMessage::Ready)).await.is_err() {
+    let server_keepalive = options.keepalive.as_deref() == Some("server");
+    let requests = tunnel
+        .filter(|_| options.requests)
+        .and_then(|Tunnel(router)| {
+            Some(Requests {
+                router,
+                authorization: format!("Bearer {token}").parse().ok()?,
+                client: options.client.and_then(|c| c.parse().ok()),
+                ip,
+            })
+        });
+    let ready = match &requests {
+        Some(_) => tunnel_ready(&state, auth).await,
+        None => json(&PushMessage::Ready),
+    };
+    if socket.send(ready).await.is_err() {
         return;
     }
 
@@ -241,9 +279,21 @@ async fn session(
     let mut ping = tokio::time::interval(interval);
     ping.tick().await;
     let mut pings = 0u32;
+    // Requests being handled. They don't hold up events, and end with the connection.
+    let mut answers = FuturesUnordered::new();
     let exit = loop {
         let step = tokio::select! {
-            incoming = socket.recv() => client_message(&mut socket, incoming).await,
+            incoming = socket.recv(), if answers.len() < tunnel::MAX_AT_ONCE => match (incoming, &requests) {
+                (Some(Ok(Message::Binary(frame))), Some(requests)) => {
+                    answers.push(async move { requests.answer(&frame).await });
+                    Ok(())
+                }
+                (incoming, _) => client_message(&mut socket, incoming).await,
+            },
+            Some(answer) = answers.next() => match answer {
+                Some(answer) => socket.send(answer).await.map_err(|_| Exit::Silent),
+                None => Ok(()),
+            },
             event = sub.rx.recv() => hub_event(&mut socket, event, auth.device_id).await,
             _ = ping.tick() => {
                 pings += 1;
@@ -260,6 +310,16 @@ async fn session(
         Exit::Moved(cell) => moved(socket, cell).await,
         Exit::Gone => gone(&state, socket, &token_hash).await,
     }
+}
+
+/// The first message of a channel that carries requests: the state is read after the channel
+/// subscribed, so nothing that changes later goes unannounced.
+async fn tunnel_ready(state: &AppState, device: DeviceAuth) -> Message {
+    let found = crate::routes::state_of(state, device).await.ok();
+    let ready = |state| tunnel::encode(&TunnelMessage::Ready { state });
+    ready(found.map(Box::new))
+        .or_else(|| ready(None))
+        .expect("a ready without a state is small")
 }
 
 /// How a connection ends, once the loop stops.

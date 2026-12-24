@@ -109,6 +109,7 @@ export class Controller {
       await this.refreshPush();
       void this.syncer.syncAll();
     };
+    this.account.tunnel = (token) => (this.push?.token === token ? this.push : undefined);
     this.syncer = new Syncer(this.account, browserName);
   }
 
@@ -828,9 +829,10 @@ export class Controller {
     this.push?.stop();
     const handlers: PushHandlers = {
       // The full sync also processes commands.
-      onReady: ({ afterDrop }) => {
-        const delay = afterDrop ? Math.random() * CATCH_UP_SPREAD_MS : 0;
-        setTimeout(() => void this.syncer.syncAll(), delay);
+      onReady: ({ afterDrop, state }) => {
+        if (state) void this.syncer.syncAll({ token: account.deviceToken, state });
+        else if (!afterDrop) void this.syncer.syncAll();
+        else setTimeout(() => void this.syncer.syncAll(), Math.random() * CATCH_UP_SPREAD_MS);
       },
       onChanged: (collections) => {
         // Tabs are publish-only; BrowseCache fetches other devices' snapshots on demand.

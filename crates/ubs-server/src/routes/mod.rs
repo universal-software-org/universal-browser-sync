@@ -4,7 +4,7 @@ mod commands;
 mod devices;
 mod misc;
 mod pairing;
-mod records;
+pub(crate) mod records;
 mod validate;
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -54,6 +54,14 @@ pub async fn state(
     axum::extract::State(state): axum::extract::State<AppState>,
     auth: crate::auth::DeviceAuth,
 ) -> crate::error::ApiResult<crate::cbor::Cbor<ubs_proto::StateResponse>> {
+    state_of(&state, auth).await.map(crate::cbor::Cbor)
+}
+
+/// What [`state`] answers for a device.
+pub(crate) async fn state_of(
+    state: &AppState,
+    auth: crate::auth::DeviceAuth,
+) -> crate::error::ApiResult<ubs_proto::StateResponse> {
     use crate::store::{AccountStore, CommandStore, DeviceStore, RecordStore};
     let (collections, account, devices, epoch_read, commands, usage) = tokio::try_join!(
         state.store.list_collections(auth.account_id),
@@ -68,16 +76,16 @@ pub async fn state(
             1,
         ),
         state.store.list_commands(auth.device_id),
-        accounts::account_usage(&state, auth.account_id),
+        accounts::account_usage(state, auth.account_id),
     )?;
-    Ok(crate::cbor::Cbor(ubs_proto::StateResponse {
+    Ok(ubs_proto::StateResponse {
         collections,
         account,
         devices,
         epoch: epoch_read.epoch,
         commands,
         usage,
-    }))
+    })
 }
 
 pub fn v1() -> OpenApiRouter<AppState> {

@@ -23,15 +23,67 @@ pub mod close_code {
 pub enum ClientMessage {
     Auth {
         token: String,
-        /// Opt-in keepalive mode. `"server"` asks the server to send a 1-byte
-        /// text frame every 25s (keeping Chrome MV3 service workers alive)
-        /// instead of bidirectional JSON ping/pong + WebSocket Ping frames.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        keepalive: Option<String>,
+        #[serde(flatten)]
+        options: PushOptions,
     },
     /// Keeps the connection (and a Chrome MV3 service worker) alive; answered with `Pong`.
     Ping,
 }
+
+/// What a client asks of its push channel. Leaving everything out gives JSON messages only.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PushOptions {
+    /// `"server"` asks the server to send a 1-byte text frame every 25s (keeping Chrome MV3
+    /// service workers alive) instead of WebSocket ping frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keepalive: Option<String>,
+    /// The client sends its API requests over this connection too, as [`TunnelRequest`]s, and gets
+    /// `ready` as a [`TunnelMessage`] holding the state a full sync would ask for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requests: bool,
+    /// Stands in for the `X-UBS-Client` header of those requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+}
+
+/// An API request sent over the push channel: a binary frame of CBOR. It is handled exactly as the
+/// same request over HTTP would be, for the device the channel belongs to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TunnelRequest {
+    /// Chosen by the client, not 0; the answer carries it.
+    pub id: u32,
+    pub method: String,
+    /// With the query, as in `/v1/collections/history?since=0`.
+    pub path: String,
+    /// `X-If-Unmodified-Since`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<crate::Timestamp>,
+    /// The body is JSON rather than CBOR.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub json: bool,
+    #[serde(default, with = "serde_bytes", skip_serializing_if = "Vec::is_empty")]
+    pub body: Vec<u8>,
+}
+
+/// A binary frame from the server on a channel opened with [`PushOptions::requests`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TunnelMessage {
+    /// Replaces [`PushMessage::Ready`]. No `state` if it would be too large to send here.
+    Ready {
+        state: Option<Box<crate::StateResponse>>,
+    },
+    /// The answer to a [`TunnelRequest`]. Status 0: this one can't be handled here; ask over HTTP.
+    Reply {
+        id: u32,
+        status: u16,
+        #[serde(default, with = "serde_bytes")]
+        body: Vec<u8>,
+    },
+}
+
+/// The largest [`TunnelRequest`] frame a server takes. Larger requests go over HTTP.
+pub const MAX_TUNNEL_REQUEST: usize = 128 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

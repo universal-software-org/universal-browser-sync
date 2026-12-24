@@ -23,6 +23,7 @@ pub mod routes;
 pub mod serve;
 pub mod store;
 pub mod store_serve;
+pub mod tunnel;
 pub mod version;
 
 use std::sync::Arc;
@@ -142,7 +143,10 @@ pub fn app(state: AppState) -> (Router, utoipa::openapi::OpenApi) {
     let router = router
         .route("/healthz", get(routes::healthz))
         .route("/pair", get(routes::pair_help));
-    (middleware_stack(router, state), openapi)
+    let router = middleware_stack(router, state);
+    // The push channel sends the requests it carries through the same router.
+    let tunnel = axum::Extension(tunnel::Tunnel(router.clone()));
+    (router.layer(tunnel), openapi)
 }
 
 /// The layers every request passes through, outermost last: the rate limit sees a request first, then the client-version check, the idle

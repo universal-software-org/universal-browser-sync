@@ -212,6 +212,28 @@ in which case the server sends a 1-byte `" "` text frame every 25 s (enough to
 keep a Chrome MV3 service worker alive) instead of WebSocket ping frames. Close
 codes: 4401 unauthorized, 4403 revoked, 4421 moved, 4429 too many connections.
 
+### Requests over the push channel
+
+A client that adds `"requests":true` to its first message sends its API requests
+over the same connection, so it needs no other. `"client":"extension/<version>"`
+stands in for the `X-UBS-Client` header. The messages are binary frames of CBOR:
+
+- The server's `ready` becomes `{type: "ready", state}`, where `state` is what
+  `GET /state` would answer, or null if it is too large to send here. It is read
+  after the channel started listening, so anything later is announced.
+- Request: `{id, method, path, since?, json?, body?}`. `id` is the client's
+  choice, above 0; `path` starts with `/v1/` and includes the query; `since` is
+  `X-If-Unmodified-Since`; `body` is CBOR, or JSON with `json: true`. At most
+  128 KiB; up to 8 are handled at once and the answers come in any order.
+- Answer: `{type: "reply", id, status, body}`, the same as over HTTP. The token
+  is checked, and the request counted against the rate limits, each time. Status
+  0 means the channel can't carry this one, so ask over HTTP: an answer over
+  256 KiB, `/v1/blobs/`, or a path outside `/v1/`.
+
+A request without an answer when the connection ends may or may not have been
+carried out, as over HTTP. The extension asks a read again over HTTP; a write
+fails, and the next sync sorts it out.
+
 Clients connect to `/v1/ws?cell=<cell>`, with their token's cell. The server
 ignores it; a router in front of several cells reads it, since the token only
 comes in the first message.

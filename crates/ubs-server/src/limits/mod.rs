@@ -185,6 +185,10 @@ fn client_ip(req: &Request, trust_proxy: bool) -> IpAddr {
         .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
 }
 
+/// The address a push request came from, which the requests it carries count for too.
+#[derive(Clone, Copy)]
+pub struct ClientIp(pub IpAddr);
+
 pub async fn rate_limit(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     let ip = client_ip(&req, state.settings.trust_proxy);
     // Opening a push channel holds a connection for up to 10 s before its
@@ -193,6 +197,7 @@ pub async fn rate_limit(State(state): State<AppState>, mut req: Request, next: N
         match state.limits.start_push(bucket(ip)) {
             Some(slot) => {
                 req.extensions_mut().insert(PendingPushSlot(Arc::new(slot)));
+                req.extensions_mut().insert(ClientIp(ip));
             }
             None => {
                 let mut resp = ApiError::RateLimited.into_response();

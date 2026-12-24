@@ -1,16 +1,20 @@
-// Push channel client: a WebSocket that tells us *when* to sync. If it is down,
-// nothing breaks; the periodic alarm still syncs.
+// Push channel client: a WebSocket that tells us *when* to sync, and carries our API requests while
+// it is up (see `api/tunnel.ts`). If it is down, nothing breaks; the periodic alarm still syncs, over HTTP.
 //
 // Chrome (116+) keeps an MV3 service worker alive while its WebSocket has
 // traffic at least every 30s, hence the 20s ping.
+
+import { decodeCbor, encodeCbor } from '@/api/cbor';
+import { type StateResponse, clientHeader } from '@/api/client';
+import type { Tunnel, TunnelReply, TunnelRequest } from '@/api/tunnel';
 
 export interface PushHandlers {
   /**
    * Connected and authenticated. Events may have been missed while down, so
    * catch up. `afterDrop`: the previous connection was lost, rather than this
-   * being the first one or a replacement asked for.
+   * being the first one or a replacement asked for. `state`: what `GET /v1/state` would answer now.
    */
-  onReady(info: { afterDrop: boolean }): void;
+  onReady(info: { afterDrop: boolean; state?: StateResponse }): void;
   /** An empty list means "sync everything". */
   onChanged(collections: string[]): void;
   onCommand(): void;
@@ -23,6 +27,8 @@ export interface PushOptions {
   pingMs?: number;
   /** How long a new connection may take to become ready before it is abandoned. */
   connectTimeoutMs?: number;
+  /** How long a small request may go unanswered before the connection is presumed dead. */
+  answerMs?: number;
   /** Reconnect delays in ms, used in order; the last one repeats. */
   backoffMs?: number[];
   WebSocketImpl?: typeof WebSocket;
@@ -47,7 +53,21 @@ interface ServerMessage {
   cell?: unknown;
 }
 
-export class PushChannel {
+/** A binary message from the server (`TunnelMessage` in Rust). */
+type BinaryMessage =
+  | { type: 'ready'; state: StateResponse | null }
+  | { type: 'reply'; id: number; status: number; body: Uint8Array };
+
+interface Waiting {
+  resolve(reply: TunnelReply): void;
+  reject(err: Error): void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/** Fails a request as `fetch` would, so `isNetworkError` recognises it. */
+const lost = () => new TypeError('Failed to fetch: the connection to the server was lost');
+
+export class PushChannel implements Tunnel {
   private ws: WebSocket | undefined;
   private pingTimer: ReturnType<typeof setInterval> | undefined;
   private awakeTimer: ReturnType<typeof setInterval> | undefined;
@@ -59,6 +79,10 @@ export class PushChannel {
   /** When the server last sent anything; it answers every ping. */
   private lastHeard = 0;
   private connectTimer: ReturnType<typeof setTimeout> | undefined;
+  private ready = false;
+  private nextId = 1;
+  private readonly waiting = new Map<number, Waiting>();
+  private readonly answerMs: number;
   private readonly pingMs: number;
   private readonly checkMs: number;
   private readonly connectTimeoutMs: number;
@@ -74,6 +98,7 @@ export class PushChannel {
     options: PushOptions = {},
   ) {
     this.pingMs = options.pingMs ?? 25_000;
+    this.answerMs = options.answerMs ?? 8_000;
     this.checkMs = options.pingMs !== undefined ? options.pingMs : 26_000;
     this.connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
     this.backoffMs = options.backoffMs ?? [1_000, 2_000, 5_000, 10_000, 30_000, 60_000];
@@ -85,6 +110,38 @@ export class PushChannel {
   /** Open, and the server has answered recently. */
   get connected(): boolean {
     return this.ws?.readyState === this.WS.OPEN && Date.now() - this.lastHeard < this.silenceMs;
+  }
+
+  /** Heard from within about one keepalive: after the machine slept, the first request goes over HTTP. */
+  get usable(): boolean {
+    return this.ready && this.connected && Date.now() - this.lastHeard < this.pingMs * 1.5;
+  }
+
+  request(request: TunnelRequest): Promise<TunnelReply> {
+    const ws = this.ws;
+    if (!ws || !this.ready) return Promise.reject(lost());
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      // Room for a slow uplink: 10 KB a second.
+      const ms = this.answerMs + (request.body?.length ?? 0) / 10;
+      const timer = setTimeout(() => this.reconnectNow(true), ms);
+      this.waiting.set(id, { resolve, reject, timer });
+      // cbor-x writes a number past 32 bits as a float, which the server doesn't take for a timestamp.
+      const since = request.since === undefined ? undefined : BigInt(request.since);
+      ws.send(encodeCbor({ id, ...request, ...(since !== undefined && { since }) }));
+    });
+  }
+
+  /** The connection is gone: whatever still waits for an answer won't get one. */
+  private abandon(): void {
+    this.ready = false;
+    this.stopPings();
+    const waiting = [...this.waiting.values()];
+    this.waiting.clear();
+    for (const w of waiting) {
+      clearTimeout(w.timer);
+      w.reject(lost());
+    }
   }
 
   /** A connection that hears nothing for this long is presumed dead. */
@@ -102,7 +159,7 @@ export class PushChannel {
     this.stopped = true;
     clearTimeout(this.retryTimer);
     clearTimeout(this.connectTimer);
-    this.stopPings();
+    this.abandon();
     const ws = this.ws;
     this.ws = undefined;
     ws?.close(1000);
@@ -118,7 +175,7 @@ export class PushChannel {
     this.dropped ||= afterDrop;
     clearTimeout(this.retryTimer);
     clearTimeout(this.connectTimer);
-    this.stopPings();
+    this.abandon();
     const old = this.ws;
     this.ws = undefined; // so the old socket's close event is ignored
     old?.close(1000);
@@ -128,6 +185,7 @@ export class PushChannel {
 
   private connect(): void {
     const ws = new this.WS(this.url);
+    ws.binaryType = 'arraybuffer';
     this.ws = ws;
     // When Android freezes the browser, a connection can hang half-made until
     // the OS gives up minutes later; nothing else would notice, as pings only
@@ -139,11 +197,14 @@ export class PushChannel {
       ws.close(1000);
       this.scheduleReconnect();
     }, this.connectTimeoutMs);
-    ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token: this.token, keepalive: 'server' }));
+    const client = clientHeader() ?? undefined;
+    const auth = { type: 'auth', token: this.token, keepalive: 'server', requests: true, client };
+    ws.onopen = () => ws.send(JSON.stringify(auth));
     ws.onmessage = (event) => {
       if (this.ws !== ws) return;
       this.lastHeard = Date.now();
-      const raw = String(event.data);
+      if (typeof event.data !== 'string') return this.onBinary(ws, new Uint8Array(event.data as ArrayBuffer));
+      const raw = event.data;
       // One-way 1-byte server keepalive frame.
       if (raw.length <= 1) return;
       let msg: ServerMessage;
@@ -162,17 +223,42 @@ export class PushChannel {
     ws.onerror = () => undefined;
   }
 
-  private onMessage(ws: WebSocket, msg: ServerMessage): void {
+  private onReady(ws: WebSocket, state?: StateResponse): void {
+    clearTimeout(this.connectTimer);
+    this.failures = 0;
+    this.startPings(ws);
+    const afterDrop = this.dropped;
+    this.dropped = false;
+    this.handlers.onReady({ afterDrop, state });
+  }
+
+  private onBinary(ws: WebSocket, data: Uint8Array): void {
+    let msg: BinaryMessage;
+    try {
+      msg = decodeCbor(data) as BinaryMessage;
+    } catch {
+      return;
+    }
     switch (msg.type) {
-      case 'ready': {
-        clearTimeout(this.connectTimer);
-        this.failures = 0;
-        this.startPings(ws);
-        const afterDrop = this.dropped;
-        this.dropped = false;
-        this.handlers.onReady({ afterDrop });
+      case 'ready':
+        this.ready = true;
+        this.onReady(ws, msg.state ?? undefined);
+        break;
+      case 'reply': {
+        const waiting = this.waiting.get(msg.id);
+        this.waiting.delete(msg.id);
+        clearTimeout(waiting?.timer);
+        waiting?.resolve({ status: msg.status, body: msg.body });
         break;
       }
+    }
+  }
+
+  private onMessage(ws: WebSocket, msg: ServerMessage): void {
+    switch (msg.type) {
+      case 'ready':
+        this.onReady(ws);
+        break;
       case 'changed':
         this.handlers.onChanged(Array.isArray(msg.collections) ? msg.collections.map(String) : []);
         break;
@@ -215,7 +301,7 @@ export class PushChannel {
 
   private onClose(event: CloseEvent): void {
     clearTimeout(this.connectTimer);
-    this.stopPings();
+    this.abandon();
     this.ws = undefined;
     if (this.stopped) return;
     if (event.code === CLOSE_REVOKED) return this.stopThen(() => this.handlers.onRevoked());
@@ -227,8 +313,9 @@ export class PushChannel {
     this.dropped = true;
     const base = this.backoffMs[Math.min(this.failures, this.backoffMs.length - 1)] ?? 60_000;
     this.failures += 1;
-    // Jitter spreads reconnects out after a server restart.
-    const delay = base * (0.75 + Math.random() * 0.5);
+    // Jitter spreads reconnects out after a server restart, most of all the first ones: each asks
+    // the server for the account's state.
+    const delay = base * (this.failures === 1 ? 0.5 + Math.random() * 4.5 : 0.75 + Math.random() * 0.5);
     this.retryTimer = setTimeout(() => {
       if (!this.stopped) this.connect();
     }, delay);

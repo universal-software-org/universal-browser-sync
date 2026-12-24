@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { SyncClient, isNetworkError } from '@/api/client';
+import { tunnelledFetch } from '@/api/tunnel';
 import { PushChannel, type PushHandlers } from '@/background/push';
 import { sendTab } from '@/sync/commands';
 
@@ -134,6 +136,91 @@ describe('PushChannel against the real server', () => {
   });
 });
 
+describe('requests over the push channel', () => {
+  /** A device's API client whose requests go over `push`, and a count of those that went over HTTP. */
+  function tunnelled(a: TestDevice, push: PushChannel) {
+    const http = vi.fn<typeof fetch>((input, init) => fetch(input, init));
+    const transport = tunnelledFetch(a.client.baseUrl, () => push, http);
+    return { http, client: new SyncClient(a.client.baseUrl, a.client.token, undefined, undefined, transport) };
+  }
+  const record = (id: string, size: number) => ({
+    id,
+    schema: 1,
+    deleted: false,
+    payload: new Uint8Array(size).fill(7),
+    ttl_secs: null,
+  });
+
+  it('answer as HTTP does, errors included', async () => {
+    const a = await signupDevice();
+    const r = recorder();
+    const push = channel(a, r.handlers);
+    const { http, client } = tunnelled(a, push);
+    push.start();
+    try {
+      await r.until((e) => e.includes('ready'));
+      const { modified } = await client.uploadRecords('tabs', [record('x', 10)], 0);
+      const page = await client.getRecords('tabs', { since: 0 });
+      expect(page).toEqual(await a.client.getRecords('tabs', { since: 0 }));
+      expect(page.last_modified).toBe(modified);
+      await expect(client.uploadRecords('tabs', [record('x', 10)], 0)).rejects.toMatchObject({ status: 412 });
+      // A real precondition: a timestamp too large for 32 bits.
+      expect((await client.uploadRecords('tabs', [record('x', 11)], modified)).modified).toBeGreaterThan(modified);
+      expect(await client.usage()).toEqual(await a.client.usage()); // JSON
+      await expect(client.revokeDevice(crypto.randomUUID())).rejects.toMatchObject({ code: 'not_found' });
+      expect(http).not.toHaveBeenCalled();
+    } finally {
+      push.stop();
+    }
+  });
+
+  it('go over HTTP when too large for the channel, either way', async () => {
+    const a = await signupDevice();
+    const r = recorder();
+    const push = channel(a, r.handlers);
+    const { http, client } = tunnelled(a, push);
+    push.start();
+    try {
+      await r.until((e) => e.includes('ready'));
+      await client.uploadRecords('tabs', [record('x', 200_000)]);
+      expect(http).toHaveBeenCalledTimes(1);
+      await client.uploadRecords('tabs', [record('y', 100_000)]);
+      expect(http).toHaveBeenCalledTimes(1);
+      expect((await client.getRecords('tabs', { since: 0 })).records).toHaveLength(2);
+      expect(http).toHaveBeenCalledTimes(2);
+      expect(push.connected).toBe(true);
+    } finally {
+      push.stop();
+    }
+  });
+
+  it('that get no answer give up on the connection: a read is asked again over HTTP, a write fails', async () => {
+    const a = await signupDevice();
+    const r = recorder();
+    const push = channel(a, r.handlers, { answerMs: 50, backoffMs: [10] });
+    const { http, client } = tunnelled(a, push);
+    push.start();
+    try {
+      await r.until((e) => e.includes('ready'));
+      const goSilent = () => {
+        const ws = (push as unknown as { ws: WebSocket }).ws;
+        ws.send = () => undefined; // sent, but the network path is gone
+      };
+      goSilent();
+      expect(await client.devices()).toHaveLength(1);
+      expect(http).toHaveBeenCalledTimes(1);
+      await r.until((e) => e.includes('ready:after-drop'));
+      goSilent();
+      const err: unknown = await client.uploadRecords('tabs', [record('x', 10)]).catch((e: unknown) => e);
+      expect(isNetworkError(err)).toBe(true);
+      expect(http).toHaveBeenCalledTimes(1);
+      expect((await a.client.getRecords('tabs', { since: 0 })).records).toHaveLength(0);
+    } finally {
+      push.stop();
+    }
+  });
+});
+
 /** A socket that authenticates, then answers pings only while `alive`. */
 function fakeSockets(hangFirst = 0) {
   const sockets: Array<{ alive: boolean; closed: boolean }> = [];
@@ -262,7 +349,7 @@ describe('PushChannel liveness', () => {
     push.start();
     try {
       await r.until((e) => e.includes('ready'));
-      expect(sent[0]).toEqual({ type: 'auth', token: 'token', keepalive: 'server' });
+      expect(sent[0]).toMatchObject({ type: 'auth', token: 'token', keepalive: 'server' });
       // Server sends 1-byte keepalives faster than pingMs: client stays connected and sends no pings.
       for (let i = 0; i < 4; i++) {
         await new Promise((resolve) => setTimeout(resolve, 20));

@@ -84,6 +84,12 @@ const MOVING_RETRY_MS = 5_000;
 /** How long the account's limits are trusted before a sync asks for them again. */
 const LIMITS_MAX_AGE_MS = 60 * 60_000;
 
+/** What `GET /v1/state` would answer, sent by the push channel of the device with this token. */
+export interface BroughtState {
+  token: string;
+  state: StateResponse;
+}
+
 export interface SyncHooks {
   /** Runs immediately when `/v1/state` returns, before collections sync. */
   onState?: (state: StateResponse) => Promise<void>;
@@ -110,6 +116,8 @@ export class Syncer {
   /** In-flight `syncAll` run, so concurrent triggers take turns and queue at most one follow-up. */
   private fullSyncRun: Promise<LastSync> | undefined;
   private fullSyncAgain = false;
+  /** For the next full sync to use instead of asking. */
+  private brought: BroughtState | undefined;
   readonly historyGuard = new EchoGuard();
   private readonly historyTracker: HistoryTracker;
 
@@ -268,9 +276,10 @@ export class Syncer {
 
   /** Syncs every collection. Never throws; the outcome is recorded as LastSync.
    *  Concurrent calls take turns and queue at most one follow-up run. */
-  syncAll(): Promise<LastSync> {
+  syncAll(brought?: BroughtState): Promise<LastSync> {
     clearTimeout(this.startTimer);
     this.startTimer = undefined;
+    if (brought) this.brought = brought;
     if (this.fullSyncRun) {
       this.fullSyncAgain = true;
       return this.fullSyncRun;
@@ -281,7 +290,9 @@ export class Syncer {
         do {
           this.fullSyncAgain = false;
           await lastFullSyncItem.setValue(Date.now());
-          const res = await this.syncCollections(undefined, { checkFirst: true });
+          const brought = this.brought;
+          this.brought = undefined;
+          const res = await this.syncCollections(undefined, { checkFirst: true, brought });
           outcome = res.outcome;
           await this.afterSync(res.usedState).catch((err: unknown) =>
             console.warn('[ubs] after-sync hook failed', err),
@@ -347,7 +358,7 @@ export class Syncer {
    */
   private async syncCollections(
     only?: Set<string>,
-    options: SyncOptions & { checkFirst?: boolean } = {},
+    options: SyncOptions & { checkFirst?: boolean; brought?: BroughtState } = {},
   ): Promise<{ outcome: LastSync; usedState: boolean }> {
     let outcome: LastSync;
     let usedState = false;
@@ -358,7 +369,9 @@ export class Syncer {
       const { account, key, client } = await this.account.requireUnlocked();
       token = account.deviceToken;
       const settings = await collectionSettingsItem.getValue();
-      const server = options.checkFirst ? await this.readState(client) : undefined;
+      const server = options.checkFirst
+        ? await this.readState(client, options.brought?.token === token ? options.brought.state : undefined)
+        : undefined;
       usedState = server?.state !== undefined;
       const limits = server?.state ? await saveAccountLimits(server.state.usage) : await this.limits(client);
       const engine = new SyncEngine(client, key, storageCursorStore(cursorsItem));
@@ -448,10 +461,11 @@ export class Syncer {
   /** Asks the server what changed, and passes on the keys, devices and commands that come with the answer. */
   private async readState(
     client: SyncClient,
+    brought: StateResponse | undefined,
   ): Promise<{ state?: StateResponse; collections: StateResponse['collections'] }> {
     let state: StateResponse;
     try {
-      state = await client.state();
+      state = brought ?? (await client.state());
     } catch (err) {
       // A server without `/v1/state` only lists its collections, and needs an update.
       if (!(err instanceof ApiError && err.status === 404)) throw err;

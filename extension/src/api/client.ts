@@ -1,7 +1,6 @@
 // Typed client for the sync server. JSON endpoints go through openapi-fetch
 // with types generated from the server's OpenAPI document; record endpoints
 // speak CBOR so ciphertext travels as raw bytes.
-import { Decoder, Encoder } from 'cbor-x';
 import createClient from 'openapi-fetch';
 
 import { browser } from 'wxt/browser';
@@ -10,6 +9,7 @@ import { initCrypto } from '@/crypto';
 import { isCell, splitToken } from '@/lib/cell';
 import { parseVersion } from '@/lib/version';
 
+import { decodeCbor, encodeCbor } from './cbor';
 import type { components, paths } from './schema';
 
 type Schemas = components['schemas'];
@@ -47,13 +47,6 @@ export type PairingJoin = Schemas['PairingJoin'];
 export type PairingJoined = Schemas['PairingJoined'];
 export type PairingStatus = Schemas['PairingStatus'];
 export type PairingResult = Schemas['PairingResult'];
-
-// Plain CBOR maps and byte strings only: cbor-x's record extension and typed
-// array tags are not understood by the server's decoder. Server timestamps are
-// encoded as 64-bit integers, which cbor-x would otherwise decode as BigInt.
-const cborOptions = { useRecords: false, tagUint8Array: false, mapsAsObjects: true, int64AsNumber: true } as const;
-const encoder = new Encoder(cborOptions);
-const decoder = new Decoder(cborOptions);
 
 /** The protocol generation (`/v1`) this client speaks. The server reports its own at `/v1/info`. */
 export const SUPPORTED_API = 1;
@@ -242,17 +235,19 @@ export class SyncClient {
 
   /**
    * `onUnauthorized` runs when the server rejects `token` (see `isRevoked`), `onMoved` when it
-   * says the account moved to another cell (see `isMoved`).
+   * says the account moved to another cell (see `isMoved`). `transport` makes the requests.
    */
   constructor(
     readonly baseUrl: string,
     readonly token?: string,
     private readonly onUnauthorized?: () => void,
     private readonly onMoved?: (cell: string) => void,
+    private readonly transport: typeof fetch = (input, init) => fetch(input, init),
   ) {
     this.json = createClient<paths>({
       baseUrl: baseUrl.replace(/\/+$/, ''),
-      fetch: async (request) => capped(await withTimeout(fetch, REQUEST_TIMEOUT_MS)(request, NO_CACHE), MAX_JSON_BYTES),
+      fetch: async (request) =>
+        capped(await withTimeout(this.transport, REQUEST_TIMEOUT_MS)(request, NO_CACHE), MAX_JSON_BYTES),
     });
     this.json.use({
       onRequest: ({ request }) => {
@@ -421,7 +416,7 @@ export class SyncClient {
     const client = clientHeader();
     if (client) headers.set('X-UBS-Client', client);
     const timeout = init.body ? UPLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
-    const resp = await withTimeout(fetch, timeout)(`${this.baseUrl.replace(/\/+$/, '')}/v1${path}`, {
+    const resp = await withTimeout(this.transport, timeout)(`${this.baseUrl.replace(/\/+$/, '')}/v1${path}`, {
       ...NO_CACHE,
       ...init,
       headers,
@@ -432,14 +427,14 @@ export class SyncClient {
 
   private async cbor<T>(path: string, init: RequestInit = {}, max = MAX_JSON_BYTES): Promise<T> {
     const resp = await this.raw(path, init);
-    return decoder.decode(await readCapped(resp, max)) as T;
+    return decodeCbor(await readCapped(resp, max)) as T;
   }
 
   private cborBody(value: unknown): RequestInit {
     return {
       method: 'POST',
       headers: { 'Content-Type': 'application/cbor' },
-      body: encoder.encode(value) as Uint8Array<ArrayBuffer>,
+      body: encodeCbor(value),
     };
   }
 

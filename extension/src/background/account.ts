@@ -7,6 +7,7 @@
 import { Serial } from '@/lib/serial';
 import { isPrivateHost } from '@/lib/server-url';
 import { type AccountKeys, ApiError, type NewPassphrase, type SessionResponse, SyncClient } from '@/api/client';
+import { type Tunnel, tunnelledFetch } from '@/api/tunnel';
 import {
   AccountKey,
   LoginKeys,
@@ -149,6 +150,9 @@ export class AccountManager {
   onRevoked: () => Promise<void> = async () => undefined;
   /** The device token changed after the account moved to another cell. */
   onMoved: () => Promise<void> = async () => undefined;
+
+  /** The open push channel of the device `token` belongs to, which carries its requests. */
+  tunnel: (token: string) => Tunnel | undefined = () => undefined;
 
   constructor(private readonly browserName: BrowserName) {}
 
@@ -515,6 +519,11 @@ export class AccountManager {
       token,
       () => void this.revoked(token),
       (cell) => void this.moved(token, cell),
+      tunnelledFetch(
+        account.serverUrl,
+        () => this.tunnel(token),
+        (input, init) => fetch(input, init),
+      ),
     );
   }
 

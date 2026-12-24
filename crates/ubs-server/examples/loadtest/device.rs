@@ -485,8 +485,11 @@ impl Device {
         .await?;
         let auth = ClientMessage::Auth {
             token: self.token.clone(),
-            keepalive: (self.shared.behaviour.client == ClientModel::V1Opt)
-                .then(|| "server".to_owned()),
+            options: ubs_proto::PushOptions {
+                keepalive: (self.shared.behaviour.client == ClientModel::V1Opt)
+                    .then(|| "server".to_owned()),
+                ..Default::default()
+            },
         };
         ws.send(Message::text(serde_json::to_string(&auth)?))
             .await?;
@@ -589,8 +592,7 @@ impl Device {
     /// an upload may go first), then upload local changes with
     /// `If-Unmodified-Since`, pulling and retrying on each 412.
     async fn sync_collection(&mut self, collection: usize, start: Start) {
-        let publish_only =
-            collection == TABS && self.shared.behaviour.client == ClientModel::V1Opt;
+        let publish_only = collection == TABS && self.shared.behaviour.client == ClientModel::V1Opt;
         let dirty = self.dirty[collection] > 0;
         if !publish_only && (start == Start::Pull || !self.complete[collection]) {
             self.pull(collection).await;
@@ -726,12 +728,9 @@ impl Device {
         let Ok(commands) = self.timed("command-list", self.client.commands()).await else {
             return;
         };
-        self.shared.stats.record_http_bytes(
-            0,
-            HTTP_REQ_HDR,
-            cbor_len(&commands),
-            HTTP_RESP_HDR,
-        );
+        self.shared
+            .stats
+            .record_http_bytes(0, HTTP_REQ_HDR, cbor_len(&commands), HTTP_RESP_HDR);
         for c in commands {
             let _ = self
                 .timed("command-ack", self.client.ack_command(&c.id))
