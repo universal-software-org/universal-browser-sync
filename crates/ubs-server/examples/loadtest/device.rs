@@ -23,8 +23,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use ubs_client::{Client, ClientError};
 use ubs_proto::{
-    ClientMessage, Command, PushMessage, PushOptions, RecordChange, RecordQuery, RecordUpload,
-    StateResponse, TunnelMessage,
+    ClientMessage, CollectionUpload, Command, PushMessage, PushOptions, RecordChange, RecordQuery,
+    RecordUpload, StateResponse, TunnelMessage,
 };
 use uuid::Uuid;
 
@@ -62,8 +62,9 @@ pub enum ClientModel {
     V1Opt,
     /// The current extension: `V1Opt` over one connection. API requests go over
     /// the push channel, whose `ready` brings the state; small changes come
-    /// with their records; a tab change uploads the change, not every tab; and
-    /// reconnecting is spread out as `push.ts` does.
+    /// and commands come with the news of them; a tab change uploads the change,
+    /// not every tab, together with waiting history; the periodic sync runs
+    /// hourly; and reconnecting is spread out as `push.ts` does.
     Tunnel,
 }
 
@@ -749,18 +750,62 @@ impl Device {
                 .await;
             match result {
                 Ok(r) => {
-                    if collection == TABS {
-                        self.tab_changes = tab_change.unwrap_or(0);
-                    }
-                    self.cursors[collection] = r.modified;
-                    self.complete[collection] = true;
-                    self.dirty[collection] = 0;
+                    self.uploaded(collection, r.modified, tab_change);
                     return;
                 }
                 Err(e) if is_conflict(&e) && !publish_only => {
                     self.pull(collection).await;
                 }
                 Err(_) => return,
+            }
+        }
+    }
+
+    fn uploaded(&mut self, collection: usize, modified: i64, tab_change: Option<usize>) {
+        if collection == TABS {
+            self.tab_changes = tab_change.unwrap_or(0);
+        }
+        self.cursors[collection] = modified;
+        self.complete[collection] = true;
+        self.dirty[collection] = 0;
+    }
+
+    /// The local changes of several collections in one request
+    /// (`extension/src/sync/together.ts`). If it is refused they stay, for each
+    /// collection to upload its own.
+    async fn upload_together(&mut self, collections: &[usize]) {
+        let ready = |d: &Self, c: usize| {
+            d.dirty[c] > 0 && (c == TABS || d.complete[c] && d.news[c].is_none())
+        };
+        let parts: Vec<usize> = collections
+            .iter()
+            .copied()
+            .filter(|&c| ready(self, c))
+            .collect();
+        if parts.len() < 2 {
+            return;
+        }
+        let mut tab_change = None;
+        let mut uploads = vec![];
+        for &c in &parts {
+            let records = if c == TABS {
+                let (record, change) = self.tabs_record();
+                tab_change = change;
+                vec![record]
+            } else {
+                self.outgoing(c)
+            };
+            uploads.push(CollectionUpload {
+                collection: COLLECTIONS[c].into(),
+                since: (c != TABS).then_some(self.cursors[c]),
+                records,
+            });
+            self.shared.wrote(self.user, c, Instant::now());
+        }
+        let request = self.api.upload_collections(&uploads);
+        if let Ok(results) = self.timed("upload", request).await {
+            for (&c, r) in parts.iter().zip(results) {
+                self.uploaded(c, r.modified, tab_change);
             }
         }
     }
@@ -949,10 +994,11 @@ impl Device {
         storm.mark_unchanged();
         let b = self.shared.behaviour.clone();
         let targeted = self.model != ClientModel::Full;
-        // While the push channel is up, the lean client's 5-minute alarm skips
-        // until 14 minutes have passed since the last full sync.
+        // While the push channel is up, the 5-minute alarm skips until this long
+        // after the last full sync.
         let skip_within = match self.model {
-            ClientModel::Lean | ClientModel::V1Opt | ClientModel::Tunnel => b.scaled(14.0 * 60.0),
+            ClientModel::Tunnel => b.scaled(59.0 * 60.0),
+            ClientModel::Lean | ClientModel::V1Opt => b.scaled(14.0 * 60.0),
             ClientModel::Full | ClientModel::Targeted => Duration::ZERO,
         };
         // As if each browser had been running a while: its last full sync is
@@ -1048,6 +1094,7 @@ impl Device {
                         self.on_records(&change);
                         changed_due = Instant::now() + b.scaled(1.0);
                     }
+                    Some(Event::Command(command)) => self.handle_commands(vec![*command]).await,
                     Some(Event::Push(PushMessage::Command)) => self.receive_commands().await,
                     Some(Event::Push(PushMessage::DeviceRevoked)) => break,
                     Some(Event::Push(PushMessage::AccountMoved { cell })) => {
@@ -1097,11 +1144,19 @@ impl Device {
                             ClientModel::Tunnel => now + b.scaled(TOGETHER_SECS),
                             _ => now,
                         };
+                        let mut ready = vec![];
                         for (c, due) in local_due.iter_mut().enumerate() {
                             if *due <= until {
                                 *due = now + FAR;
-                                self.sync_collection(c, Start::Upload).await;
+                                ready.push(c);
                             }
+                        }
+                        if self.model == ClientModel::Tunnel {
+                            self.upload_together(&ready).await;
+                        }
+                        // What went up together has nothing left to upload.
+                        for c in ready {
+                            self.sync_collection(c, Start::Upload).await;
                         }
                     } else {
                         local_due = [now + FAR; 3];

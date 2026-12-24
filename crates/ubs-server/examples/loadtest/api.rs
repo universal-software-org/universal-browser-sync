@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use serde::de::DeserializeOwned;
 use ubs_client::{Client, ClientError};
 use ubs_proto::{
-    BlobCreate, BlobCreated, Command, CommandCreated, CommandUpload, RecordPage, RecordQuery,
-    RecordUpload, StateResponse, TunnelRequest, UploadResult,
+    BlobCreate, BlobCreated, CollectionUpload, Command, CommandCreated, CommandUpload, RecordPage,
+    RecordQuery, RecordUpload, StateResponse, TunnelRequest, UploadResult,
 };
 
 use crate::link::Link;
@@ -213,6 +213,26 @@ impl Api {
                         .record_http_bytes(up, HTTP_REQ_HDR, 64, HTTP_RESP_HDR);
                 }
                 result
+            }
+        }
+    }
+
+    /// Uploads to several collections at once, or to none if any is refused.
+    pub async fn upload_collections(
+        &self,
+        uploads: &[CollectionUpload],
+    ) -> Result<Vec<UploadResult>> {
+        let body = Body {
+            bytes: cbor(&uploads),
+            json: false,
+        };
+        let up = body.bytes.len() as u64;
+        let path = "/v1/collections".into();
+        match self.tunnelled("POST", path, None, body).await? {
+            Some(body) => from_cbor(&body),
+            None => {
+                let request = self.client.upload_collections(uploads);
+                self.http(up, request, cbor_len).await
             }
         }
     }

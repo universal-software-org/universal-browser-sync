@@ -11,7 +11,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
-use ubs_proto::{ClientMessage, PushMessage, RecordChange, TunnelMessage, TunnelRequest};
+use ubs_proto::{ClientMessage, Command, PushMessage, RecordChange, TunnelMessage, TunnelRequest};
 
 use crate::report::Stats;
 
@@ -23,6 +23,7 @@ const ANSWER: Duration = Duration::from_secs(8);
 pub enum Event {
     Push(PushMessage),
     Records(Box<RecordChange>),
+    Command(Box<Command>),
 }
 
 enum Out {
@@ -157,6 +158,7 @@ fn receive(
             stats.record_ws_data(0, frame_len(frame.len(), false));
             match ciborium::from_reader(&frame[..]).ok()? {
                 TunnelMessage::Records(change) => Some(Event::Records(change)),
+                TunnelMessage::Command(command) => Some(Event::Command(command)),
                 TunnelMessage::Reply { id, status, body } => {
                     let _ = waiting.remove(&id)?.send((status, body));
                     None
