@@ -4,6 +4,10 @@
 //! five minutes, debounced syncs after local changes, and syncs when the push
 //! channel says something changed. [`ClientModel`] picks which version of the
 //! extension's request pattern to follow.
+//!
+//! `--old-firefox` makes a share of the devices behave like Firefox before the
+//! extension kept its background awake: it stops 30 s after the last event,
+//! taking the push channel with it, until an event or the five-minute alarm.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -13,15 +17,20 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt, stream};
 use tokio::net::{TcpSocket, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep_until};
-use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use ubs_client::{Client, ClientError};
-use ubs_proto::{ClientMessage, PushMessage, RecordQuery, RecordUpload};
+use ubs_proto::{
+    ClientMessage, Command, PushMessage, PushOptions, RecordChange, RecordQuery, RecordUpload,
+    StateResponse, TunnelMessage,
+};
 use uuid::Uuid;
 
+use crate::api::{Api, HTTP_REQ_HDR, HTTP_RESP_HDR};
+use crate::link::{Event, Link, Ws, frame_len};
+use crate::model::{self, CHANGE_LEN, News, Offer};
 use crate::report::Stats;
 use crate::seed::SeededUser;
 
@@ -42,7 +51,7 @@ pub enum ClientModel {
     /// only on a 412; push `Changed` pulls only the named collections; the
     /// account keys, device list and commands are fetched on full syncs only.
     Targeted,
-    /// The current extension: `Targeted`, plus a full sync asks which
+    /// The extension in November 2026: `Targeted`, plus a full sync asks which
     /// collections changed (`GET /collections`) and pulls only those; the
     /// periodic sync runs every 15 minutes while the push channel is up; and
     /// the catch-up after a lost connection waits a random 0-10 s.
@@ -51,6 +60,11 @@ pub enum ClientModel {
     /// combined `GET /v1/state` (collections + account keys + devices + epoch),
     /// and one-way 1-byte server keepalive every 25 s.
     V1Opt,
+    /// The current extension: `V1Opt` over one connection. API requests go over
+    /// the push channel, whose `ready` brings the state; small changes come
+    /// with their records; a tab change uploads the change, not every tab; and
+    /// reconnecting is spread out as `push.ts` does.
+    Tunnel,
 }
 
 /// How a sync of one collection starts.
@@ -77,6 +91,10 @@ pub struct Behaviour {
     pub send_file: f64,
     /// File sizes are spread evenly on a log scale from `MIN_FILE` to this.
     pub max_file_bytes: u64,
+    /// The size of a sealed snapshot of one device's open tabs.
+    pub tabs_bytes: usize,
+    /// The share of devices that are old Firefox, from 0 to 1.
+    pub old_firefox: f64,
 }
 
 impl Behaviour {
@@ -85,21 +103,6 @@ impl Behaviour {
     }
 }
 
-/// Typical HTTP/1.1 request and response header sizes for authenticated API calls.
-const HTTP_REQ_HDR: u64 = 260;
-const HTTP_RESP_HDR: u64 = 180;
-/// Realistic 20-tab encrypted snapshot size, identical across `lean` and `v1-opt`.
-const TABS_SNAPSHOT_LEN: usize = 4096;
-
-fn cbor_len<T: serde::Serialize>(value: &T) -> u64 {
-    let mut buf = Vec::new();
-    let _ = ciborium::into_writer(value, &mut buf);
-    buf.len() as u64
-}
-
-fn json_len<T: serde::Serialize>(value: &T) -> u64 {
-    serde_json::to_vec(value).map_or(0, |v| v.len() as u64)
-}
 /// The smallest file sent: a screenshot or a short document.
 const MIN_FILE: u64 = 16 * 1024;
 
@@ -115,12 +118,14 @@ const RECEIPT_COMMAND_LEN: usize = 250;
 
 /// State every device shares.
 pub struct Shared {
-    pub stats: Stats,
+    pub stats: Arc<Stats>,
     pub behaviour: Behaviour,
     /// When each user's devices last started an upload, per collection, so
     /// the other device can time how long the push took to reach it.
     writes: Vec<Mutex<HashMap<(usize, usize), Instant>>>,
     pub connected: AtomicUsize,
+    /// Old Firefox devices whose background is stopped.
+    pub asleep: AtomicUsize,
     pub storm_recovered: AtomicUsize,
     pub stop: watch::Receiver<bool>,
     /// Bumped to make every device drop and reopen its push channel at once.
@@ -144,16 +149,23 @@ impl Shared {
             .take(len)
             .collect();
         Shared {
-            stats: Stats::default(),
+            stats: Arc::default(),
             behaviour,
             writes: (0..WRITE_SHARDS).map(|_| Mutex::default()).collect(),
             connected: AtomicUsize::new(0),
+            asleep: AtomicUsize::new(0),
             storm_recovered: AtomicUsize::new(0),
             stop,
             storm,
             epoch: Instant::now(),
             chunk,
         }
+    }
+
+    /// Devices that are where they should be: connected, or old Firefox
+    /// stopped.
+    pub fn up(&self) -> usize {
+        self.connected.load(Ordering::Relaxed) + self.asleep.load(Ordering::Relaxed)
     }
 
     fn wrote(&self, user: usize, collection: usize, at: Instant) {
@@ -285,16 +297,10 @@ const CHUNKS_IN_FLIGHT: usize = 4;
 /// What the extension's `sendFile` does: reserve a blob, upload its sealed
 /// chunks a few at once, then send the target a command naming it. Runs
 /// beside the device's syncs, as the extension's upload does.
-async fn send_file(client: Client, shared: Arc<Shared>, to: Uuid, size: u64) {
+async fn send_file(api: Arc<Api>, shared: Arc<Shared>, to: Uuid, size: u64) {
     let stats = &shared.stats;
     let start = Instant::now();
-    let Ok(blob) = timed(
-        stats,
-        "file-create",
-        client.create_blob(&to.to_string(), size),
-    )
-    .await
-    else {
+    let Ok(blob) = timed(stats, "file-create", api.create_blob(&to.to_string(), size)).await else {
         return;
     };
     let failed = stream::iter(0..blob.chunks)
@@ -304,14 +310,15 @@ async fn send_file(client: Client, shared: Arc<Shared>, to: Uuid, size: u64) {
             timed(
                 stats,
                 "file-chunk-put",
-                client.put_blob_chunk(&blob.id, n as u32, sealed),
+                api.file(api.client.put_blob_chunk(&blob.id, n as u32, sealed)),
             )
         })
         .buffer_unordered(CHUNKS_IN_FLIGHT)
         .any(|put| std::future::ready(put.is_err()))
         .await;
     if failed {
-        let _ = timed(stats, "file-delete", client.delete_blob(&blob.id)).await;
+        let delete = api.file(api.client.delete_blob(&blob.id));
+        let _ = timed(stats, "file-delete", delete).await;
         return;
     }
     let id = Uuid::parse_str(&blob.id).expect("blob id is a UUID");
@@ -324,7 +331,7 @@ async fn send_file(client: Client, shared: Arc<Shared>, to: Uuid, size: u64) {
     if timed(
         stats,
         "command-send",
-        client.send_command(&to.to_string(), payload),
+        api.send_command(&to.to_string(), payload),
     )
     .await
     .is_ok()
@@ -335,7 +342,7 @@ async fn send_file(client: Client, shared: Arc<Shared>, to: Uuid, size: u64) {
 
 /// What the extension's `FileReceiver` does with one file: download its
 /// chunks a few at once, delete the blob, and tell the sender it is saved.
-async fn receive_file(client: Client, shared: Arc<Shared>, payload: Vec<u8>, sender: String) {
+async fn receive_file(api: Arc<Api>, shared: Arc<Shared>, payload: Vec<u8>, sender: String) {
     let stats = &shared.stats;
     let (Some(id), Some(size)) = (
         payload.get(1..17).and_then(|b| Uuid::from_slice(b).ok()),
@@ -351,7 +358,7 @@ async fn receive_file(client: Client, shared: Arc<Shared>, payload: Vec<u8>, sen
             timed(
                 stats,
                 "file-chunk-get",
-                client.get_blob_chunk(&blob, n as u32),
+                api.file(api.client.get_blob_chunk(&blob, n as u32)),
             )
         })
         .buffer_unordered(CHUNKS_IN_FLIGHT)
@@ -360,7 +367,8 @@ async fn receive_file(client: Client, shared: Arc<Shared>, payload: Vec<u8>, sen
     if failed {
         return;
     }
-    let _ = timed(stats, "file-delete", client.delete_blob(&blob)).await;
+    let delete = api.file(api.client.delete_blob(&blob));
+    let _ = timed(stats, "file-delete", delete).await;
     if let Some(took) = payload.get(25..33).and_then(|b| since_stamp(&shared, b)) {
         stats.latency("file-delivery", took);
     }
@@ -370,24 +378,47 @@ async fn receive_file(client: Client, shared: Arc<Shared>, payload: Vec<u8>, sen
         RECEIPT_COMMAND_LEN,
         &mut Rng::new(),
     );
-    let _ = timed(stats, "receipt-send", client.send_command(&sender, receipt)).await;
+    let _ = timed(stats, "receipt-send", api.send_command(&sender, receipt)).await;
 }
 
-type Ws = WebSocketStream<TcpStream>;
+/// A push channel that is up.
+struct Channel {
+    link: Link,
+    events: mpsc::UnboundedReceiver<Event>,
+}
+
+/// The next event; `None` once the connection is lost. Never, without one.
+async fn next_event(channel: &mut Option<Channel>) -> Option<Event> {
+    match channel {
+        Some(channel) => channel.events.recv().await,
+        None => std::future::pending().await,
+    }
+}
 
 pub struct Device {
     user: usize,
     id: Uuid,
     peer: Option<Uuid>,
     token: String,
-    client: Client,
+    api: Arc<Api>,
     shard: Arc<Shard>,
+    model: ClientModel,
+    /// Old Firefox: stopped 30 s after the last event.
+    suspends: bool,
     cursors: [i64; 3],
     /// Whether the last pull of each collection reached its end, so an upload
     /// may go first: a conditional upload that succeeds proves nothing was missed.
     complete: [bool; 3],
     /// Local changes waiting to upload, per collection.
     dirty: [usize; 3],
+    /// What the push channel said other devices wrote.
+    news: [News; 3],
+    /// The server dropped events, so anything may have changed.
+    missed: bool,
+    /// The server's epoch, as last heard.
+    epoch: Option<String>,
+    /// Tab changes uploaded since the last snapshot.
+    tab_changes: usize,
     rng: Rng,
     history_counter: u64,
     last_full_sync: Instant,
@@ -395,6 +426,11 @@ pub struct Device {
     /// A request was told the account moved to this cell; followed at the top
     /// of the loop, like the extension rewriting its token.
     moved_to: Mutex<Option<String>>,
+}
+
+fn new_api(shard: &Shard, token: &str, shared: &Shared) -> Arc<Api> {
+    let client = Client::with_http(&shard.base_url, shard.http.clone()).with_token(token);
+    Arc::new(Api::new(client, shared.stats.clone()))
 }
 
 fn outcome(e: &ClientError) -> String {
@@ -406,6 +442,11 @@ fn is_conflict(e: &ClientError) -> bool {
     e.status().is_some_and(|s| s.as_u16() == 412)
 }
 
+/// How long an old Firefox background outlives its last event.
+const IDLE_STOP_SECS: f64 = 30.0;
+/// A sync also takes the changes due this soon after (`TOGETHER_MS`).
+const TOGETHER_SECS: f64 = 15.0;
+
 /// The extension's limit on retries after conflicts (`maxConflictRetries`).
 const MAX_CONFLICTS: usize = 5;
 const FAR: Duration = Duration::from_secs(1_000_000);
@@ -414,17 +455,31 @@ impl Device {
     pub fn new(user: &SeededUser, device: usize, shard: &Arc<Shard>, shared: Arc<Shared>) -> Self {
         let me = &user.devices[device];
         let peer = user.devices.iter().find(|d| d.id != me.id).map(|d| d.id);
+        let mut rng = Rng::new();
+        let suspends = rng.next_f64() < shared.behaviour.old_firefox;
         Device {
             user: user.index,
             id: me.id,
             peer,
             token: me.token.clone(),
-            client: Client::with_http(&shard.base_url, shard.http.clone()).with_token(&me.token),
+            api: new_api(shard, &me.token, &shared),
             shard: shard.clone(),
+            // What Firefox ran before its background was kept awake.
+            model: if suspends {
+                ClientModel::V1Opt
+            } else {
+                shared.behaviour.client
+            },
+            suspends,
             cursors: [user.history, user.bookmarks, user.tabs],
             complete: [true; 3],
             dirty: [0; 3],
-            rng: Rng::new(),
+            news: Default::default(),
+            missed: false,
+            epoch: None,
+            // As if it had been running a while.
+            tab_changes: (rng.next_f64() * (model::MAX_CHANGES + 1) as f64) as usize,
+            rng,
             history_counter: 0,
             last_full_sync: Instant::now(),
             shared,
@@ -441,8 +496,7 @@ impl Device {
             return false;
         }
         self.token = ubs_proto::cell::token(cell, secret);
-        self.client = Client::with_http(&self.shard.base_url, self.shard.http.clone())
-            .with_token(&self.token);
+        self.api = new_api(&self.shard, &self.token, &self.shared);
         true
     }
 
@@ -461,7 +515,24 @@ impl Device {
         result
     }
 
-    async fn connect(&self) -> anyhow::Result<Ws> {
+    fn auth(&self) -> ClientMessage {
+        let tunnel = self.model == ClientModel::Tunnel;
+        let server_keepalive = tunnel || self.model == ClientModel::V1Opt;
+        ClientMessage::Auth {
+            token: self.token.clone(),
+            options: PushOptions {
+                keepalive: server_keepalive.then(|| "server".to_owned()),
+                requests: tunnel,
+                client: tunnel.then(|| concat!("cli/", env!("CARGO_PKG_VERSION")).to_owned()),
+                // Tabs are only published.
+                watch: tunnel.then(|| vec!["history".to_owned(), "bookmarks".to_owned()]),
+            },
+        }
+    }
+
+    /// Opens the socket and authenticates. With requests over the channel,
+    /// `ready` also brings the state.
+    async fn connect(&self) -> anyhow::Result<(Ws, Option<Box<StateResponse>>)> {
         let stream = match self.shard.local {
             Some(IpAddr::V4(ip)) => {
                 let socket = TcpSocket::new_v4()?;
@@ -483,52 +554,75 @@ impl Device {
             Some(config),
         )
         .await?;
-        let auth = ClientMessage::Auth {
-            token: self.token.clone(),
-            options: ubs_proto::PushOptions {
-                keepalive: (self.shared.behaviour.client == ClientModel::V1Opt)
-                    .then(|| "server".to_owned()),
-                ..Default::default()
-            },
-        };
-        ws.send(Message::text(serde_json::to_string(&auth)?))
-            .await?;
+        let auth = serde_json::to_string(&self.auth())?;
+        let stats = &self.shared.stats;
+        stats.record_http_bytes(0, HTTP_REQ_HDR, 0, HTTP_RESP_HDR);
+        stats.record_ws_data(frame_len(auth.len(), true), 0);
+        ws.send(Message::text(auth)).await?;
         let ready = tokio::time::timeout(Duration::from_secs(30), async {
             while let Some(msg) = ws.next().await {
-                if let Message::Text(t) = msg? {
-                    return Ok(serde_json::from_str::<PushMessage>(&t)? == PushMessage::Ready);
+                match msg? {
+                    Message::Text(t) if t.len() > 1 => {
+                        stats.record_ws_data(0, frame_len(t.len(), false));
+                        let ready = serde_json::from_str::<PushMessage>(&t)? == PushMessage::Ready;
+                        return Ok(ready.then_some(None));
+                    }
+                    Message::Binary(b) => {
+                        stats.record_ws_data(0, frame_len(b.len(), false));
+                        return Ok(match ciborium::from_reader(&b[..])? {
+                            TunnelMessage::Ready { state } => Some(state),
+                            _ => None,
+                        });
+                    }
+                    _ => {}
                 }
             }
-            anyhow::Ok(false)
+            anyhow::Ok(None)
         })
         .await??;
-        anyhow::ensure!(ready, "push channel refused");
-        Ok(ws)
+        let state = ready.ok_or_else(|| anyhow::anyhow!("push channel refused"))?;
+        Ok((ws, state))
     }
 
-    /// Connects, retrying once a second like the extension. `None` once stopped.
-    async fn connect_until_up(&self, stop: &mut watch::Receiver<bool>) -> Option<Ws> {
-        loop {
-            let start = Instant::now();
-            match self.connect().await {
-                Ok(ws) => {
-                    self.shared
-                        .stats
-                        .record("ws-connect", start.elapsed(), "ok");
-                    self.shared.connected.fetch_add(1, Ordering::Relaxed);
-                    return Some(ws);
+    /// Tries to connect once, recording how it went.
+    async fn open(&mut self) -> Option<(Channel, Option<Box<StateResponse>>)> {
+        let start = Instant::now();
+        let stats = self.shared.stats.clone();
+        match self.connect().await {
+            Ok((ws, state)) => {
+                stats.record("ws-connect", start.elapsed(), "ok");
+                self.shared.connected.fetch_add(1, Ordering::Relaxed);
+                let (link, events) = Link::start(ws, stats);
+                if self.model == ClientModel::Tunnel {
+                    self.api.set_link(Some(link.clone()));
                 }
-                Err(e) => {
-                    self.shared
-                        .stats
-                        .record("ws-connect", start.elapsed(), "transport");
-                    self.shared.stats.error("ws-connect", format!("{e:#}"));
-                }
+                Some((Channel { link, events }, state))
             }
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
-                _ = stop.changed() => return None,
+            Err(e) => {
+                stats.record("ws-connect", start.elapsed(), "transport");
+                stats.error("ws-connect", format!("{e:#}"));
+                None
             }
+        }
+    }
+
+    /// Forgets the channel, so requests go over HTTP, and closes it if it is
+    /// still open.
+    fn close(&mut self, channel: &mut Option<Channel>) {
+        if let Some(channel) = channel.take() {
+            self.api.set_link(None);
+            channel.link.close();
+            self.shared.connected.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    /// How long to wait before the `failures`th attempt in a row to reconnect.
+    fn retry_delay(&mut self, failures: usize) -> Duration {
+        match self.model {
+            ClientModel::Tunnel => model::reconnect_delay(failures, self.rng.next_f64()),
+            // Right away, then once a second.
+            _ if failures == 1 => Duration::ZERO,
+            _ => Duration::from_secs(1),
         }
     }
 
@@ -544,16 +638,14 @@ impl Device {
             let Ok(page) = self
                 .timed(
                     "pull",
-                    self.client.get_records(COLLECTIONS[collection], &query),
+                    self.api.get_records(COLLECTIONS[collection], &query),
                 )
                 .await
             else {
                 self.complete[collection] = false;
                 return;
             };
-            self.shared
-                .stats
-                .record_http_bytes(0, HTTP_REQ_HDR, cbor_len(&page), HTTP_RESP_HDR);
+            self.epoch = Some(page.epoch);
             match page.next {
                 Some(next) => {
                     query.since = next.since;
@@ -568,10 +660,35 @@ impl Device {
         }
     }
 
+    /// Reads what the push channel said changed: with the records it brought,
+    /// if they start where this device has read up to, else by pulling.
+    async fn read_news(&mut self, collection: usize, offer: Option<Offer>) {
+        let cursor = self.cursors[collection];
+        let known =
+            offer.filter(|o| self.complete[collection] && Some(&o.epoch) == self.epoch.as_ref());
+        match known {
+            Some(o) if cursor >= o.last_modified => {}
+            Some(o) if cursor == o.since => self.cursors[collection] = o.last_modified,
+            _ => self.pull(collection).await,
+        }
+    }
+
+    /// The next tab record: a change since the snapshot, or a new snapshot.
+    fn tabs_record(&mut self) -> (RecordUpload, Option<usize>) {
+        let snapshot = self.shared.behaviour.tabs_bytes;
+        let change = (self.model == ClientModel::Tunnel)
+            .then(|| model::next_change(self.tab_changes, snapshot))
+            .flatten();
+        let record = match change {
+            Some(n) => self.record(format!("{}.{n}", self.id), CHANGE_LEN),
+            None => self.record(self.id.to_string(), snapshot),
+        };
+        (record, change)
+    }
+
     /// The records a collection's pending local changes upload.
     fn outgoing(&mut self, collection: usize) -> Vec<RecordUpload> {
         match collection {
-            TABS => vec![self.record(self.id.to_string(), TABS_SNAPSHOT_LEN)],
             HISTORY => (0..self.dirty[HISTORY].clamp(1, 500))
                 .map(|_| {
                     self.history_counter += 1;
@@ -592,16 +709,33 @@ impl Device {
     /// an upload may go first), then upload local changes with
     /// `If-Unmodified-Since`, pulling and retrying on each 412.
     async fn sync_collection(&mut self, collection: usize, start: Start) {
-        let publish_only = collection == TABS && self.shared.behaviour.client == ClientModel::V1Opt;
+        let publish_only =
+            collection == TABS && matches!(self.model, ClientModel::V1Opt | ClientModel::Tunnel);
         let dirty = self.dirty[collection] > 0;
-        if !publish_only && (start == Start::Pull || !self.complete[collection]) {
-            self.pull(collection).await;
+        // Only the current extension keeps the news for whichever sync is next.
+        let news = if self.model == ClientModel::Tunnel {
+            self.news[collection].take()
+        } else {
+            None
+        };
+        if !publish_only {
+            match news {
+                Some(offer) => self.read_news(collection, offer).await,
+                None if start == Start::Pull || !self.complete[collection] => {
+                    self.pull(collection).await;
+                }
+                None => {}
+            }
         }
         if !dirty {
             return;
         }
-        let records = self.outgoing(collection);
-        let req_bytes = cbor_len(&records);
+        let (records, tab_change) = if collection == TABS {
+            let (record, change) = self.tabs_record();
+            (vec![record], change)
+        } else {
+            (self.outgoing(collection), None)
+        };
         for _ in 0..=MAX_CONFLICTS {
             let start = Instant::now();
             self.shared.wrote(self.user, collection, start);
@@ -609,30 +743,21 @@ impl Device {
             let result = self
                 .timed(
                     "upload",
-                    self.client.upload_records(
-                        COLLECTIONS[collection],
-                        &records,
-                        if_unmodified_since,
-                    ),
+                    self.api
+                        .upload_records(COLLECTIONS[collection], &records, if_unmodified_since),
                 )
                 .await;
             match result {
                 Ok(r) => {
-                    self.shared.stats.record_http_bytes(
-                        req_bytes,
-                        HTTP_REQ_HDR,
-                        cbor_len(&r),
-                        HTTP_RESP_HDR,
-                    );
+                    if collection == TABS {
+                        self.tab_changes = tab_change.unwrap_or(0);
+                    }
                     self.cursors[collection] = r.modified;
                     self.complete[collection] = true;
                     self.dirty[collection] = 0;
                     return;
                 }
                 Err(e) if is_conflict(&e) && !publish_only => {
-                    self.shared
-                        .stats
-                        .record_http_bytes(req_bytes, HTTP_REQ_HDR, 64, HTTP_RESP_HDR);
                     self.pull(collection).await;
                 }
                 Err(_) => return,
@@ -641,33 +766,32 @@ impl Device {
     }
 
     /// The extension's `syncAll`: every collection, then its after-sync work
-    /// (account keys, device list, commands).
-    async fn full_sync(&mut self) {
+    /// (account keys, device list, commands). `brought` is the state the push
+    /// channel's `ready` came with.
+    async fn full_sync(&mut self, brought: Option<Box<StateResponse>>) {
         let start = Instant::now();
         self.last_full_sync = start;
         let mut unchanged = [false; 3];
-        let mut used_state = false;
-        if self.shared.behaviour.client == ClientModel::V1Opt {
-            if let Ok(st) = self.timed("state", self.client.state()).await {
-                used_state = true;
-                self.shared
-                    .stats
-                    .record_http_bytes(0, HTTP_REQ_HDR, cbor_len(&st), HTTP_RESP_HDR);
-                for (c, name) in COLLECTIONS.iter().enumerate() {
-                    let at = st
-                        .collections
-                        .iter()
-                        .find(|i| i.name == *name)
-                        .map_or(0, |i| i.last_modified);
-                    unchanged[c] = at == self.cursors[c];
-                }
+        let mut state = brought;
+        if state.is_none() && matches!(self.model, ClientModel::V1Opt | ClientModel::Tunnel) {
+            state = self
+                .timed("state", self.api.state())
+                .await
+                .ok()
+                .map(Box::new);
+            // Without it the current extension's sync fails.
+            if state.is_none() && self.model == ClientModel::Tunnel {
+                return;
             }
-        } else if self.shared.behaviour.client == ClientModel::Lean
-            && let Ok(list) = self.timed("collections", self.client.collections()).await
-        {
-            self.shared
-                .stats
-                .record_http_bytes(0, HTTP_REQ_HDR, json_len(&list), HTTP_RESP_HDR);
+        }
+        let listed = match &state {
+            Some(st) => Some(st.collections.clone()),
+            None if self.model == ClientModel::Lean => {
+                self.timed("collections", self.api.collections()).await.ok()
+            }
+            None => None,
+        };
+        if let Some(list) = listed {
             for (c, name) in COLLECTIONS.iter().enumerate() {
                 let at = list
                     .iter()
@@ -676,6 +800,13 @@ impl Device {
                 unchanged[c] = at == self.cursors[c];
             }
         }
+        let used_state = state.is_some();
+        // The current extension takes the commands from the state; the one
+        // before it asked for them all the same.
+        let commands = state.and_then(|st| {
+            self.epoch = Some(st.epoch);
+            (self.model == ClientModel::Tunnel).then_some(st.commands)
+        });
         for (c, unchanged) in unchanged.into_iter().enumerate() {
             let how = if unchanged {
                 Start::Upload
@@ -685,24 +816,13 @@ impl Device {
             self.sync_collection(c, how).await;
         }
         if !used_state {
-            if let Ok(keys) = self.timed("account-keys", self.client.me()).await {
-                self.shared.stats.record_http_bytes(
-                    0,
-                    HTTP_REQ_HDR,
-                    json_len(&keys),
-                    HTTP_RESP_HDR,
-                );
-            }
-            if let Ok(devs) = self.timed("devices", self.client.devices()).await {
-                self.shared.stats.record_http_bytes(
-                    0,
-                    HTTP_REQ_HDR,
-                    json_len(&devs),
-                    HTTP_RESP_HDR,
-                );
-            }
+            let _ = self.timed("account-keys", self.api.me()).await;
+            let _ = self.timed("devices", self.api.devices()).await;
         }
-        self.receive_commands().await;
+        match commands {
+            Some(commands) => self.handle_commands(commands).await,
+            None => self.receive_commands().await,
+        }
         self.shared.stats.latency("sync", start.elapsed());
     }
 
@@ -721,40 +841,27 @@ impl Device {
         }
     }
 
+    async fn receive_commands(&mut self) {
+        if let Ok(commands) = self.timed("command-list", self.api.commands()).await {
+            self.handle_commands(commands).await;
+        }
+    }
+
     /// Handles each waiting command like the extension: a tab is opened and
     /// answered with a receipt; a file is fetched beside the device's syncs,
     /// which sends its receipt once saved; a receipt only updates the sender.
-    async fn receive_commands(&mut self) {
-        let Ok(commands) = self.timed("command-list", self.client.commands()).await else {
-            return;
-        };
-        self.shared
-            .stats
-            .record_http_bytes(0, HTTP_REQ_HDR, cbor_len(&commands), HTTP_RESP_HDR);
+    async fn handle_commands(&mut self, commands: Vec<Command>) {
         for c in commands {
-            let _ = self
-                .timed("command-ack", self.client.ack_command(&c.id))
-                .await;
-            self.shared
-                .stats
-                .record_http_bytes(0, HTTP_REQ_HDR, 0, HTTP_RESP_HDR);
+            let _ = self.timed("command-ack", self.api.ack_command(&c.id)).await;
             match c.payload.first() {
                 Some(&TAB) => {
                     let receipt = command(RECEIPT, &[&[TAB]], RECEIPT_COMMAND_LEN, &mut self.rng);
-                    let rlen = receipt.len() as u64 + 16;
-                    let _ = self
-                        .timed(
-                            "receipt-send",
-                            self.client.send_command(&c.sender_device, receipt),
-                        )
-                        .await;
-                    self.shared
-                        .stats
-                        .record_http_bytes(rlen, HTTP_REQ_HDR, 32, HTTP_RESP_HDR);
+                    let send = self.api.send_command(&c.sender_device, receipt);
+                    let _ = self.timed("receipt-send", send).await;
                 }
                 Some(&FILE) => {
                     tokio::spawn(receive_file(
-                        self.client.clone(),
+                        self.api.clone(),
                         self.shared.clone(),
                         c.payload,
                         c.sender_device,
@@ -775,20 +882,64 @@ impl Device {
     }
 
     /// What the extension does once its push channel is reconnected after
-    /// losing it.
-    async fn on_ready(&mut self) {
-        if matches!(
-            self.shared.behaviour.client,
-            ClientModel::Lean | ClientModel::V1Opt
-        ) {
-            // Spread out, so a server restart doesn't bring everyone back at once.
+    /// losing it, or `dropped` is false and it replaced it.
+    async fn on_ready(&mut self, state: Option<Box<StateResponse>>, dropped: bool) {
+        // Spread out, so a server restart doesn't bring everyone back at once.
+        // The current extension has already waited, before connecting.
+        let spread = match self.model {
+            ClientModel::Lean | ClientModel::V1Opt => true,
+            ClientModel::Tunnel => state.is_none() && dropped,
+            ClientModel::Full | ClientModel::Targeted => false,
+        };
+        if spread {
             let wait = Duration::from_secs_f64(10.0 * self.rng.next_f64());
             tokio::time::sleep(wait).await;
         }
-        self.full_sync().await;
-        if self.shared.behaviour.client == ClientModel::Full {
+        self.full_sync(state).await;
+        if self.model == ClientModel::Full {
             // `onReady` also processes commands itself, on top of the sync's.
             self.receive_commands().await;
+        }
+    }
+
+    /// An old Firefox background that just started: it synced by itself and
+    /// again once its push channel was up.
+    async fn on_wake(&mut self) {
+        self.full_sync(None).await;
+        self.full_sync(None).await;
+    }
+
+    /// Notes what the push channel said changed; true if a sync is due for it.
+    fn on_changed(&mut self, collections: &[String]) -> bool {
+        let tunnel = self.model == ClientModel::Tunnel;
+        let publish_only = tunnel || self.model == ClientModel::V1Opt;
+        let mut any = false;
+        for (c, name) in COLLECTIONS.iter().enumerate() {
+            if c == TABS && publish_only {
+                continue;
+            }
+            if collections.is_empty() || collections.iter().any(|n| n == name) {
+                self.pushed(c);
+                self.news[c] = Some(None);
+                any = true;
+            }
+        }
+        self.missed |= tunnel && collections.is_empty();
+        any
+    }
+
+    /// Notes the records the push channel brought.
+    fn on_records(&mut self, change: &RecordChange) {
+        if let Some(c) = COLLECTIONS.iter().position(|n| *n == change.collection) {
+            self.pushed(c);
+            model::offer(&mut self.news[c], change.into());
+        }
+    }
+
+    /// Times how long another device's upload took to be heard of.
+    fn pushed(&self, collection: usize) {
+        if let Some(at) = self.shared.take_write(self.user, collection) {
+            self.shared.stats.latency("push-delivery", at.elapsed());
         }
     }
 
@@ -796,17 +947,13 @@ impl Device {
         let mut stop = self.shared.stop.clone();
         let mut storm = self.shared.storm.clone();
         storm.mark_unchanged();
-        let Some(mut ws) = self.connect_until_up(&mut stop).await else {
-            return;
-        };
         let b = self.shared.behaviour.clone();
-        let targeted = b.client != ClientModel::Full;
+        let targeted = self.model != ClientModel::Full;
         // While the push channel is up, the lean client's 5-minute alarm skips
         // until 14 minutes have passed since the last full sync.
-        let skip_within = if matches!(b.client, ClientModel::Lean | ClientModel::V1Opt) {
-            b.scaled(14.0 * 60.0)
-        } else {
-            Duration::ZERO
+        let skip_within = match self.model {
+            ClientModel::Lean | ClientModel::V1Opt | ClientModel::Tunnel => b.scaled(14.0 * 60.0),
+            ClientModel::Full | ClientModel::Targeted => Duration::ZERO,
         };
         // As if each browser had been running a while: its last full sync is
         // anywhere in the skip window, so a short measurement sees the average.
@@ -820,10 +967,10 @@ impl Device {
         let mut next_visit = now + self.rng.exp(b.scaled(b.history_visit));
         let mut next_bookmark = now + self.rng.exp(b.scaled(b.bookmark_change));
         let mut next_send = now + self.rng.exp(b.scaled(b.send_tab));
-        let mut next_ping = if b.client != ClientModel::V1Opt {
-            now + b.scaled(20.0).mul_f64(self.rng.next_f64())
-        } else {
+        let mut next_ping = if matches!(self.model, ClientModel::V1Opt | ClientModel::Tunnel) {
             now + FAR
+        } else {
+            now + b.scaled(20.0).mul_f64(self.rng.next_f64())
         };
         let mut next_file = if b.send_file > 0.0 {
             now + self.rng.exp(b.scaled(b.send_file))
@@ -835,169 +982,213 @@ impl Device {
         // `Changed` restarts its own one-second timer (`CHANGE_DEBOUNCE_MS`).
         let mut local_due = [now + FAR; 3];
         let mut changed_due = now + FAR;
-        let mut changed = [false; 3];
+
+        // The push channel, and while it is down, when to try again. An old
+        // Firefox starts stopped, so it has neither until something happens.
+        let mut channel: Option<Channel> = None;
+        let mut connect_at = if self.suspends { now + FAR } else { now };
+        let mut failures = 0;
+        let mut started_up = false;
+        let mut dropped = false;
+        let mut storm_began = None;
+        let mut stop_at = now + FAR;
+        let mut asleep = self.suspends;
+        if asleep {
+            self.shared.asleep.fetch_add(1, Ordering::Relaxed);
+        }
 
         loop {
             let next_local = *local_due.iter().min().expect("three collections");
+            // Whether something happened that keeps an old Firefox running.
+            let mut active = false;
             tokio::select! {
                 _ = stop.changed() => break,
                 _ = storm.changed() => {
-                    let start = Instant::now();
-                    let _ = ws.close(None).await;
-                    self.shared.connected.fetch_sub(1, Ordering::Relaxed);
-                    let Some(again) = self.connect_until_up(&mut stop).await else { return };
-                    ws = again;
-                    self.on_ready().await;
-                    self.shared.stats.latency("storm-recovery", start.elapsed());
-                    self.shared.storm_recovered.fetch_add(1, Ordering::Relaxed);
+                    if channel.is_some() {
+                        storm_began = Some(Instant::now());
+                        self.close(&mut channel);
+                        (failures, dropped) = (1, true);
+                        connect_at = Instant::now() + self.retry_delay(failures);
+                    } else {
+                        // Stopped or already reconnecting: nothing to recover.
+                        self.shared.storm_recovered.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
-                msg = ws.next() => match msg {
-                    Some(Ok(Message::Text(t))) => {
-                        if t.len() <= 1 {
-                            // One-way 1-byte server keepalive frame (+2 B WS frame header).
-                            self.shared.stats.record_ws_keepalive(t.len() as u64 + 2, 1);
-                            continue;
-                        }
-                        match serde_json::from_str::<PushMessage>(&t) {
-                            Ok(PushMessage::Pong) => {
-                                self.shared.stats.record_ws_keepalive(t.len() as u64 + 2, 1);
-                            }
-                            Ok(PushMessage::Changed { collections }) => {
-                                self.shared.stats.record_ws_data(t.len() as u64 + 2);
-                                let mut any = false;
-                                for (c, name) in COLLECTIONS.iter().enumerate() {
-                                    if c == TABS && b.client == ClientModel::V1Opt {
-                                        continue;
-                                    }
-                                    if collections.is_empty() || collections.iter().any(|n| n == name) {
-                                        if let Some(at) = self.shared.take_write(self.user, c) {
-                                            self.shared.stats.latency("push-delivery", at.elapsed());
-                                        }
-                                        changed[c] = true;
-                                        any = true;
-                                    }
-                                }
-                                if any {
-                                    changed_due = Instant::now() + b.scaled(1.0);
-                                }
-                            }
-                            Ok(PushMessage::Command) => {
-                                self.shared.stats.record_ws_data(t.len() as u64 + 2);
-                                self.receive_commands().await;
-                            }
-                            Ok(PushMessage::DeviceRevoked) => break,
-                            Ok(PushMessage::AccountMoved { cell }) => *self.moved_to.lock().expect("moved lock") = Some(cell),
-                            _ => {}
+                _ = sleep_until(connect_at) => {
+                    connect_at = Instant::now() + FAR;
+                    let Some((up, state)) = self.open().await else {
+                        failures += 1;
+                        connect_at = Instant::now() + self.retry_delay(failures);
+                        continue;
+                    };
+                    channel = Some(up);
+                    failures = 0;
+                    if std::mem::take(&mut asleep) {
+                        self.shared.asleep.fetch_sub(1, Ordering::Relaxed);
+                        self.on_wake().await;
+                    } else if started_up {
+                        self.on_ready(state, std::mem::take(&mut dropped)).await;
+                    } else {
+                        // Already in sync; only the epoch is new to it.
+                        self.epoch = state.map(|s| s.epoch);
+                    }
+                    started_up = true;
+                    if let Some(began) = storm_began.take() {
+                        self.shared.stats.latency("storm-recovery", began.elapsed());
+                        self.shared.storm_recovered.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                event = next_event(&mut channel) => match event {
+                    Some(Event::Push(PushMessage::Changed { collections })) => {
+                        if self.on_changed(&collections) {
+                            changed_due = Instant::now() + b.scaled(1.0);
                         }
                     }
-                    Some(Ok(Message::Ping(p))) => {
-                        // Server WebSocket ping (+ client pong reply).
-                        self.shared.stats.record_ws_keepalive(p.len() as u64 + 2 + 6, 2);
+                    Some(Event::Records(change)) => {
+                        self.on_records(&change);
+                        changed_due = Instant::now() + b.scaled(1.0);
                     }
-                    Some(Ok(_)) => {}
-                    _ => {
-                        self.shared.stats.ws_drops.fetch_add(1, Ordering::Relaxed);
-                        self.shared.connected.fetch_sub(1, Ordering::Relaxed);
-                        let Some(again) = self.connect_until_up(&mut stop).await else { return };
-                        ws = again;
+                    Some(Event::Push(PushMessage::Command)) => self.receive_commands().await,
+                    Some(Event::Push(PushMessage::DeviceRevoked)) => break,
+                    Some(Event::Push(PushMessage::AccountMoved { cell })) => {
+                        *self.moved_to.lock().expect("moved lock") = Some(cell);
+                    }
+                    Some(Event::Push(_)) => {}
+                    None => {
                         // Whatever was pushed while disconnected is gone.
-                        self.on_ready().await;
+                        self.shared.stats.ws_drops.fetch_add(1, Ordering::Relaxed);
+                        self.close(&mut channel);
+                        (failures, dropped) = (1, true);
+                        connect_at = Instant::now() + self.retry_delay(failures);
                     }
                 },
                 _ = sleep_until(next_sync) => {
-                    if self.last_full_sync.elapsed() >= skip_within {
-                        self.full_sync().await;
+                    active = true;
+                    // Stopped, the alarm starts it, which syncs.
+                    if !asleep && self.last_full_sync.elapsed() >= skip_within {
+                        self.full_sync(None).await;
                     }
                     next_sync = Instant::now() + b.scaled(b.full_sync);
                 }
                 _ = sleep_until(changed_due) => {
                     changed_due = Instant::now() + FAR;
-                    let names = std::mem::take(&mut changed);
-                    if targeted {
-                        for (c, name_changed) in names.into_iter().enumerate() {
-                            if name_changed {
+                    if targeted && !std::mem::take(&mut self.missed) {
+                        for c in 0..COLLECTIONS.len() {
+                            // A sync that ran meanwhile took the news it needed.
+                            let waiting = if self.model == ClientModel::Tunnel {
+                                self.news[c].is_some()
+                            } else {
+                                self.news[c].take().is_some()
+                            };
+                            if waiting {
                                 self.sync_collection(c, Start::Pull).await;
                             }
                         }
                     } else {
-                        self.full_sync().await;
+                        self.news = Default::default();
+                        self.full_sync(None).await;
                         local_due = [Instant::now() + FAR; 3];
                     }
                 }
                 _ = sleep_until(next_local) => {
                     let now = Instant::now();
                     if targeted {
+                        let until = match self.model {
+                            ClientModel::Tunnel => now + b.scaled(TOGETHER_SECS),
+                            _ => now,
+                        };
                         for (c, due) in local_due.iter_mut().enumerate() {
-                            if *due <= now {
+                            if *due <= until {
                                 *due = now + FAR;
                                 self.sync_collection(c, Start::Upload).await;
                             }
                         }
                     } else {
                         local_due = [now + FAR; 3];
-                        self.full_sync().await;
+                        self.full_sync(None).await;
                     }
                 }
                 _ = sleep_until(next_tab) => {
+                    active = true;
                     self.dirty[TABS] = 1;
                     self.debounce(&mut local_due, TABS, b.scaled(5.0));
                     next_tab = Instant::now() + self.rng.exp(b.scaled(b.tab_change));
                 }
                 _ = sleep_until(next_visit) => {
+                    active = true;
                     self.dirty[HISTORY] += 1;
                     self.debounce(&mut local_due, HISTORY, b.scaled(15.0));
                     next_visit = Instant::now() + self.rng.exp(b.scaled(b.history_visit));
                 }
                 _ = sleep_until(next_bookmark) => {
+                    active = true;
                     self.dirty[BOOKMARKS] += 1;
                     self.debounce(&mut local_due, BOOKMARKS, b.scaled(5.0));
                     next_bookmark = Instant::now() + self.rng.exp(b.scaled(b.bookmark_change));
                 }
                 _ = sleep_until(next_ping) => {
-                    let ping = serde_json::to_string(&ClientMessage::Ping).unwrap();
-                    self.shared.stats.record_ws_keepalive(ping.len() as u64 + 6, 1);
-                    let _ = ws.send(Message::text(ping)).await;
+                    if let Some(channel) = &channel {
+                        channel.link.ping();
+                    }
                     next_ping = Instant::now() + b.scaled(20.0);
                 }
                 _ = sleep_until(next_send) => {
+                    active = true;
                     if let Some(peer) = self.peer {
                         let payload = command(TAB, &[], TAB_COMMAND_LEN, &mut self.rng);
-                        let clen = payload.len() as u64 + 16;
-                        let _ = self.timed("command-send", self.client.send_command(&peer.to_string(), payload)).await;
-                        self.shared.stats.record_http_bytes(clen, HTTP_REQ_HDR, 32, HTTP_RESP_HDR);
+                        let to = peer.to_string();
+                        let _ = self.timed("command-send", self.api.send_command(&to, payload)).await;
                     }
                     next_send = Instant::now() + self.rng.exp(b.scaled(b.send_tab));
                 }
                 _ = sleep_until(next_file) => {
+                    active = true;
                     if let Some(peer) = self.peer {
                         let size = self.rng.log_uniform(MIN_FILE, b.max_file_bytes);
-                        tokio::spawn(send_file(self.client.clone(), self.shared.clone(), peer, size));
+                        tokio::spawn(send_file(self.api.clone(), self.shared.clone(), peer, size));
                     }
                     next_file = Instant::now() + self.rng.exp(b.scaled(b.send_file));
+                }
+                _ = sleep_until(stop_at) => {
+                    stop_at = Instant::now() + FAR;
+                    // The browser says it is about to stop, so what waits goes now.
+                    for (c, due) in local_due.iter_mut().enumerate() {
+                        if *due < Instant::now() + FAR / 2 {
+                            self.sync_collection(c, Start::Upload).await;
+                        }
+                        *due = Instant::now() + FAR;
+                    }
+                    changed_due = Instant::now() + FAR;
+                    connect_at = Instant::now() + FAR;
+                    if !std::mem::replace(&mut asleep, true) {
+                        self.shared.asleep.fetch_add(1, Ordering::Relaxed);
+                    }
+                    self.close(&mut channel);
+                }
+            }
+            if self.suspends && active {
+                stop_at = Instant::now() + b.scaled(IDLE_STOP_SECS);
+                if asleep {
+                    connect_at = connect_at.min(Instant::now());
                 }
             }
             let moved = self.moved_to.lock().expect("moved lock").take();
             if let Some(cell) = moved
                 && self.follow(&cell)
             {
-                let _ = ws.close(None).await;
-                self.shared.connected.fetch_sub(1, Ordering::Relaxed);
-                let Some(again) = self.connect_until_up(&mut stop).await else {
-                    return;
-                };
-                ws = again;
-                self.on_ready().await;
+                self.close(&mut channel);
+                (failures, dropped) = (0, false);
+                connect_at = Instant::now();
             }
         }
-        let _ = ws.close(None).await;
-        self.shared.connected.fetch_sub(1, Ordering::Relaxed);
+        self.close(&mut channel);
     }
 
     /// Schedules a sync `after` from now unless one is due sooner. The full
     /// model keeps one timer for every collection, like `Syncer.schedule`.
     fn debounce(&self, due: &mut [Instant; 3], collection: usize, after: Duration) {
         let at = Instant::now() + after;
-        if self.shared.behaviour.client != ClientModel::Full {
+        if self.model != ClientModel::Full {
             due[collection] = due[collection].min(at);
         } else {
             let earliest = due.iter().min().copied().unwrap_or(at).min(at);
