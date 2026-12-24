@@ -3,14 +3,17 @@ use std::collections::HashSet;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use ubs_proto::{CollectionInfo, PageCursor, RecordPage, RecordQuery, RecordUpload, UploadResult};
+use ubs_proto::{
+    CollectionInfo, CollectionUpload, PageCursor, RecordPage, RecordQuery, RecordUpload,
+    UploadResult,
+};
 
 use crate::AppState;
 use crate::auth::DeviceAuth;
 use crate::cbor::Cbor;
 use crate::error::{ApiError, ApiResult, ErrorBody};
 use crate::routes::validate_collection;
-use crate::store::{RecordStore, Upload};
+use crate::store::RecordStore;
 
 pub const IF_UNMODIFIED_SINCE: &str = "x-if-unmodified-since";
 
@@ -124,21 +127,58 @@ pub async fn upload_records(
         .map(|v| v.to_str().ok().and_then(|s| s.parse::<i64>().ok()))
         .map(|v| v.ok_or_else(|| ApiError::bad_request("X-If-Unmodified-Since must be an integer")))
         .transpose()?;
-    validate_batch(&state, &batch)?;
-
-    let count = batch.len() as u64;
-    let payload_bytes: u64 = batch.iter().map(|r| r.payload.len() as u64).sum();
-    let upload = Upload {
-        account_id: auth.account_id,
-        device_id: auth.device_id,
-        collection: &name,
-        if_unmodified_since,
+    let upload = CollectionUpload {
+        collection: name,
+        since: if_unmodified_since,
+        records: batch,
     };
-    let committed = state.store.upload_records(upload, batch).await?;
+    let mut results = write_uploads(&state, &auth, vec![upload]).await?;
+    Ok(Cbor(results.remove(0)))
+}
+
+/// Uploads to several collections at once, each as `POST /collections/{name}` would. If any is
+/// refused, nothing is written, and the answer doesn't say which: upload them one by one.
+#[utoipa::path(post, path = "/collections", tag = "records", security(("device_token" = [])),
+    request_body(content = Vec<CollectionUpload>, content_type = "application/cbor"),
+    responses(
+        (status = 200, body = Vec<UploadResult>, content_type = "application/cbor", description = "In the order sent"),
+        (status = 403, body = ErrorBody, description = "`collection_denied`"),
+        (status = 412, body = ErrorBody, description = "A collection is not at the given time"),
+        (status = 507, body = ErrorBody, description = "`server_full`"),
+    ))]
+pub async fn upload_collections(
+    State(state): State<AppState>,
+    auth: DeviceAuth,
+    Cbor(uploads): Cbor<Vec<CollectionUpload>>,
+) -> ApiResult<Cbor<Vec<UploadResult>>> {
+    let names: HashSet<_> = uploads.iter().map(|u| u.collection.as_str()).collect();
+    if names.is_empty() || names.len() < uploads.len() {
+        return Err(ApiError::bad_request("name each collection once"));
+    }
+    write_uploads(&state, &auth, uploads).await.map(Cbor)
+}
+
+async fn write_uploads(
+    state: &AppState,
+    auth: &DeviceAuth,
+    uploads: Vec<CollectionUpload>,
+) -> ApiResult<Vec<UploadResult>> {
+    for upload in &uploads {
+        validate_collection(&upload.collection)?;
+        validate_batch(state, &upload.records)?;
+    }
+    let records = || uploads.iter().flat_map(|u| &u.records);
+    let count = records().count() as u64;
+    let payload_bytes: u64 = records().map(|r| r.payload.len() as u64).sum();
+    let committed = state
+        .store
+        .upload_records(auth.account_id, auth.device_id, uploads)
+        .await?;
     let modified = state.publish(committed).await;
     crate::metrics::Metrics::inc(&state.metrics.records_uploaded, count);
     crate::metrics::Metrics::inc(&state.metrics.bytes_uploaded, payload_bytes);
-    Ok(Cbor(UploadResult { modified }))
+    let results = modified.into_iter();
+    Ok(results.map(|modified| UploadResult { modified }).collect())
 }
 
 fn validate_batch(state: &AppState, batch: &[RecordUpload]) -> ApiResult<()> {

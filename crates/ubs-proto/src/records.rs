@@ -120,6 +120,17 @@ pub struct StateResponse {
     pub usage: crate::AccountUsage,
 }
 
+/// Records for one collection, in an upload to several (`POST /v1/collections`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CollectionUpload {
+    pub collection: String,
+    /// As the `X-If-Unmodified-Since` header of an upload to one collection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
+    pub records: Vec<RecordUpload>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct UploadResult {

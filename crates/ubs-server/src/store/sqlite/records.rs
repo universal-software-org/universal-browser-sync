@@ -1,8 +1,8 @@
 use std::fmt::Write as _;
 
 use ubs_proto::{
-    CollectionInfo, MAX_INLINE_CHANGE, PushMessage, Record, RecordChange, RecordOrder, RecordPage,
-    RecordUpload, TunnelMessage,
+    CollectionInfo, CollectionUpload, MAX_INLINE_CHANGE, PushMessage, Record, RecordChange,
+    RecordOrder, RecordPage, RecordUpload, TunnelMessage,
 };
 use ubs_store_proto::StoreError;
 use uuid::Uuid;
@@ -12,7 +12,7 @@ use crate::RECORD_OVERHEAD_BYTES;
 use crate::error::{ApiError, ApiResult};
 use crate::push::Event;
 use crate::routes::now_ms;
-use crate::store::{Committed, RecordRead, RecordStore, Upload, rules};
+use crate::store::{Committed, RecordRead, RecordStore, rules};
 
 const READ_COLLECTION: &str = "SELECT c.last_modified, c.tombstones_purged_until, c.restored_until
      FROM collections c WHERE c.account_id = $1 AND c.name = $2";
@@ -112,123 +112,35 @@ impl RecordStore for SqliteStore {
 
     async fn upload_records(
         &self,
-        upload: Upload<'_>,
-        mut batch: Vec<RecordUpload>,
-    ) -> ApiResult<Committed<i64>> {
-        let Upload {
-            account_id,
-            device_id,
-            collection,
-            if_unmodified_since,
-        } = upload;
-        let now = now_ms();
-        // A batch that only deletes frees space, so it goes through on a full disk.
-        let adding: usize = batch.iter().map(|r| r.payload.len()).sum();
+        account_id: Uuid,
+        device_id: Uuid,
+        uploads: Vec<CollectionUpload>,
+    ) -> ApiResult<Committed<Vec<i64>>> {
+        // An upload that only deletes frees space, so it goes through on a full disk.
+        let records = uploads.iter().flat_map(|u| &u.records);
+        let adding: usize = records.map(|r| r.payload.len()).sum();
         if adding > 0 {
             self.check_disk(adding as u64)?;
         }
         // Writes take turns, which keeps timestamps monotonic and makes the
         // precondition check race-free. Each statement is a trip to the
-        // connection's thread that every other write waits behind, so the
-        // upload makes four: begin, read, write, commit. The read also checks
-        // the account isn't frozen for a move (see `write_account`).
+        // connection's thread that every other write waits behind, so an
+        // upload makes four: begin, read, write, commit; and two more per
+        // further collection.
         let mut tx = self.write().await?;
-        let ids = serde_json::to_string(&batch.iter().map(|r| &r.id).collect::<Vec<_>>())
-            .map_err(anyhow::Error::from)?;
-        // The account and its limits, the precondition, and the bytes this batch replaces.
-        let UploadContext {
-            last_modified: account_last,
-            used_bytes: used,
-            quota_bytes: quota,
-            denied_collections: denied,
-            retention_days: retention,
-            max_file_bytes: max_file,
-            frozen,
-            collection_last,
-            replaced,
-            sync_epoch,
-            tombstones_purged_until,
-            restored_until,
-        } = sqlx::query_as(
-            "SELECT a.last_modified, a.used_bytes, a.quota_bytes, a.denied_collections,
-                    a.retention_days, a.max_file_bytes, a.frozen, a.sync_epoch,
-                    c.last_modified AS collection_last,
-                    coalesce(c.tombstones_purged_until, 0) AS tombstones_purged_until,
-                    coalesce(c.restored_until, 0) AS restored_until,
-                    (SELECT coalesce(sum(length(payload) + $4), 0) FROM records
-                     WHERE account_id = $1 AND collection = $2
-                       AND id IN (SELECT value FROM json_each($3))) AS replaced
-             FROM accounts a LEFT JOIN collections c ON c.account_id = a.id AND c.name = $2
-             WHERE a.id = $1",
-        )
-        .bind(account_id)
-        .bind(collection)
-        .bind(ids)
-        .bind(RECORD_OVERHEAD_BYTES)
-        .fetch_one(&mut *tx)
-        .await?;
-        if frozen {
-            return Err(ApiError::Store(StoreError::AccountMoving));
+        let mut done = Committed {
+            value: vec![],
+            events: vec![],
+        };
+        for upload in uploads {
+            let (modified, event) = self
+                .upload_collection(&mut tx, account_id, device_id, upload)
+                .await?;
+            done.value.push(modified);
+            done.events.push(event);
         }
-        let limits = limits_from_columns((quota, denied, retention, max_file))?;
-        let added = rules::batch_cost(&batch);
-        rules::check_collection(
-            limits.denied_collections(&self.defaults),
-            collection,
-            replaced,
-            added,
-        )?;
-        // Exact, not just "nothing newer": a precondition ahead of the
-        // collection means the server lost writes (restored from a backup), and
-        // the 412 sends the device to pull, notice and upload them again.
-        if if_unmodified_since.is_some_and(|since| since != collection_last.unwrap_or(0)) {
-            return Err(ApiError::Store(StoreError::PreconditionFailed));
-        }
-        let used_after =
-            rules::usage_after(used, replaced, added, limits.quota_bytes(&self.defaults))?;
-        let retention_days = limits.retention_days(&self.defaults);
-        for r in &mut batch {
-            r.ttl_secs = rules::clamp_ttl(r.ttl_secs, retention_days);
-        }
-
-        // The records get consecutive timestamps from `first`, in the order
-        // sent, so reading newest first follows the order the client uploaded
-        // them in.
-        let first = rules::next_modified(now, account_last);
-        let last = first + batch.len().max(1) as i64 - 1;
-        let change = inline(collection, first, &batch).map(|records| RecordChange {
-            collection: collection.to_owned(),
-            since: collection_last.unwrap_or(0),
-            page: RecordPage {
-                records,
-                last_modified: last,
-                tombstones_purged_until,
-                epoch: sync_epoch,
-                restored_until,
-                next: None,
-            },
-        });
-        write_batch(
-            &mut tx,
-            BatchWrite {
-                account_id,
-                collection,
-                first,
-                last,
-                used_after,
-                now,
-                batch,
-            },
-        )
-        .await?;
         tx.commit().await?;
-        Ok(Committed {
-            value: last,
-            events: vec![Event {
-                detail: change.map(|c| TunnelMessage::Records(Box::new(c))),
-                ..changed(account_id, device_id, collection)
-            }],
-        })
+        Ok(done)
     }
 
     async fn delete_collection(
@@ -273,6 +185,118 @@ impl RecordStore for SqliteStore {
             value: (),
             events: vec![changed(account_id, device_id, collection)],
         })
+    }
+}
+
+impl SqliteStore {
+    /// One collection's part of an upload, within its transaction. The read also checks the
+    /// account isn't frozen for a move (see `write_account`).
+    async fn upload_collection(
+        &self,
+        tx: &mut sqlx::SqliteConnection,
+        account_id: Uuid,
+        device_id: Uuid,
+        upload: CollectionUpload,
+    ) -> ApiResult<(i64, Event)> {
+        let CollectionUpload {
+            collection,
+            since,
+            records: mut batch,
+        } = upload;
+        let now = now_ms();
+        let ids = serde_json::to_string(&batch.iter().map(|r| &r.id).collect::<Vec<_>>())
+            .map_err(anyhow::Error::from)?;
+        // The account and its limits, the precondition, and the bytes this batch replaces.
+        let UploadContext {
+            last_modified: account_last,
+            used_bytes: used,
+            quota_bytes: quota,
+            denied_collections: denied,
+            retention_days: retention,
+            max_file_bytes: max_file,
+            frozen,
+            collection_last,
+            replaced,
+            sync_epoch,
+            tombstones_purged_until,
+            restored_until,
+        } = sqlx::query_as(
+            "SELECT a.last_modified, a.used_bytes, a.quota_bytes, a.denied_collections,
+                    a.retention_days, a.max_file_bytes, a.frozen, a.sync_epoch,
+                    c.last_modified AS collection_last,
+                    coalesce(c.tombstones_purged_until, 0) AS tombstones_purged_until,
+                    coalesce(c.restored_until, 0) AS restored_until,
+                    (SELECT coalesce(sum(length(payload) + $4), 0) FROM records
+                     WHERE account_id = $1 AND collection = $2
+                       AND id IN (SELECT value FROM json_each($3))) AS replaced
+             FROM accounts a LEFT JOIN collections c ON c.account_id = a.id AND c.name = $2
+             WHERE a.id = $1",
+        )
+        .bind(account_id)
+        .bind(&collection)
+        .bind(ids)
+        .bind(RECORD_OVERHEAD_BYTES)
+        .fetch_one(&mut *tx)
+        .await?;
+        if frozen {
+            return Err(ApiError::Store(StoreError::AccountMoving));
+        }
+        let limits = limits_from_columns((quota, denied, retention, max_file))?;
+        let added = rules::batch_cost(&batch);
+        rules::check_collection(
+            limits.denied_collections(&self.defaults),
+            &collection,
+            replaced,
+            added,
+        )?;
+        // Exact, not just "nothing newer": a precondition ahead of the
+        // collection means the server lost writes (restored from a backup), and
+        // the 412 sends the device to pull, notice and upload them again.
+        if since.is_some_and(|since| since != collection_last.unwrap_or(0)) {
+            return Err(ApiError::Store(StoreError::PreconditionFailed));
+        }
+        let used_after =
+            rules::usage_after(used, replaced, added, limits.quota_bytes(&self.defaults))?;
+        let retention_days = limits.retention_days(&self.defaults);
+        for r in &mut batch {
+            r.ttl_secs = rules::clamp_ttl(r.ttl_secs, retention_days);
+        }
+
+        // The records get consecutive timestamps from `first`, in the order
+        // sent, so reading newest first follows the order the client uploaded
+        // them in.
+        let first = rules::next_modified(now, account_last);
+        let last = first + batch.len().max(1) as i64 - 1;
+        let change = inline(&collection, first, &batch).map(|records| RecordChange {
+            collection: collection.clone(),
+            since: collection_last.unwrap_or(0),
+            page: RecordPage {
+                records,
+                last_modified: last,
+                tombstones_purged_until,
+                epoch: sync_epoch,
+                restored_until,
+                next: None,
+            },
+        });
+        write_batch(
+            tx,
+            BatchWrite {
+                account_id,
+                collection: &collection,
+                first,
+                last,
+                used_after,
+                now,
+                batch,
+            },
+        )
+        .await?;
+        let event = Event {
+            detail: change.map(|c| TunnelMessage::Records(Box::new(c))),
+            ..changed(account_id, device_id, &collection)
+        };
+        Ok((last, event))
     }
 }
 

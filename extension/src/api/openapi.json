@@ -578,6 +578,76 @@
             "device_token": []
           }
         ]
+      },
+      "post": {
+        "tags": [
+          "records"
+        ],
+        "summary": "Uploads to several collections at once, each as `POST /collections/{name}` would. If any is\nrefused, nothing is written, and the answer doesn't say which: upload them one by one.",
+        "operationId": "upload_collections",
+        "requestBody": {
+          "content": {
+            "application/cbor": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CollectionUpload"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "In the order sent",
+            "content": {
+              "application/cbor": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UploadResult"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`collection_denied`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "A collection is not at the given time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "`server_full`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device_token": []
+          }
+        ]
       }
     },
     "/v1/collections/{name}": {
@@ -1695,6 +1765,36 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "CollectionUpload": {
+        "type": "object",
+        "description": "Records for one collection, in an upload to several (`POST /v1/collections`).",
+        "required": [
+          "collection",
+          "records"
+        ],
+        "properties": {
+          "collection": {
+            "type": "string"
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecordUpload"
+            }
+          },
+          "since": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/i64",
+                "description": "As the `X-If-Unmodified-Since` header of an upload to one collection."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

@@ -8,6 +8,7 @@ import type { AccountManager } from '@/background/account';
 import { Controller } from '@/background/controller';
 import { PushChannel } from '@/background/push';
 import { encodeJson, toBase64 } from '@/lib/bytes';
+import { idbHistoryStore } from '@/lib/history-store';
 import { type LastSync, accountItem } from '@/lib/page-state';
 import { collectionSettingsItem, lastFullSyncItem, sendQueueItem } from '@/lib/storage';
 import { sendTab } from '@/sync/commands';
@@ -148,12 +149,13 @@ describe('requests', () => {
   it('a small change on another device is applied without a request', async () => {
     const { login } = await signedIn();
     const added = vi.fn(async () => undefined);
+    let visited: ((item: object) => void) | undefined;
     const event = { addListener: () => undefined };
     fake.history = {
-      onVisited: event,
+      onVisited: { addListener: (f: typeof visited) => (visited = f) },
       onVisitRemoved: event,
       search: async () => [],
-      getVisits: async () => [],
+      getVisits: async () => [{ visitTime: Date.now() }],
       addUrl: added,
       deleteUrl: async () => undefined,
     };
@@ -168,7 +170,8 @@ describe('requests', () => {
     };
     await other.client.uploadRecords('history', [visit('https://first.example/')]);
     const requests = countRequests();
-    controller().start();
+    const c = controller();
+    c.start();
     await quiet(requests);
     expect(added).toHaveBeenCalledTimes(1);
 
@@ -176,6 +179,17 @@ describe('requests', () => {
     requests();
     await vi.waitFor(() => expect(added).toHaveBeenCalledTimes(2), 5_000);
     expect(await quiet(requests)).toEqual([]);
+
+    // A page visited here: one request for the tabs and the history.
+    const url = 'https://visited.example/';
+    await (visited as unknown as (item: object) => void)({ id: '1', url, title: 'Visited', lastVisitTime: Date.now() });
+    vi.mocked(fakeBrowser.tabs.query).mockResolvedValue([
+      { windowId: 1, index: 0, url, pinned: false, incognito: false },
+    ] as never);
+    await vi.waitFor(async () => expect(await idbHistoryStore.countDirty()).toBe(1));
+    const { syncer } = c as unknown as { syncer: { syncSome(names: string[], o: object): Promise<LastSync> } };
+    expect((await syncer.syncSome(['tabs', 'history'], { uploadFirst: true })).error).toBeUndefined();
+    expect(requests()).toEqual(['ws POST /v1/collections']);
 
     // Tabs aren't read until someone looks at them: not even the news of them comes.
     const heard = vi.spyOn(PushChannel.prototype as unknown as { onMessage(): void }, 'onMessage');

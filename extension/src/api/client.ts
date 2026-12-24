@@ -20,6 +20,13 @@ export type RecordUpload = Omit<Schemas['RecordUpload'], 'payload' | 'ttl_secs'>
   payload: Uint8Array;
   ttl_secs: number | null;
 };
+/** Records for one of the collections of an upload to several. */
+export interface CollectionUpload {
+  collection: string;
+  /** As `ifUnmodifiedSince`. */
+  since?: number;
+  records: RecordUpload[];
+}
 export type RecordPage = Omit<Schemas['RecordPage'], 'records'> & { records: ServerRecord[] };
 /** A small write the push channel sent along (`RecordChange` in Rust): `page` is what a pull from `since` would get. */
 export interface RecordChange {
@@ -506,5 +513,12 @@ export class SyncClient {
     if (ifUnmodifiedSince !== undefined) headers['X-If-Unmodified-Since'] = String(ifUnmodifiedSince);
     const init = this.cborBody(records);
     return this.cbor(`/collections/${encodeURIComponent(collection)}`, { ...init, headers });
+  }
+
+  /** Uploads to several collections: to all of them or, if the server refuses any, to none. */
+  uploadCollections(uploads: CollectionUpload[]): Promise<UploadResult[]> {
+    // cbor-x writes a number past 32 bits as a float, which the server doesn't take for a timestamp.
+    const body = uploads.map(({ since, ...rest }) => (since === undefined ? rest : { ...rest, since: BigInt(since) }));
+    return this.cbor('/collections', { ...this.cborBody(body), headers: { 'Content-Type': 'application/cbor' } });
   }
 }

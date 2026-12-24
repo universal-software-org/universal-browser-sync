@@ -48,6 +48,7 @@ import {
 } from '@/lib/page-state';
 import {
   type Collection,
+  type RecordApi,
   SyncEngine,
   type SyncOptions,
   forgetStoredCursor,
@@ -56,6 +57,7 @@ import {
 } from '@/sync/engine';
 
 import { Offers } from '@/sync/offers';
+import { Together } from '@/sync/together';
 
 import { type AccountManager, type BrowserName, NotUnlockedError } from './account';
 
@@ -398,11 +400,11 @@ export class Syncer {
         : undefined;
       usedState = server?.state !== undefined;
       const limits = server?.state ? await saveAccountLimits(server.state.usage) : await this.limits(client);
-      const engine = new SyncEngine(client, key, storageCursorStore(cursorsItem));
+      const engineFor = (api: RecordApi) => new SyncEngine(api, key, storageCursorStore(cursorsItem));
       // Collections the account's limits deny are left alone; what they hold stays on the server.
       const wanted = (name: string) => (!only || only.has(name)) && !limits.deniedCollections.includes(name);
       const collections = await this.buildCollections({ account, key, settings, limits, wanted, freeLater });
-      const uploaded = await this.runCollections(engine, collections, limits, options, server?.collections);
+      const uploaded = await this.runCollections(client, engineFor, collections, limits, options, server?.collections);
       outcome = { at: Date.now(), uploadedAt: uploaded > 0 ? Date.now() : previous?.uploadedAt };
       // Large first uploads are split across syncs.
       if (settings.history && wanted('history') && (await this.historyStore.countDirty()) > 0) {
@@ -510,11 +512,13 @@ export class Syncer {
   }
 
   /**
-   * Syncs each collection in turn; one failing must not stop the others. Throws the first failure
-   * that ends the sync or is left over. Returns how many records went up.
+   * Syncs the collections in turn, or local changes at the same time, so that they go up in one
+   * request. One failing must not stop the others. Throws the first failure that ends the sync or
+   * is left over. Returns how many records went up.
    */
   private async runCollections(
-    engine: SyncEngine,
+    client: SyncClient,
+    engineFor: (api: RecordApi) => SyncEngine,
     collections: Collection[],
     limits: AccountLimits,
     options: SyncOptions,
@@ -528,9 +532,7 @@ export class Syncer {
     const unchanged = (name: string) =>
       server !== undefined && (modified.get(name) ?? 0) === (cursors[name]?.lastModified ?? -1);
     let uploaded = 0;
-    // One failing collection must not stop the others (e.g. history blocking bookmarks).
-    let failure: unknown;
-    for (const c of collections) {
+    const run = async (engine: SyncEngine, c: Collection) => {
       const offered = this.offers.take(c.name);
       try {
         const result = await engine.sync(c, {
@@ -542,17 +544,32 @@ export class Syncer {
       } catch (err) {
         // Whichever sync comes next has to pull.
         if (offered !== undefined) this.offers.announced(c.name);
-        if (isRevoked(err) || isMoved(err) || isMoving(err)) throw err;
-        if (isCollectionDenied(err)) {
-          // The limits changed since they were fetched: fetch them again next sync, which
-          // then leaves this collection alone. Not a failure of the sync.
-          await accountLimitsItem.setValue({ ...limits, fetchedAt: 0 });
-          continue;
-        }
-        if (err instanceof Error && !(err instanceof ApiError)) err.message = `${c.name}: ${err.message}`;
-        console.error('[ubs] collection sync failed', c.name, err);
-        failure ??= err;
+        throw err;
       }
+    };
+    let failure: unknown;
+    const failed = async (c: Collection, err: unknown) => {
+      if (err === failure) return; // uploads that went together fail together
+      if (isRevoked(err) || isMoved(err) || isMoving(err)) throw err;
+      if (isCollectionDenied(err)) {
+        // The limits changed since they were fetched: fetch them again next sync, which
+        // then leaves this collection alone. Not a failure of the sync.
+        await accountLimitsItem.setValue({ ...limits, fetchedAt: 0 });
+        return;
+      }
+      if (err instanceof Error && !(err instanceof ApiError)) err.message = `${c.name}: ${err.message}`;
+      console.error('[ubs] collection sync failed', c.name, err);
+      failure ??= err;
+    };
+    if (options.uploadFirst && collections.length > 1) {
+      const together = new Together(client, collections.length);
+      const engine = engineFor(together);
+      const runs = collections.map((c) => run(engine, c).finally(() => together.finished()));
+      const results = await Promise.allSettled(runs);
+      for (const [i, r] of results.entries()) if (r.status === 'rejected') await failed(collections[i]!, r.reason);
+    } else {
+      const engine = engineFor(client);
+      for (const c of collections) await run(engine, c).catch((err: unknown) => failed(c, err));
     }
     if (failure) throw failure;
     return uploaded;

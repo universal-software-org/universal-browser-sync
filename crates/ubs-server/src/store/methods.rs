@@ -14,7 +14,7 @@ use axum::response::IntoResponse;
 use axum::routing::post;
 use ubs_proto::{
     AccountKeys, CollectionInfo, Command, Device, KdfParams, NewPassphrase, PairingJoined,
-    PairingResult, PairingStatus, RecordOrder, RecordUpload,
+    PairingResult, PairingStatus, RecordOrder,
 };
 use ubs_store_proto::AccountExport;
 use ubs_store_proto::wire::{Method, call};
@@ -144,7 +144,11 @@ methods! {
             order: RecordOrder,
             fetch: i64
         ) -> RecordRead;
-        write upload_records = UploadRecords(upload: Upload<'_>, batch: Vec<RecordUpload>) -> i64;
+        write upload_records = UploadRecords(
+            account_id: Uuid,
+            device_id: Uuid,
+            uploads: Vec<CollectionUpload>
+        ) -> Vec<i64>;
         write delete_collection = DeleteCollection(
             account_id: Uuid,
             device_id: Uuid,

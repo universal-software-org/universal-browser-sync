@@ -22,8 +22,8 @@ mod sqlite;
 use std::path::Path;
 
 use ubs_proto::{
-    AccountKeys, CollectionInfo, Command, Device, KdfParams, NewPassphrase, PairingJoined,
-    PairingResult, PairingStatus, RecordOrder, RecordUpload,
+    AccountKeys, CollectionInfo, CollectionUpload, Command, Device, KdfParams, NewPassphrase,
+    PairingJoined, PairingResult, PairingStatus, RecordOrder,
 };
 use ubs_store_proto::{AccountExport, StoreError};
 use uuid::Uuid;
@@ -113,15 +113,6 @@ pub struct NewAccount<'a> {
     pub kdf: &'a KdfParams,
     pub wrapped_ak: &'a [u8],
     pub wrapped_ak_recovery: &'a [u8],
-}
-
-/// One upload to a collection.
-#[derive(Clone, Copy)]
-pub struct Upload<'a> {
-    pub account_id: Uuid,
-    pub device_id: Uuid,
-    pub collection: &'a str,
-    pub if_unmodified_since: Option<i64>,
 }
 
 pub trait AccountStore {
@@ -231,12 +222,14 @@ pub trait RecordStore {
         order: RecordOrder,
         fetch: i64,
     ) -> impl Future<Output = ApiResult<RecordRead>> + Send;
-    /// Upserts the batch under one new timestamp, which it returns.
+    /// Upserts the records of every upload, or of none if any is refused. Returns each
+    /// collection's new timestamp.
     fn upload_records(
         &self,
-        upload: Upload<'_>,
-        batch: Vec<RecordUpload>,
-    ) -> impl Future<Output = ApiResult<Committed<i64>>> + Send;
+        account_id: Uuid,
+        device_id: Uuid,
+        uploads: Vec<CollectionUpload>,
+    ) -> impl Future<Output = ApiResult<Committed<Vec<i64>>>> + Send;
     fn delete_collection(
         &self,
         account_id: Uuid,

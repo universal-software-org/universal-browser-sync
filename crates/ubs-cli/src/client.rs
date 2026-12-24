@@ -293,6 +293,15 @@ impl Client {
         self.cbor(Self::cbor_body(req, &records)?).await
     }
 
+    /// Uploads to several collections at once, or to none if any is refused.
+    pub async fn upload_collections(
+        &self,
+        uploads: &[CollectionUpload],
+    ) -> Result<Vec<UploadResult>> {
+        let req = self.request(Method::POST, "/collections");
+        self.cbor(Self::cbor_body(req, &uploads)?).await
+    }
+
     pub async fn delete_collection(&self, collection: &str) -> Result<()> {
         self.empty(self.request(Method::DELETE, &format!("/collections/{collection}")))
             .await

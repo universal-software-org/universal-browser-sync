@@ -25,5 +25,5 @@ pub use export::{Account, AccountExport, Collection, Command, Device, EXPORT_FOR
 pub use wire::{
     AccountLimits, AccountSummary, BlobLimits, CommandLimits, Committed, DefaultLimits, DeviceAuth,
     Event, LimitChange, LimitsChange, LoginRow, NewAccount, NewBlob, PurgeReport, RecordRead,
-    RecoveryRow, StoreError, Totals, Upload,
+    RecoveryRow, StoreError, Totals,
 };

@@ -5,14 +5,14 @@
 //! request; the trait implementations are in `methods.rs`.
 
 use serde_bytes::ByteBuf;
-use ubs_proto::{NewPassphrase, RecordOrder, RecordUpload};
+use ubs_proto::{CollectionUpload, NewPassphrase, RecordOrder};
 use ubs_store_proto::StoreError;
 use ubs_store_proto::client::{CallError, StoreClient};
 use ubs_store_proto::wire::{self, Method};
 use ubs_store_proto::{AccountExport, Committed, LimitsChange, NewBlob};
 use uuid::Uuid;
 
-use super::{NewAccount, Upload};
+use super::NewAccount;
 use crate::error::{ApiError, ApiResult};
 
 #[derive(Clone)]
@@ -128,12 +128,12 @@ impl<'a> Wire<'a> for Option<&'a [u8]> {
     }
 }
 
-impl Wire<'_> for Vec<RecordUpload> {
-    type Owned = Vec<RecordUpload>;
+impl Wire<'_> for Vec<CollectionUpload> {
+    type Owned = Vec<CollectionUpload>;
     fn to_wire(self) -> Self {
         self
     }
-    fn from_wire(owned: &mut Vec<RecordUpload>) -> Self {
+    fn from_wire(owned: &mut Vec<CollectionUpload>) -> Self {
         std::mem::take(owned)
     }
 }
@@ -165,26 +165,6 @@ impl<'a> Wire<'a> for NewAccount<'a> {
             kdf: &owned.kdf,
             wrapped_ak: &owned.wrapped_ak,
             wrapped_ak_recovery: &owned.wrapped_ak_recovery,
-        }
-    }
-}
-
-impl<'a> Wire<'a> for Upload<'a> {
-    type Owned = wire::Upload;
-    fn to_wire(self) -> wire::Upload {
-        wire::Upload {
-            account_id: self.account_id,
-            device_id: self.device_id,
-            collection: self.collection.to_owned(),
-            if_unmodified_since: self.if_unmodified_since,
-        }
-    }
-    fn from_wire(owned: &'a mut wire::Upload) -> Self {
-        Upload {
-            account_id: owned.account_id,
-            device_id: owned.device_id,
-            collection: &owned.collection,
-            if_unmodified_since: owned.if_unmodified_since,
         }
     }
 }

@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use tracing_subscriber::layer::SubscriberExt;
 use ubs_client::{Client, Session};
-use ubs_proto::{Browser, DeviceMeta, RecordUpload};
+use ubs_proto::{Browser, CollectionUpload, DeviceMeta, RecordUpload};
 use ubs_server::config::{Limits, RateConfig, Registration};
 use ubs_server::{AppState, Settings, Store};
 
@@ -72,6 +72,12 @@ const TABS_UPLOAD: Budget = Budget {
     what: "tabs upload (replacing the snapshot)",
     statements: 3.0,
     wal_pages: 5.0,
+};
+/// Both of the above in one request, as a page visit makes them.
+const VISIT: Budget = Budget {
+    what: "tabs and history in one upload",
+    statements: 5.0,
+    wal_pages: 9.0,
 };
 const COMMAND: Budget = Budget {
     what: "command sent and acknowledged",
@@ -241,6 +247,23 @@ async fn requests_stay_within_their_database_budgets() {
                     .await
                     .unwrap()
                     .modified;
+            }
+        })
+        .await;
+    meter
+        .check(VISIT, ROUNDS, async {
+            for i in 0..ROUNDS {
+                let part = |collection: &str, since, record| CollectionUpload {
+                    collection: collection.into(),
+                    since,
+                    records: vec![record],
+                };
+                let uploads = [
+                    part("tabs", None, record(a.device_id.clone(), 512)),
+                    part("history", Some(history), record(format!("visit{i}"), 256)),
+                ];
+                let done = a.client.upload_collections(&uploads).await.unwrap();
+                history = done[1].modified;
             }
         })
         .await;

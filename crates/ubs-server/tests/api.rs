@@ -15,9 +15,10 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use ubs_client::{Client, ClientError, JoinedPairing, PlainRecord, Session};
 use ubs_crypto::pairing::{PairingCode, Role};
 use ubs_proto::{
-    Browser, ChangePassphraseRequest, ClientMessage, DeleteAccountRequest, DeviceMeta, KdfParams,
-    LoginRequest, NewPassphrase, PairingJoin, PairingOffer, PushMessage, RecordOrder, RecordQuery,
-    RecordUpload, RecoverStartRequest, SignupRequest, TunnelMessage, TunnelRequest,
+    Browser, ChangePassphraseRequest, ClientMessage, CollectionUpload, DeleteAccountRequest,
+    DeviceMeta, KdfParams, LoginRequest, NewPassphrase, PairingJoin, PairingOffer, PushMessage,
+    RecordOrder, RecordQuery, RecordUpload, RecoverStartRequest, SignupRequest, TunnelMessage,
+    TunnelRequest,
 };
 use ubs_server::config::{Limits, PushConfig, RateConfig, Registration};
 use ubs_server::store::{DefaultLimits, LimitChange, LimitsChange};
@@ -311,6 +312,7 @@ scenarios!(
     push_channel_carries_requests,
     push_channel_requests_obey_the_rules,
     small_changes_come_with_their_records,
+    several_collections_in_one_upload,
     push_revocation,
     recovery,
     change_passphrase,
@@ -2758,6 +2760,74 @@ async fn push_channel_requests_obey_the_rules(dbs: &Databases) {
         401
     );
     drop(b);
+}
+
+async fn several_collections_in_one_upload(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
+    let a = srv.signup("several@example.com").await;
+    let mut peer = push_channel(&srv.login("several@example.com").await).await;
+    let upload = |collection: &str, since, ids: &[&str]| CollectionUpload {
+        collection: collection.into(),
+        since,
+        records: ids
+            .iter()
+            .map(|id| RecordUpload {
+                id: id.to_string(),
+                schema: 1,
+                deleted: false,
+                payload: vec![7; 10],
+                ttl_secs: None,
+            })
+            .collect(),
+    };
+    let results = a
+        .client
+        .upload_collections(&[
+            upload("tabs", None, &["t"]),
+            upload("history", Some(0), &["x", "y"]),
+        ])
+        .await
+        .unwrap();
+    let query = RecordQuery::default();
+    let read = async |name: &str| a.client.get_records(name, &query).await.unwrap();
+    let (tabs, history) = (read("tabs").await, read("history").await);
+    assert_eq!(tabs.last_modified, results[0].modified);
+    assert_eq!(history.last_modified, results[1].modified);
+    assert_eq!((tabs.records.len(), history.records.len()), (1, 2));
+    assert!(history.records[0].modified > tabs.records[0].modified);
+    assert_eq!(
+        used_bytes(&srv.db, "several@example.com").await,
+        3 * (10 + ubs_server::RECORD_OVERHEAD_BYTES)
+    );
+    for name in ["tabs", "history"] {
+        assert_eq!(
+            next_push(&mut peer).await,
+            Some(PushMessage::Changed {
+                collections: vec![name.into()]
+            })
+        );
+    }
+
+    // One is refused: none is written, and nobody hears of it.
+    let refused = a
+        .client
+        .upload_collections(&[
+            upload("tabs", None, &["t", "u"]),
+            upload("history", Some(0), &["z"]),
+        ])
+        .await;
+    assert_eq!(rejection(refused).0, Some(412));
+    assert_eq!(read("tabs").await, tabs);
+    assert_eq!(read("history").await, history);
+    assert_silent(&mut peer).await;
+
+    let twice = [upload("tabs", None, &["t"]), upload("tabs", None, &["u"])];
+    for bad in [&twice[..], &[]] {
+        assert_eq!(
+            rejection(a.client.upload_collections(bad).await).0,
+            Some(400)
+        );
+    }
 }
 
 async fn small_changes_come_with_their_records(dbs: &Databases) {

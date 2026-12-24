@@ -109,7 +109,10 @@ pub fn v1() -> OpenApiRouter<AppState> {
         .routes(routes!(pairing::result))
         .routes(routes!(devices::list))
         .routes(routes!(devices::set_meta, devices::revoke))
-        .routes(routes!(records::list_collections))
+        .routes(routes!(
+            records::list_collections,
+            records::upload_collections
+        ))
         .routes(routes!(
             records::get_records,
             records::upload_records,

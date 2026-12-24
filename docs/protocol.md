@@ -79,6 +79,11 @@ before it, even if the server clock goes backwards.
   `collection_denied` if the account's limits refuse it. 507 `server_full`
   if the server's disk is too full for new data; a batch of tombstones only
   still goes through.
+- `POST /collections`: uploads to several collections at once, as CBOR
+  `[{collection, since?, records}]` with `since` for `X-If-Unmodified-Since`, and
+  answers `[{modified}]`. If any is refused nothing is written; upload them one by one
+  to find out which. The extension uses it for a page visit, which changes both the
+  tabs and the history.
 - `DELETE /collections/{name}`.
 
 ### Account limits

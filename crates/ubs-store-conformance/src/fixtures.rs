@@ -1,9 +1,9 @@
 //! What the checks share: the tester, the account and limits they start from, and the helpers that wrap each store call.
 
-use ubs_proto::{KdfParams, RecordOrder, RecordUpload};
+use ubs_proto::{CollectionUpload, KdfParams, RecordOrder, RecordUpload};
 use ubs_store_proto::client::StoreClient;
 use ubs_store_proto::wire::{Method, call};
-use ubs_store_proto::{Committed, Event, NewAccount, NewBlob, StoreError, Upload};
+use ubs_store_proto::{Committed, Event, NewAccount, NewBlob, StoreError};
 use uuid::Uuid;
 
 pub(crate) struct Tester {
@@ -121,16 +121,21 @@ impl Tester {
         batch: Vec<RecordUpload>,
         since: Option<i64>,
     ) -> Result<Result<Committed<i64>, StoreError>, String> {
-        self.call(call::UploadRecords {
-            upload: Upload {
+        let answer = self
+            .call(call::UploadRecords {
                 account_id: a.id,
                 device_id: a.device,
-                collection: collection.into(),
-                if_unmodified_since: since,
-            },
-            batch,
-        })
-        .await
+                uploads: vec![CollectionUpload {
+                    collection: collection.into(),
+                    since,
+                    records: batch,
+                }],
+            })
+            .await?;
+        Ok(answer.map(|c| Committed {
+            value: c.value[0],
+            events: c.events,
+        }))
     }
 
     /// An upload that must succeed; answers its timestamp.

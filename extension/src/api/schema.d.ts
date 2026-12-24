@@ -208,7 +208,11 @@ export interface paths {
         /** Lists the account's collections with their last-modified times. */
         get: operations["list_collections"];
         put?: never;
-        post?: never;
+        /**
+         * Uploads to several collections at once, each as `POST /collections/{name}` would. If any is
+         *     refused, nothing is written, and the answer doesn't say which: upload them one by one.
+         */
+        post: operations["upload_collections"];
         delete?: never;
         options?: never;
         head?: never;
@@ -576,6 +580,12 @@ export interface components {
         CollectionInfo: {
             last_modified: components["schemas"]["i64"];
             name: string;
+        };
+        /** @description Records for one collection, in an upload to several (`POST /v1/collections`). */
+        CollectionUpload: {
+            collection: string;
+            records: components["schemas"]["RecordUpload"][];
+            since?: components["schemas"]["i64"] | null;
         };
         Command: {
             created: components["schemas"]["i64"];
@@ -1328,6 +1338,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CollectionInfo"][];
+                };
+            };
+        };
+    };
+    upload_collections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/cbor": components["schemas"]["CollectionUpload"][];
+            };
+        };
+        responses: {
+            /** @description In the order sent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/cbor": components["schemas"]["UploadResult"][];
+                };
+            };
+            /** @description `collection_denied` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description A collection is not at the given time */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `server_full` */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };

@@ -18,7 +18,7 @@
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use ubs_proto::{KdfParams, PushMessage, RecordUpload};
+use ubs_proto::{CollectionUpload, KdfParams, PushMessage};
 use uuid::Uuid;
 
 use crate::AccountExport;
@@ -204,15 +204,6 @@ pub struct NewAccount {
     pub wrapped_ak: Vec<u8>,
     #[serde(with = "serde_bytes")]
     pub wrapped_ak_recovery: Vec<u8>,
-}
-
-/// Where an upload goes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Upload {
-    pub account_id: Uuid,
-    pub device_id: Uuid,
-    pub collection: String,
-    pub if_unmodified_since: Option<i64>,
 }
 
 /// An account's own limits. Each `None` is the server's default for it.
@@ -488,7 +479,7 @@ pub mod call {
             fetch: i64,
         } -> RecordRead;
         /// Upserts the batch under one new timestamp, which it answers.
-        UploadRecords = "upload_records" { upload: Upload, batch: Vec<RecordUpload> } -> i64;
+        UploadRecords = "upload_records" { account_id: Uuid, device_id: Uuid, uploads: Vec<CollectionUpload> } -> Vec<i64>;
         DeleteCollection = "delete_collection" {
             account_id: Uuid,
             device_id: Uuid,
