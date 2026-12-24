@@ -127,6 +127,7 @@ export class Controller {
       afterSync: (usedState) => this.afterSync(usedState),
       afterPartialSync: () => this.afterPartialSync(),
       pushConnected: () => this.push?.connected ?? false,
+      leftToDo: () => this.leftToDo(),
     });
     // Mobile browsers have no context menus, and some no notifications.
     browser.contextMenus?.onClicked.addListener((info, tab) => void this.onMenuClick(info, tab));
@@ -670,6 +671,14 @@ export class Controller {
     }
     // Kept running after the page closes; the history says how it goes.
     if (queued.length > 0) this.uploads = this.uploads.then(() => this.uploadFiles(queued));
+  }
+
+  /** Commands and files that wait for a full sync. */
+  private async leftToDo(): Promise<boolean> {
+    if ((await this.sendQueue.size()) > 0 || (await pendingFilesItem.getValue()).length > 0) return true;
+    return (await this.history.list()).some(
+      (e) => e.direction === 'sent' && e.kind === 'file' && e.status === 'queued',
+    );
   }
 
   /** Carries on the sends queued after failing for passing reasons, now that a sync got through. */

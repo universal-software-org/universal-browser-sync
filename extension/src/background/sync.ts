@@ -61,11 +61,12 @@ import { type AccountManager, type BrowserName, NotUnlockedError } from './accou
 
 const PERIODIC_ALARM = 'ubs-periodic-sync';
 /**
- * The periodic sync is a fallback for missed push messages. While the push
- * channel is up it runs every 15 minutes instead of every 5 (the alarm still
- * fires every 5, and skips; a minute's slack allows for late alarms).
+ * The periodic sync catches what the push channel didn't: with it down, every 5 minutes. While it is
+ * up the server announces every change, so once an hour is enough, or 15 minutes if something is left to do.
+ * The alarm still fires every 5 minutes, and skips; a minute's slack allows for late alarms.
  */
-const FULL_SYNC_WHILE_PUSH_UP_MS = 14 * 60_000;
+const FULL_SYNC_WHILE_PUSH_UP_MS = 59 * 60_000;
+const RETRY_WHILE_PUSH_UP_MS = 14 * 60_000;
 /** Being unreachable longer than this counts as a problem, not a blip. */
 const OFFLINE_ERROR_AFTER_MS = 30 * 60_000;
 const TAB_CHANGE_DEBOUNCE_MS = 5_000;
@@ -85,8 +86,8 @@ const HISTORY_CHANGE_DEBOUNCE_MS = 15_000;
 const BOOKMARK_CHANGE_DEBOUNCE_MS = 5_000;
 /** The server's Retry-After while an account is copied to another cell. */
 const MOVING_RETRY_MS = 5_000;
-/** How long the account's limits are trusted before a sync asks for them again. */
-const LIMITS_MAX_AGE_MS = 60 * 60_000;
+/** How long the account's limits are trusted before a sync asks for them again; a full sync always brings them. */
+const LIMITS_MAX_AGE_MS = 2 * 60 * 60_000;
 
 /** What `GET /v1/state` would answer, sent by the push channel of the device with this token. */
 export interface BroughtState {
@@ -103,6 +104,8 @@ export interface SyncHooks {
   afterPartialSync?: () => Promise<void>;
   /** Whether the push channel is up, so the periodic sync can run less often. */
   pushConnected?: () => boolean;
+  /** Whether anything waits for a full sync to try it again. */
+  leftToDo?: () => Promise<boolean>;
 }
 
 export class Syncer {
@@ -117,6 +120,7 @@ export class Syncer {
   private afterSync: (usedState: boolean) => Promise<void> = async () => undefined;
   private afterPartialSync: () => Promise<void> = async () => undefined;
   private pushConnected: () => boolean = () => false;
+  private leftToDo: () => Promise<boolean> = async () => false;
   /** In-flight `syncAll` run, so concurrent triggers take turns and queue at most one follow-up. */
   private fullSyncRun: Promise<LastSync> | undefined;
   private fullSyncAgain = false;
@@ -168,6 +172,7 @@ export class Syncer {
     if (hooks.afterSync) this.afterSync = hooks.afterSync;
     if (hooks.afterPartialSync) this.afterPartialSync = hooks.afterPartialSync;
     if (hooks.pushConnected) this.pushConnected = hooks.pushConnected;
+    if (hooks.leftToDo) this.leftToDo = hooks.leftToDo;
     void browser.alarms.get(PERIODIC_ALARM).then((existing) => {
       if (!existing) void browser.alarms.create(PERIODIC_ALARM, { periodInMinutes: 5 });
     });
@@ -205,7 +210,12 @@ export class Syncer {
   }
 
   private async periodicSync(): Promise<void> {
-    if (this.pushConnected() && Date.now() - (await lastFullSyncItem.getValue()) < FULL_SYNC_WHILE_PUSH_UP_MS) return;
+    if (this.pushConnected()) {
+      const last = await lastSyncItem.getValue();
+      const retry = last?.error !== undefined || last?.offline === true || (await this.leftToDo());
+      const every = retry ? RETRY_WHILE_PUSH_UP_MS : FULL_SYNC_WHILE_PUSH_UP_MS;
+      if (Date.now() - (await lastFullSyncItem.getValue()) < every) return;
+    }
     await this.syncAll();
   }
 
@@ -331,7 +341,7 @@ export class Syncer {
     return names.filter((name, i) => settings[name] && held[i]);
   }
 
-  /** The account's limits, fetched again once they are an hour old. */
+  /** The account's limits, fetched again once they are old. */
   private async limits(client: SyncClient): Promise<AccountLimits> {
     const cached = await accountLimitsItem.getValue();
     if (Date.now() - cached.fetchedAt < LIMITS_MAX_AGE_MS) return cached;

@@ -323,8 +323,8 @@ abruptly.
    the excess cleanly.
 
 An active user of the current extension makes about 0.1 requests per
-second, and one server handles 15,000 of them. Idle browsers sync every
-15 minutes while their push channel is up, a small fraction of that load.
+second, and one server handles 15,000 of them. Idle browsers sync once an
+hour while their push channel is up, a small fraction of that load.
 
 ### The hourly purge
 

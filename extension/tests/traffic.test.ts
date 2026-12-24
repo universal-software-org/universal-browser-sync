@@ -5,9 +5,9 @@ import { fakeBrowser } from 'wxt/testing/fake-browser';
 
 import { Controller } from '@/background/controller';
 import { PushChannel } from '@/background/push';
-import { encodeJson } from '@/lib/bytes';
-import { accountItem } from '@/lib/page-state';
-import { collectionSettingsItem } from '@/lib/storage';
+import { encodeJson, toBase64 } from '@/lib/bytes';
+import { type LastSync, accountItem } from '@/lib/page-state';
+import { collectionSettingsItem, lastFullSyncItem, sendQueueItem } from '@/lib/storage';
 import { sendTab } from '@/sync/commands';
 
 import { PASSPHRASE, addDevice, serverUrl, uniqueLogin } from './helpers';
@@ -182,5 +182,38 @@ describe('requests', () => {
     expect(await quiet(requests, 1_500)).toEqual([]);
     expect(heard).not.toHaveBeenCalled();
     keys.free();
+  });
+
+  it('while the channel is up, asks for the state once an hour, or 15 minutes when something is left to do', async () => {
+    const { login } = await signedIn();
+    const other = await addDevice({ login });
+    const requests = countRequests();
+    const c = controller();
+    c.start();
+    await quiet(requests);
+    const alarm = async (minutesAgo: number) => {
+      await lastFullSyncItem.setValue(Date.now() - minutesAgo * 60_000);
+      await fakeBrowser.alarms.onAlarm.trigger({ name: 'ubs-periodic-sync', scheduledTime: Date.now() } as never);
+      return quiet(requests);
+    };
+    expect(await alarm(50)).toEqual([]);
+    expect(await alarm(61)).toEqual(['ws GET /v1/state']);
+
+    await sendQueueItem.setValue([
+      { id: 'q', targetDevice: other.deviceId, payload: toBase64(new Uint8Array(8)), queuedAt: Date.now() },
+    ]);
+    expect(await alarm(15)).toEqual(['ws GET /v1/state', expect.stringContaining('ws POST /v1/devices/')]);
+    expect(await alarm(15)).toEqual([]);
+
+    // An upload that failed.
+    vi.mocked(PushChannel.prototype.request).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    vi.mocked(fakeBrowser.tabs.query).mockResolvedValue([
+      { windowId: 1, index: 0, url: 'https://new.example/', pinned: false, incognito: false },
+    ] as never);
+    const { syncer } = c as unknown as { syncer: { syncSome(names: string[], o: object): Promise<LastSync> } };
+    expect((await syncer.syncSome(['tabs'], { uploadFirst: true })).offline).toBe(true);
+    requests();
+    expect(await alarm(15)).toEqual(['ws GET /v1/state', 'ws POST /v1/collections/tabs']);
+    expect(await alarm(15)).toEqual([]);
   });
 });
