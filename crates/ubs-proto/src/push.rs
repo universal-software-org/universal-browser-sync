@@ -28,9 +28,14 @@ pub enum ClientMessage {
     },
     /// Replaces [`PushOptions::watch`].
     Watch { collections: Vec<String> },
+    /// Replaces [`PushOptions::keepalive_ms`].
+    Keepalive { ms: u32 },
     /// Keeps the connection (and a Chrome MV3 service worker) alive; answered with `Pong`.
     Ping,
 }
+
+/// The most a client can ask for in [`PushOptions::keepalive_ms`].
+pub const MAX_KEEPALIVE_MS: u32 = 300_000;
 
 /// What a client asks of its push channel. Leaving everything out gives JSON messages only.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -39,6 +44,10 @@ pub struct PushOptions {
     /// service workers alive) instead of WebSocket ping frames.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keepalive: Option<String>,
+    /// How long the channel may be quiet before such a frame, for a client that knows its network
+    /// allows more than the server's own pace (which is the least, and [`MAX_KEEPALIVE_MS`] the most).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keepalive_ms: Option<u32>,
     /// The client sends its API requests over this connection too, as [`TunnelRequest`]s, and gets
     /// `ready` as a [`TunnelMessage`] holding the state a full sync would ask for.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

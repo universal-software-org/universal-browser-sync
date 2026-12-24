@@ -223,7 +223,11 @@ Clients either send `{"type":"ping"}` (answered with `pong`) every 20 s, or opt
 into one-way server keepalives by sending `{"type":"auth","token":"…","keepalive":"server"}`,
 in which case the server sends a 1-byte `" "` text frame every 45 s (enough for
 proxies that drop a connection after a minute of silence) instead of WebSocket ping
-frames; the extension keeps its background awake by itself. Close
+frames; the extension keeps its background awake by itself. The frame comes only after
+that long without an answer to a request. `"keepalive_ms":180000` in the first message, or
+`{"type":"keepalive","ms":180000}` later, asks for a longer wait, up to 5 minutes. The
+extension starts at 45 s and goes to 90 s and then 3 min after three such waits that
+went well; if the connection is lost in a longer one, it goes back for a day. Close
 codes: 4401 unauthorized, 4403 revoked, 4421 moved, 4429 too many connections.
 
 ### Requests over the push channel

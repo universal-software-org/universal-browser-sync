@@ -343,6 +343,7 @@ scenarios!(
     state_leaves_out_a_known_identity,
     state_endpoint_returns_combined_snapshot,
     server_keepalive_sends_one_byte_frame,
+    a_client_can_ask_for_fewer_keepalives,
     pairing_token_reuse,
     repairing_a_browser,
     pairing_device_cap,
@@ -3386,12 +3387,13 @@ async fn upload_validation(dbs: &Databases) {
     };
     let srv = TestServer::start(dbs, Registration::Open, limits).await;
     let a = srv.signup("valid@example.com").await;
+    let incompressible: String = (0..100).map(|_| uuid::Uuid::new_v4().to_string()).collect();
 
     let code =
         |r: ubs_client::Result<ubs_proto::UploadResult>| r.err().unwrap().code().map(str::to_owned);
     assert_eq!(
         code(
-            a.push("history", &[rec("big", &"x".repeat(2000))], None)
+            a.push("history", &[rec("big", &incompressible)], None)
                 .await
         )
         .as_deref(),
@@ -3840,6 +3842,48 @@ async fn server_keepalive_sends_one_byte_frame(dbs: &Databases) {
         .unwrap()
         .unwrap();
     assert_eq!(ka.into_text().unwrap().as_str(), " ");
+}
+
+async fn a_client_can_ask_for_fewer_keepalives(dbs: &Databases) {
+    let limits = Limits {
+        push: PushConfig {
+            push_ping_interval: std::time::Duration::from_millis(100),
+            ..test_limits().push
+        },
+        ..test_limits()
+    };
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
+    let a = srv.signup("ka-gap@example.com").await;
+    let options = ubs_proto::PushOptions {
+        keepalive: Some("server".into()),
+        keepalive_ms: Some(600),
+        ..Default::default()
+    };
+    let (mut ws, _) = tunnel_with(&a, options).await;
+    /// How long until the next keepalive.
+    async fn gap(ws: &mut Ws) -> std::time::Duration {
+        let start = std::time::Instant::now();
+        let next = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next());
+        assert_eq!(
+            next.await.unwrap().unwrap().unwrap(),
+            Message::text(" "),
+            "a keepalive"
+        );
+        start.elapsed()
+    }
+    let ms = std::time::Duration::from_millis;
+    assert!(gap(&mut ws).await > ms(500));
+
+    // An answer puts the next one off.
+    tokio::time::sleep(ms(400)).await;
+    ask(&mut ws, tunnel_request(1, "GET", "/v1/state")).await;
+    assert!(gap(&mut ws).await > ms(500));
+
+    // Changed while connected, but never to more than the server's own pace.
+    send_json(&mut ws, &ClientMessage::Keepalive { ms: 1 }).await;
+    gap(&mut ws).await;
+    assert!(gap(&mut ws).await > ms(100));
+    assert!(gap(&mut ws).await < ms(400));
 }
 
 /// The new device picks its own token, so two pairings can name the same one.

@@ -6,6 +6,7 @@
 
 import { decodeCbor, encodeCbor } from '@/api/cbor';
 import { type Command, type RecordChange, type StateResponse, clientHeader } from '@/api/client';
+import { GAPS_MS, Keepalive } from './keepalive';
 import type { Tunnel, TunnelReply, TunnelRequest } from '@/api/tunnel';
 
 export interface PushHandlers {
@@ -28,6 +29,8 @@ export interface PushHandlers {
 
 export interface PushOptions {
   pingMs?: number;
+  /** How long the channel may stay quiet; learns from how that goes. */
+  keepalive?: Keepalive;
   /** How long a new connection may take to become ready before it is abandoned. */
   connectTimeoutMs?: number;
   /** How long a small request may go unanswered before the connection is presumed dead. */
@@ -90,11 +93,12 @@ export class PushChannel implements Tunnel {
   private nextId = 1;
   private readonly waiting = new Map<number, Waiting>();
   private readonly answerMs: number;
-  /** After this much silence we ping; the server's keepalives come sooner. */
-  private readonly pingMs: number;
-  /** A connection that hears nothing for this long is presumed dead. */
-  private readonly silenceMs: number;
+  private readonly keepalive: Keepalive;
+  private readonly fixedPingMs: number | undefined;
   private readonly checkMs: number;
+  /** When the silence was last looked at; 0 while not connected. */
+  private checkedAt = 0;
+  private answerTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly connectTimeoutMs: number;
   private readonly backoffMs: number[];
   private readonly WS: typeof WebSocket;
@@ -109,8 +113,8 @@ export class PushChannel implements Tunnel {
     private readonly handlers: PushHandlers,
     options: PushOptions = {},
   ) {
-    this.pingMs = options.pingMs ?? 50_000;
-    this.silenceMs = options.pingMs !== undefined ? options.pingMs * 2.5 : 70_000;
+    this.keepalive = options.keepalive ?? new Keepalive();
+    this.fixedPingMs = options.pingMs;
     this.answerMs = options.answerMs ?? 8_000;
     this.checkMs = options.pingMs !== undefined ? options.pingMs : 20_000;
     this.connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
@@ -119,6 +123,30 @@ export class PushChannel implements Tunnel {
     this.keepAwake = options.keepAwake;
     this.known = options.known ?? (async () => null);
     this.awakeMs = options.awakeMs ?? 20_000;
+  }
+
+  /** After this much silence we ping; the server's keepalives come sooner. */
+  private get pingMs(): number {
+    return this.fixedPingMs ?? this.keepalive.ms + 5_000;
+  }
+
+  /** A connection that hears nothing for this long is presumed dead. */
+  private get silenceMs(): number {
+    return this.fixedPingMs !== undefined ? this.fixedPingMs * 2.5 : this.keepalive.ms + 25_000;
+  }
+
+  /** The user is back: if the connection is gone, or doesn't answer after a while of silence, get another. */
+  check(): void {
+    const ws = this.ws;
+    if (!this.connected) return this.reconnectNow(true);
+    const silent = Date.now() - this.lastHeard;
+    if (!ws || silent < GAPS_MS[0]) return;
+    const heard = this.lastHeard;
+    ws.send(JSON.stringify({ type: 'ping' }));
+    clearTimeout(this.answerTimer);
+    this.answerTimer = setTimeout(() => {
+      if (this.ws === ws && this.lastHeard === heard) this.reconnectNow(true);
+    }, this.answerMs);
   }
 
   /** Hear only about changes to these collections; until called, about all. */
@@ -134,9 +162,14 @@ export class PushChannel implements Tunnel {
     return this.ws?.readyState === this.WS.OPEN && Date.now() - this.lastHeard < this.silenceMs;
   }
 
-  /** Heard from within about one keepalive: after the machine slept, the first request goes over HTTP. */
+  /** Heard from within about one keepalive. Not after the machine slept: then the first request goes over HTTP. */
   get usable(): boolean {
-    return this.ready && this.connected && Date.now() - this.lastHeard < this.pingMs;
+    return this.ready && this.connected && !this.slept && Date.now() - this.lastHeard < this.pingMs;
+  }
+
+  /** Our timers stood still, so the silence says nothing about the connection. */
+  private get slept(): boolean {
+    return Date.now() - this.checkedAt > 2 * this.checkMs;
   }
 
   request(request: TunnelRequest): Promise<TunnelReply> {
@@ -219,15 +252,20 @@ export class PushChannel implements Tunnel {
     const known = this.known().catch(() => null);
     ws.onopen = async () => {
       const tag = (await known) ?? undefined;
-      if (this.ws === ws) ws.send(JSON.stringify({ ...auth, known: tag, watch: this.watched }));
+      if (this.ws === ws)
+        ws.send(JSON.stringify({ ...auth, keepalive_ms: this.keepalive.ms, known: tag, watch: this.watched }));
     };
     ws.onmessage = (event) => {
       if (this.ws !== ws) return;
+      const quiet = Date.now() - this.lastHeard;
       this.lastHeard = Date.now();
       if (typeof event.data !== 'string') return this.onBinary(ws, new Uint8Array(event.data as ArrayBuffer));
       const raw = event.data;
       // One-way 1-byte server keepalive frame.
-      if (raw.length <= 1) return;
+      if (raw.length <= 1) {
+        if (this.keepalive.survived(quiet)) ws.send(JSON.stringify({ type: 'keepalive', ms: this.keepalive.ms }));
+        return;
+      }
       let msg: ServerMessage;
       try {
         msg = JSON.parse(raw) as ServerMessage;
@@ -316,23 +354,36 @@ export class PushChannel implements Tunnel {
   private stopPings(): void {
     clearInterval(this.pingTimer);
     clearInterval(this.awakeTimer);
+    clearTimeout(this.answerTimer);
+    this.checkedAt = 0;
   }
 
   private startPings(ws: WebSocket): void {
     this.stopPings();
     if (this.keepAwake) this.awakeTimer = setInterval(this.keepAwake, this.awakeMs);
+    this.checkedAt = Date.now();
     this.pingTimer = setInterval(() => {
-      // A socket can look open long after its network path is gone (until
-      // TCP gives up); the server sends a 1-byte keepalive every 45s (and
-      // answers every ping on older servers), so silence means dead.
+      // A socket can look open long after its network path is gone (until TCP gives up); the server
+      // sends a 1-byte keepalive after each `keepalive.ms` of quiet, and answers pings, so silence means dead.
       const silent = Date.now() - this.lastHeard;
-      if (silent > this.silenceMs) this.reconnectNow(true);
-      else if (silent >= this.pingMs) ws.send(JSON.stringify({ type: 'ping' }));
+      if (silent > this.silenceMs) {
+        this.noteLoss();
+        return this.reconnectNow(true);
+      }
+      this.checkedAt = Date.now();
+      if (silent >= this.pingMs) ws.send(JSON.stringify({ type: 'ping' }));
     }, this.checkMs);
+  }
+
+  /** The connection went away by itself: perhaps for having been quiet, unless the machine slept. */
+  private noteLoss(): void {
+    if (this.checkedAt > 0 && !this.slept) this.keepalive.lost(Date.now() - this.lastHeard);
   }
 
   private onClose(event: CloseEvent): void {
     clearTimeout(this.connectTimer);
+    // 1006: no goodbye, as when something in between gives up.
+    if (event.code === 1006) this.noteLoss();
     this.abandon();
     this.ws = undefined;
     if (this.stopped) return;

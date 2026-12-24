@@ -20,8 +20,10 @@ use axum::response::Response;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use tokio::sync::broadcast;
+use tokio::time::Instant;
 use ubs_proto::{
-    ClientMessage, MAX_TUNNEL_REQUEST, PushMessage, PushOptions, TunnelMessage, close_code,
+    ClientMessage, MAX_KEEPALIVE_MS, MAX_TUNNEL_REQUEST, PushMessage, PushOptions, TunnelMessage,
+    close_code,
 };
 use uuid::Uuid;
 
@@ -35,9 +37,9 @@ use crate::tunnel::{self, Requests, Tunnel};
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 /// One-byte keepalive payload sent when the client opts into `keepalive: "server"`.
 const SERVER_KEEPALIVE_FRAME: &str = " ";
-/// Pings between checks that an open connection's device still exists, in
+/// Ping intervals between checks that an open connection's device still exists, in
 /// case the revocation notification was missed.
-const RECHECK_EVERY_PINGS: u32 = 10;
+const RECHECK_EVERY: u32 = 10;
 
 pub use ubs_store_proto::Event;
 
@@ -267,14 +269,17 @@ async fn session(
     let pings = state.settings.limits.push.push_ping_interval;
     // One-way keepalives only have to stop proxies from dropping a silent connection, which many do
     // after a minute: 45 s by default.
-    let interval = if server_keepalive {
+    let least = if server_keepalive {
         pings * 3 / 2
     } else {
         pings
     };
-    let mut ping = tokio::time::interval(interval);
-    ping.tick().await;
-    let mut pings = 0u32;
+    let asked = |ms: Option<u32>| {
+        let ms = ms.filter(|_| server_keepalive).unwrap_or(0);
+        least.max(Duration::from_millis(ms.min(MAX_KEEPALIVE_MS).into()))
+    };
+    let mut ping = quiet_timer(asked(options.keepalive_ms));
+    let mut checked = Instant::now();
     let mut watch = options.watch;
     // Requests being handled. They don't hold up events, and end with the connection.
     let mut answers = FuturesUnordered::new();
@@ -285,16 +290,34 @@ async fn session(
                     answers.push(async move { requests.answer(&frame).await });
                     Ok(())
                 }
-                (incoming, _) => client_message(&mut socket, incoming, &mut watch).await,
+                (incoming, _) => match client_message(&mut socket, incoming).await {
+                    Ok(Some(Change::Watch(collections))) => {
+                        watch = Some(collections);
+                        Ok(())
+                    }
+                    Ok(Some(Change::Keepalive(ms))) => {
+                        ping = quiet_timer(asked(Some(ms)));
+                        Ok(())
+                    }
+                    Ok(None) => Ok(()),
+                    Err(exit) => Err(exit),
+                },
             },
             Some(answer) = answers.next() => match answer {
-                Some(answer) => socket.send(answer).await.map_err(|_| Exit::Silent),
+                Some(answer) => {
+                    // The connection was in use both ways.
+                    ping.reset();
+                    socket.send(answer).await.map_err(|_| Exit::Silent)
+                }
                 None => Ok(()),
             },
             event = sub.rx.recv() => hub_event(&mut socket, event, auth.device_id, watch.as_ref(), requests.is_some()).await,
             _ = ping.tick() => {
-                pings += 1;
-                heartbeat(&state, &mut socket, auth.device_id, pings, server_keepalive).await
+                let recheck = checked.elapsed() >= pings * RECHECK_EVERY;
+                if recheck {
+                    checked = Instant::now();
+                }
+                heartbeat(&state, &mut socket, auth.device_id, recheck, server_keepalive).await
             }
         };
         if let Err(exit) = step {
@@ -331,26 +354,35 @@ enum Exit {
     Gone,
 }
 
+/// Ticks once nothing reset it for `gap`.
+fn quiet_timer(gap: Duration) -> tokio::time::Interval {
+    tokio::time::interval_at(Instant::now() + gap, gap)
+}
+
+/// What a client changed about its channel.
+enum Change {
+    Watch(Vec<String>),
+    Keepalive(u32),
+}
+
 /// A text message from the client: only `Ping` is answered.
 async fn client_message(
     socket: &mut WebSocket,
     incoming: Option<Result<Message, axum::Error>>,
-    watch: &mut Option<Vec<String>>,
-) -> Result<(), Exit> {
+) -> Result<Option<Change>, Exit> {
     match incoming {
         Some(Ok(Message::Text(text))) => match serde_json::from_str(&text) {
             Ok(ClientMessage::Ping) => socket
                 .send(json(&PushMessage::Pong))
                 .await
+                .map(|()| None)
                 .map_err(|_| Exit::Silent),
-            Ok(ClientMessage::Watch { collections }) => {
-                *watch = Some(collections);
-                Ok(())
-            }
-            _ => Ok(()),
+            Ok(ClientMessage::Watch { collections }) => Ok(Some(Change::Watch(collections))),
+            Ok(ClientMessage::Keepalive { ms }) => Ok(Some(Change::Keepalive(ms))),
+            _ => Ok(None),
         },
         Some(Ok(Message::Close(_))) | None | Some(Err(_)) => Err(Exit::Silent),
-        Some(Ok(_)) => Ok(()),
+        Some(Ok(_)) => Ok(None),
     }
 }
 
@@ -400,15 +432,15 @@ async fn hub_event(
     Ok(())
 }
 
-/// The periodic keepalive, which every few rounds also checks the device still exists.
+/// The keepalive on a quiet channel; with `recheck`, also checks the device still exists.
 async fn heartbeat(
     state: &AppState,
     socket: &mut WebSocket,
     device_id: Uuid,
-    pings: u32,
+    recheck: bool,
     server_keepalive: bool,
 ) -> Result<(), Exit> {
-    if pings.is_multiple_of(RECHECK_EVERY_PINGS) && !device_exists(state, device_id).await {
+    if recheck && !device_exists(state, device_id).await {
         return Err(Exit::Gone);
     }
     let frame = if server_keepalive {

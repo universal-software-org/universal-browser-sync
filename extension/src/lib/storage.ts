@@ -5,6 +5,7 @@
 // closes, so the unlocked account key is never written to disk.
 import { storage } from 'wxt/utils/storage';
 
+import type { KeepaliveState } from '@/background/keepalive';
 import { clearUbsDb } from './db';
 import { historyQueueKeyItem } from './history-queue-key';
 import { clearPersistedKey, persistedKeyItem, staySignedInItem } from './keystore';
@@ -40,6 +41,9 @@ export const tabsChangeRecordsItem = storage.defineItem<number>('local:tabsChang
 
 /** When the last full sync started, kept while the browser runs: its background may stop and start again. */
 export const lastFullSyncItem = storage.defineItem<number>('session:lastFullSync', { fallback: 0 });
+
+/** What the push channel learned about how long it may stay quiet here. */
+export const keepaliveItem = storage.defineItem<KeepaliveState>('local:keepalive', { fallback: { step: 0 } });
 
 /** Last server epoch seen via `/v1/state`, used to detect backup restores for publish-only tabs. */
 export const tabsEpochItem = storage.defineItem<string | null>('local:tabsEpoch', { fallback: null });

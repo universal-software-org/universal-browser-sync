@@ -52,6 +52,7 @@ import { ShareHistory } from '@/sync/share-history';
 
 import { AccountManager, type BrowserName, NotUnlockedError } from './account';
 import { BrowseCache } from './browse';
+import { Keepalive } from './keepalive';
 import { JoinFlow, OfferFlow } from './pairing';
 import { PushChannel, type PushHandlers } from './push';
 import { canDownload, saveReceivedFile } from './downloads';
@@ -180,8 +181,7 @@ export class Controller {
         browser.idle.setDetectionInterval(60);
         browser.idle.onStateChanged.addListener((state) => {
           if (state === 'active') {
-            // Only reconnect if the socket actually went quiet/disconnected; wake is not a storm, so no delay.
-            if (this.push && !this.push.connected) this.push.reconnectNow(false);
+            this.push?.check();
           } else {
             flush();
           }
@@ -194,7 +194,7 @@ export class Controller {
     // this, a sent tab waits for the next alarm, up to five minutes.
     browser.windows?.onFocusChanged.addListener((windowId) => {
       if (windowId === browser.windows.WINDOW_ID_NONE) return;
-      if (this.push && !this.push.connected) this.push.reconnectNow(true);
+      this.push?.check();
     });
     // The network coming back: don't wait out the push channel's retry delay. Not every
     // browser delivers this to a background worker; the retry timer and alarm still cover it.
@@ -841,6 +841,7 @@ export class Controller {
     // Chromium's stays up there too, as its connection alone keeps it awake.
     const stayAwake = this.browserName !== 'firefox' || !(await isAndroid());
     const watched = await this.syncer.watched();
+    const keepalive = await Keepalive.load();
     // Nothing may wait between here and the new channel, or two calls could each open one.
     const url = pushUrl(account.serverUrl, account.deviceToken);
     if (this.push?.url === url && this.push.token === account.deviceToken) return;
@@ -872,6 +873,7 @@ export class Controller {
     const keepAwake = stayAwake ? () => void browser.runtime.getPlatformInfo() : undefined;
     this.push = new PushChannel(url, account.deviceToken, handlers, {
       keepAwake,
+      keepalive,
       known: () => identityTagItem.getValue(),
     });
     this.push.watch(watched);

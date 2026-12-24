@@ -526,6 +526,8 @@ impl Device {
             token: self.token.clone(),
             options: PushOptions {
                 keepalive: server_keepalive.then(|| "server".to_owned()),
+                // What the extension settles on where the network allows it.
+                keepalive_ms: tunnel.then_some(180_000),
                 requests: tunnel,
                 client: tunnel.then(|| concat!("cli/", env!("CARGO_PKG_VERSION")).to_owned()),
                 // Tabs are only published.
