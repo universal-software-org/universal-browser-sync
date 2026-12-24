@@ -1,4 +1,4 @@
-use ubs_proto::{Command, PushMessage};
+use ubs_proto::{Command, PushMessage, TunnelMessage};
 use ubs_store_proto::StoreError;
 use uuid::Uuid;
 
@@ -66,6 +66,12 @@ impl CommandStore for SqliteStore {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        let command = Command {
+            id: id.to_string(),
+            sender_device: sender.to_string(),
+            created: now,
+            payload: payload.to_vec(),
+        };
         Ok(Committed {
             value: id,
             events: vec![Event {
@@ -73,7 +79,7 @@ impl CommandStore for SqliteStore {
                 target: Some(target),
                 exclude: None,
                 message: PushMessage::Command,
-                change: None,
+                detail: Some(TunnelMessage::Command(Box::new(command))),
             }],
         })
     }

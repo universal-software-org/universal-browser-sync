@@ -213,7 +213,7 @@ impl PairingStore for SqliteStore {
                 target: Some(old),
                 exclude: None,
                 message: PushMessage::DeviceRevoked,
-                change: None,
+                detail: None,
             });
         }
         // The device is registered under the hash the new device sent; the server never holds its token.

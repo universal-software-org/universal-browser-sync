@@ -327,7 +327,7 @@ async fn revoke_devices(
             target: Some(device),
             exclude: None,
             message: PushMessage::DeviceRevoked,
-            change: None,
+            detail: None,
         });
     }
     Ok(())

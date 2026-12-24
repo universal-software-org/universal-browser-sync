@@ -242,6 +242,8 @@ its records instead of `changed`: `{type: "records", collection, since, page}`.
 exactly up to `since`, in the same epoch, uses it as that answer. Several join
 into one if each starts where the one before ended. Any other device has to pull.
 
+A new command comes the same way, as `{type: "command", id, sender_device, created, payload}`.
+
 `"watch":["history","bookmarks"]` in the first message limits `changed` and
 `records` to those collections; `{"type":"watch","collections":[…]}` changes the
 list later.

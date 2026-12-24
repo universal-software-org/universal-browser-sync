@@ -5,7 +5,7 @@
 // traffic at least every 30s, hence the 20s ping.
 
 import { decodeCbor, encodeCbor } from '@/api/cbor';
-import { type RecordChange, type StateResponse, clientHeader } from '@/api/client';
+import { type Command, type RecordChange, type StateResponse, clientHeader } from '@/api/client';
 import type { Tunnel, TunnelReply, TunnelRequest } from '@/api/tunnel';
 
 export interface PushHandlers {
@@ -19,7 +19,8 @@ export interface PushHandlers {
   onChanged(collections: string[]): void;
   /** As `onChanged`, for one collection, with what was written. */
   onRecords(change: RecordChange): void;
-  onCommand(): void;
+  /** A command for this device arrived: the command itself, unless it has to be asked for. */
+  onCommand(command?: Command): void;
   onRevoked(): void;
   /** The account moved to this cell; the token needs it in front. */
   onMoved(cell: string): void;
@@ -59,6 +60,7 @@ interface ServerMessage {
 type BinaryMessage =
   | { type: 'ready'; state: StateResponse | null }
   | ({ type: 'records' } & RecordChange)
+  | ({ type: 'command' } & Command)
   | { type: 'reply'; id: number; status: number; body: Uint8Array };
 
 interface Waiting {
@@ -258,6 +260,14 @@ export class PushChannel implements Tunnel {
         break;
       case 'records':
         this.handlers.onRecords({ collection: msg.collection, since: msg.since, page: msg.page });
+        break;
+      case 'command':
+        this.handlers.onCommand({
+          id: msg.id,
+          sender_device: msg.sender_device,
+          created: msg.created,
+          payload: msg.payload,
+        });
         break;
       case 'reply': {
         const waiting = this.waiting.get(msg.id);

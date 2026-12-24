@@ -66,9 +66,9 @@ pub struct Event {
     /// Every device except this one (typically the writer) should receive it.
     pub exclude: Option<Uuid>,
     pub message: PushMessage,
-    /// With `Changed`: what was written, if it is small.
+    /// Goes to devices that take binary messages in place of `message`, with the news itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub change: Option<Box<ubs_proto::RecordChange>>,
+    pub detail: Option<ubs_proto::TunnelMessage>,
 }
 
 impl Event {
@@ -78,7 +78,7 @@ impl Event {
             target: None,
             exclude: None,
             message,
-            change: None,
+            detail: None,
         }
     }
 

@@ -94,7 +94,7 @@ export class Controller {
   private readonly cancelled = new Set<string>();
   /** What this device sent and received. */
   private readonly history = new ShareHistory(shareHistoryItem, waitingFilesItem);
-  /** Commands the server's state just listed, for the next run to handle without asking again. */
+  /** Commands the push channel or the server's state brought, for the next run to handle without asking. */
   private listed: Command[] | undefined;
   private offer: OfferFlow | undefined;
   private joining:
@@ -121,7 +121,7 @@ export class Controller {
     this.syncer.start({
       onState: async (state) => {
         await this.refreshDevices(state);
-        this.listed = state.commands;
+        this.hold(state.commands);
         void this.processCommands();
       },
       afterSync: (usedState) => this.afterSync(usedState),
@@ -856,7 +856,10 @@ export class Controller {
         this.syncer.offers.add(change);
         this.syncChanged();
       },
-      onCommand: () => void this.processCommands(),
+      onCommand: (command) => {
+        if (command) this.hold([command]);
+        void this.processCommands();
+      },
       onRevoked: () => void this.account.revoked(account.deviceToken),
       onMoved: (cell) => void this.account.moved(account.deviceToken, cell),
     };
@@ -918,6 +921,12 @@ export class Controller {
     } catch (err) {
       if (!(err instanceof NotUnlockedError)) console.error('[ubs] processing commands failed', err);
     }
+  }
+
+  /** Keeps commands for the next run, with those already waiting: a state answer can be older than a command that came by itself. */
+  private hold(commands: Command[]): void {
+    const waiting = this.listed ?? [];
+    this.listed = [...waiting, ...commands.filter((c) => !waiting.some((w) => w.id === c.id))];
   }
 
   private async openReceivedTab(command: OpenTabCommand): Promise<void> {

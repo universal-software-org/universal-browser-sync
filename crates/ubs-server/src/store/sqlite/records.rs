@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 
 use ubs_proto::{
     CollectionInfo, MAX_INLINE_CHANGE, PushMessage, Record, RecordChange, RecordOrder, RecordPage,
-    RecordUpload,
+    RecordUpload, TunnelMessage,
 };
 use ubs_store_proto::StoreError;
 use uuid::Uuid;
@@ -225,7 +225,7 @@ impl RecordStore for SqliteStore {
         Ok(Committed {
             value: last,
             events: vec![Event {
-                change: change.map(Box::new),
+                detail: change.map(|c| TunnelMessage::Records(Box::new(c))),
                 ..changed(account_id, device_id, collection)
             }],
         })
@@ -377,7 +377,7 @@ fn changed(account_id: Uuid, writer: Uuid, collection: &str) -> Event {
         message: PushMessage::Changed {
             collections: vec![collection.to_owned()],
         },
-        change: None,
+        detail: None,
     }
 }
 

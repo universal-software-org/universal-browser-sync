@@ -108,7 +108,7 @@ pub struct CollectionInfo {
 
 /// Combined state snapshot returned by `GET /v1/state` (CBOR).
 /// Everything a full sync asks before it moves records, in one request.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct StateResponse {
     pub collections: Vec<CollectionInfo>,

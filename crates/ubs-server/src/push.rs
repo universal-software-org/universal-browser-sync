@@ -369,7 +369,7 @@ fn wanted(message: &PushMessage, watch: Option<&Vec<String>>) -> bool {
 }
 
 /// An event from the hub: forwarded if it is for this device; a lagging receiver is told to sync everything.
-/// `binary`: the client takes [`TunnelMessage`]s, so small changes come with their records.
+/// `binary`: the client takes [`TunnelMessage`]s, so an event comes with its details where it has any.
 async fn hub_event(
     socket: &mut WebSocket,
     event: Result<std::sync::Arc<Event>, broadcast::error::RecvError>,
@@ -379,9 +379,9 @@ async fn hub_event(
 ) -> Result<(), Exit> {
     let message = match event {
         Ok(event) if event.is_for(device_id) && wanted(&event.message, watch) => {
-            let change = event.change.clone().filter(|_| binary);
-            if let Some(records) = change.and_then(|c| tunnel::encode(&TunnelMessage::Records(c))) {
-                return socket.send(records).await.map_err(|_| Exit::Silent);
+            let detail = event.detail.as_ref().filter(|_| binary);
+            if let Some(frame) = detail.and_then(tunnel::encode) {
+                return socket.send(frame).await.map_err(|_| Exit::Silent);
             }
             event.message.clone()
         }

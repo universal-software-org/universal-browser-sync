@@ -2062,6 +2062,7 @@ async fn commands(dbs: &Databases) {
     let srv = TestServer::new(dbs).await;
     let a = srv.signup("cmd@example.com").await;
     let b = srv.login("cmd@example.com").await;
+    let (mut channel, _) = tunnel(&b, None).await;
 
     let sent = a
         .client
@@ -2079,6 +2080,11 @@ async fn commands(dbs: &Databases) {
         (sent.id.as_str(), a.device_id.as_str())
     );
     assert_eq!(inbox[0].payload, b"encrypted open-tab");
+    // A channel that carries requests brings the command itself.
+    assert_eq!(
+        next_tunnelled(&mut channel).await,
+        Some(TunnelMessage::Command(Box::new(inbox[0].clone())))
+    );
 
     // The state a full sync asks for carries them too, with the account's usage and limits.
     let state = b.client.state().await.unwrap();

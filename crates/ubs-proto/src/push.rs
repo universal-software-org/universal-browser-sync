@@ -85,7 +85,7 @@ pub struct TunnelRequest {
 }
 
 /// A binary frame from the server on a channel opened with [`PushOptions::requests`].
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TunnelMessage {
     /// Replaces [`PushMessage::Ready`]. No `state` if it would be too large to send here.
@@ -94,6 +94,8 @@ pub enum TunnelMessage {
     },
     /// Replaces [`PushMessage::Changed`] for a small write.
     Records(Box<RecordChange>),
+    /// Replaces [`PushMessage::Command`].
+    Command(Box<crate::Command>),
     /// The answer to a [`TunnelRequest`]. Status 0: this one can't be handled here; ask over HTTP.
     Reply {
         id: u32,
