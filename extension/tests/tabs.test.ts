@@ -11,7 +11,7 @@ import {
 } from '@/collections/tabs';
 import { SyncEngine } from '@/sync/engine';
 
-import { addDevice, memoryCursors, memoryItem, signupDevice } from './helpers';
+import { addDevice, chromeItem, memoryCursors, memoryItem, signupDevice } from './helpers';
 
 function tab(p: Partial<RawTab> & { url: string }): RawTab {
   return { windowId: 1, index: 0, title: p.url, pinned: false, incognito: false, ...p };
@@ -127,7 +127,7 @@ describe('TabsCollection', () => {
         return state.shared;
       },
       lastUpload: memoryItem<string | null>(null),
-      chain: memoryItem<TabsChain | null>(null),
+      chain: chromeItem<TabsChain | null>(null),
       changeRecords: memoryItem(0),
       now: () => state.now,
     });

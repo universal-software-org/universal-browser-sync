@@ -15,16 +15,21 @@ export interface TabsDelta {
 /** More tabs than any snapshot holds. */
 const MAX_TABS = 20_000;
 
+/** Equal for equal tabs. Not simply their JSON: Chrome's storage gives objects back with their keys in another order. */
+function textOf(t: TabEntry): string {
+  return JSON.stringify([t.url, t.title, t.favIconUrl, t.pinned]);
+}
+
 /** `after`, with runs in place of the tabs `before` has. */
 export function diffWindows(before: TabEntry[][], after: TabEntry[][]): TabsDelta['windows'] {
-  const old = before.flat().map((t) => JSON.stringify(t));
+  const old = before.flat().map(textOf);
   const first = new Map<string, number>();
   old.forEach((t, i) => first.has(t) || first.set(t, i));
   return after.map((tabs) => {
     const out: Array<TabEntry | Run> = [];
     let run: Run | undefined;
     for (const tab of tabs) {
-      const text = JSON.stringify(tab);
+      const text = textOf(tab);
       if (run && old[run[0] + run[1]] === text) {
         run[1] += 1;
         continue;

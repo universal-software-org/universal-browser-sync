@@ -121,6 +121,19 @@ export function memoryItem<T>(initial: T) {
   return { getValue: async () => value, setValue: async (v: T) => void (value = v) };
 }
 
+/** Like `memoryItem`, but as Chrome's storage does, objects come back with their keys in alphabetical order. */
+export function chromeItem<T>(initial: T) {
+  const sorted = (_: string, v: unknown) =>
+    typeof v === 'object' && v !== null && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : v;
+  let value = JSON.stringify(initial, sorted);
+  return {
+    getValue: async () => JSON.parse(value) as T,
+    setValue: async (v: T) => void (value = JSON.stringify(v, sorted)),
+  };
+}
+
 /** A collection that records what it received and uploads whatever is queued. */
 /** Passes requests on to `api`; after `forget()`, reads behave as if the server
  *  had purged every tombstone written so far. */

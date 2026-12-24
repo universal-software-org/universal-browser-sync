@@ -13,7 +13,7 @@ import { type RawTab, type TabsChain, TabsCollection, isSyncableUrl, snapshotWin
 import { SyncEngine } from '@/sync/engine';
 import type { RecordApi } from '@/sync/engine';
 
-import { addDevice, memoryCursors, memoryItem, signupDevice } from './helpers';
+import { addDevice, chromeItem, memoryCursors, memoryItem, signupDevice } from './helpers';
 
 const RUNS = Number(process.env.UBS_PROPERTY_RUNS ?? 100);
 const SEED = process.env.UBS_PROPERTY_SEED;
@@ -151,7 +151,7 @@ describe('tab snapshots, property tests', () => {
         const b = await addDevice(a);
         const state = { tabs: MANY, shared: true };
         const reader = new BrowseCache();
-        const chain = memoryItem<TabsChain | null>(null);
+        const chain = chromeItem<TabsChain | null>(null);
         let fate: Fate = 'pass';
         const api: RecordApi = {
           getRecords: (c, q) => a.client.getRecords(c, q),
