@@ -1,8 +1,8 @@
 // Push channel client: a WebSocket that tells us *when* to sync, and carries our API requests while
 // it is up (see `api/tunnel.ts`). If it is down, nothing breaks; the periodic alarm still syncs, over HTTP.
 //
-// Chrome (116+) keeps an MV3 service worker alive while its WebSocket has
-// traffic at least every 30s, hence the 20s ping.
+// Browsers stop an idle background after 30 s, and the connection with it, unless something counts
+// as activity: see `PushOptions.keepAwake`.
 
 import { decodeCbor, encodeCbor } from '@/api/cbor';
 import { type Command, type RecordChange, type StateResponse, clientHeader } from '@/api/client';
@@ -38,7 +38,7 @@ export interface PushOptions {
   /**
    * Called every `awakeMs` while connected, to do something the browser counts as activity.
    * Firefox stops a background page 30 s after its last extension event or API call, whatever its
-   * WebSocket receives, and the connection with it.
+   * WebSocket receives. For Chrome, traffic counts too, but the server's keepalives come less often.
    */
   keepAwake?: () => void;
   awakeMs?: number;
@@ -88,7 +88,10 @@ export class PushChannel implements Tunnel {
   private nextId = 1;
   private readonly waiting = new Map<number, Waiting>();
   private readonly answerMs: number;
+  /** After this much silence we ping; the server's keepalives come sooner. */
   private readonly pingMs: number;
+  /** A connection that hears nothing for this long is presumed dead. */
+  private readonly silenceMs: number;
   private readonly checkMs: number;
   private readonly connectTimeoutMs: number;
   private readonly backoffMs: number[];
@@ -103,9 +106,10 @@ export class PushChannel implements Tunnel {
     private readonly handlers: PushHandlers,
     options: PushOptions = {},
   ) {
-    this.pingMs = options.pingMs ?? 25_000;
+    this.pingMs = options.pingMs ?? 50_000;
+    this.silenceMs = options.pingMs !== undefined ? options.pingMs * 2.5 : 70_000;
     this.answerMs = options.answerMs ?? 8_000;
-    this.checkMs = options.pingMs !== undefined ? options.pingMs : 26_000;
+    this.checkMs = options.pingMs !== undefined ? options.pingMs : 20_000;
     this.connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
     this.backoffMs = options.backoffMs ?? [1_000, 2_000, 5_000, 10_000, 30_000, 60_000];
     this.WS = options.WebSocketImpl ?? WebSocket;
@@ -128,7 +132,7 @@ export class PushChannel implements Tunnel {
 
   /** Heard from within about one keepalive: after the machine slept, the first request goes over HTTP. */
   get usable(): boolean {
-    return this.ready && this.connected && Date.now() - this.lastHeard < this.pingMs * 1.5;
+    return this.ready && this.connected && Date.now() - this.lastHeard < this.pingMs;
   }
 
   request(request: TunnelRequest): Promise<TunnelReply> {
@@ -156,11 +160,6 @@ export class PushChannel implements Tunnel {
       clearTimeout(w.timer);
       w.reject(lost());
     }
-  }
-
-  /** A connection that hears nothing for this long is presumed dead. */
-  private get silenceMs(): number {
-    return this.pingMs * 2.5;
   }
 
   start(): void {
@@ -316,7 +315,7 @@ export class PushChannel implements Tunnel {
     if (this.keepAwake) this.awakeTimer = setInterval(this.keepAwake, this.awakeMs);
     this.pingTimer = setInterval(() => {
       // A socket can look open long after its network path is gone (until
-      // TCP gives up); the server sends a 1-byte keepalive every 25s (and
+      // TCP gives up); the server sends a 1-byte keepalive every 45s (and
       // answers every ping on older servers), so silence means dead.
       const silent = Date.now() - this.lastHeard;
       if (silent > this.silenceMs) this.reconnectNow(true);

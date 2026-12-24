@@ -33,8 +33,6 @@ use crate::store::DeviceStore;
 use crate::tunnel::{self, Requests, Tunnel};
 
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
-/// Interval for opt-in one-way 1-byte server keepalives (under Chrome MV3's 30s limit).
-const SERVER_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(25);
 /// One-byte keepalive payload sent when the client opts into `keepalive: "server"`.
 const SERVER_KEEPALIVE_FRAME: &str = " ";
 /// Pings between checks that an open connection's device still exists, in
@@ -266,15 +264,13 @@ async fn session(
         return;
     }
 
+    let pings = state.settings.limits.push.push_ping_interval;
+    // One-way keepalives only have to stop proxies from dropping a silent connection, which many do
+    // after a minute: 45 s by default.
     let interval = if server_keepalive {
-        state
-            .settings
-            .limits
-            .push
-            .push_ping_interval
-            .min(SERVER_KEEPALIVE_INTERVAL)
+        pings * 3 / 2
     } else {
-        state.settings.limits.push.push_ping_interval
+        pings
     };
     let mut ping = tokio::time::interval(interval);
     ping.tick().await;

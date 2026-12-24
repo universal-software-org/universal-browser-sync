@@ -218,8 +218,9 @@ and then sends:
 
 Clients either send `{"type":"ping"}` (answered with `pong`) every 20 s, or opt
 into one-way server keepalives by sending `{"type":"auth","token":"…","keepalive":"server"}`,
-in which case the server sends a 1-byte `" "` text frame every 25 s (enough to
-keep a Chrome MV3 service worker alive) instead of WebSocket ping frames. Close
+in which case the server sends a 1-byte `" "` text frame every 45 s (enough for
+proxies that drop a connection after a minute of silence) instead of WebSocket ping
+frames; the extension keeps its background awake by itself. Close
 codes: 4401 unauthorized, 4403 revoked, 4421 moved, 4429 too many connections.
 
 ### Requests over the push channel

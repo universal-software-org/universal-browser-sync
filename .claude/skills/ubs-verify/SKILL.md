@@ -14,8 +14,10 @@ description: Check a change to universal-browser-sync's sync code against its ve
 | You changed | Run |
 |---|---|
 | `extension/src/sync/engine.ts`, cursors, restore or purge handling | A, B, C, D |
+| `extension/src/sync/{offers,together}.ts` (changes the push channel brings, uploads sent together) | B (offers), C |
+| `extension/src/background/push.ts`, `extension/src/api/tunnel.ts`, `crates/ubs-server/src/{push,tunnel}.rs` | C (`traffic`, `push`), D, E |
 | `extension/src/collections/bookmarks.ts`, `extension/src/lib/bookmark-store.ts` | A, B (bookmarks), C |
-| `extension/src/collections/{history,tabs}.ts`, `extension/src/lib/history-*.ts` | B (that collection), C |
+| `extension/src/collections/{history,tabs,tabs-delta}.ts`, `extension/src/lib/history-*.ts` | B (that collection), C |
 | `extension/src/background/sync.ts` (`checkFirst`, `uploadFirst`, forgetting, move and revocation handling) | B, C, E |
 | `extension/src/sync/{commands,files,send-queue,share-history,chunk-transfer,filename}.ts`, `extension/src/lib/{file-store,share-status,device-meta}.ts` | B (send-tab, files, share-history, parsers), C |
 | `extension/src/api/client.ts`, `extension/src/crypto`, `crates/ubs-wasm` | C (run `npm test` so the wasm rebuilds), D |
@@ -35,7 +37,7 @@ It verifies [docs/models/sync_model.qnt](docs/models/sync_model.qnt) in TLC:
 
 **B. Property tests on the real extension code** (from `extension/`, `export PATH="$HOME/.cargo/bin:$PATH"` first because the server builds with cargo):
 `npx vitest run property` (the default run count differs per file: 100 for most, 300 for parsers, 1000 for share-history; about a minute).
-The default is a smoke check: with the first-sync bookmark bug put back (`setFirstSync(false)` at the end of `applyStaged`), the default run passes and only `tests/bookmarks.test.ts` (check C) fails. Properties found three real extension bugs only at about 1500 runs, so after a change to the engine or a collection soak that file (about 10 minutes for 1500). More runs: `UBS_PROPERTY_RUNS=1500 npx vitest run tests/<name>.property.test.ts`. Files: bookmarks, files, history, parsers, send-tab, share-history, tabs. A failure prints a seed: replay with `UBS_PROPERTY_SEED=… npx vitest run tests/<file> -t "<test name>"` (the `-t` matters, the seed applies to one test). Bookmarks, files, history, parsers and send-tab also take `UBS_PROPERTY_PATH=…` to replay just the failing path; tabs and share-history do not read it.
+The default is a smoke check: with the first-sync bookmark bug put back (`setFirstSync(false)` at the end of `applyStaged`), the default run passes and only `tests/bookmarks.test.ts` (check C) fails. Properties found three real extension bugs only at about 1500 runs, so after a change to the engine or a collection soak that file (about 10 minutes for 1500). More runs: `UBS_PROPERTY_RUNS=1500 npx vitest run tests/<name>.property.test.ts`. Files: bookmarks, files, history, offers, parsers, send-tab, share-history, tabs. A failure prints a seed: replay with `UBS_PROPERTY_SEED=… npx vitest run tests/<file> -t "<test name>"` (the `-t` matters, the seed applies to one test). Bookmarks, files, history, parsers and send-tab also take `UBS_PROPERTY_PATH=…` to replay just the failing path; tabs and share-history do not read it.
 
 **C. Whole extension suite:** `npm test` in `extension/` (it rebuilds the wasm first; bare `npx vitest run` can test a stale one), plus `npx tsc --noEmit`, `npx biome check .` (formatting only: its linter is off) and `npm run lint` (oxlint).
 

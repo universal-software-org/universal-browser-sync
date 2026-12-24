@@ -834,7 +834,8 @@ export class Controller {
     }
     await initCrypto(); // pushUrl reads the token's cell
     // A phone's battery is worth more than sent tabs arriving at once: there the background may sleep.
-    const stayAwake = this.browserName === 'firefox' && !(await isAndroid());
+    // Chromium's stays up there too, as its connection alone keeps it awake.
+    const stayAwake = this.browserName !== 'firefox' || !(await isAndroid());
     const watched = await this.syncer.watched();
     // Nothing may wait between here and the new channel, or two calls could each open one.
     const url = pushUrl(account.serverUrl, account.deviceToken);
