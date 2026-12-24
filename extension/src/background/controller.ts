@@ -97,6 +97,8 @@ export class Controller {
   private readonly history = new ShareHistory(shareHistoryItem, waitingFilesItem);
   /** Commands the push channel or the server's state brought, for the next run to handle without asking. */
   private listed: Command[] | undefined;
+  /** There are more on the server than `listed` says. */
+  private askForCommands = false;
   private offer: OfferFlow | undefined;
   private joining:
     | { flow: JoinFlow; serverUrl: string; deviceName: string; replaceLocal: boolean; accepted: boolean }
@@ -732,6 +734,7 @@ export class Controller {
     if (!usedState) {
       await this.refreshDevices();
       // The state would have brought them; without a push channel, this is how send-tab commands arrive.
+      this.askForCommands = true;
       await this.processCommands();
     }
     await this.flushSendQueue();
@@ -860,6 +863,7 @@ export class Controller {
       },
       onCommand: (command) => {
         if (command) this.hold([command]);
+        else this.askForCommands = true;
         void this.processCommands();
       },
       onRevoked: () => void this.account.revoked(account.deviceToken),
@@ -902,12 +906,15 @@ export class Controller {
   private async processCommandsOnce(): Promise<void> {
     try {
       const { account, key, client } = await this.account.requireUnlocked();
-      const listed = this.listed;
+      const { listed, askForCommands } = this;
+      // An earlier run took what this one was for.
+      if (!listed && !askForCommands) return;
       this.listed = undefined;
+      this.askForCommands = false;
       await new CommandProcessor({
         api: {
           sendCommand: (target, payload) => client.sendCommand(target, payload),
-          commands: () => (listed ? Promise.resolve(listed) : client.commands()),
+          commands: async () => (listed && !askForCommands ? listed : client.commands()),
           ackCommand: (id) => client.ackCommand(id),
         },
         key,

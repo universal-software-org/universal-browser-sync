@@ -79,6 +79,7 @@ describe('on a mobile browser', () => {
     });
 
     asMobile();
+    Object.assign(controller, { askForCommands: true });
     await controller.processCommands();
     const tabs = await fakeBrowser.tabs.query({ url: 'https://example.com/sent' });
     expect(tabs).toEqual([expect.objectContaining({ active: true })]);
@@ -105,6 +106,7 @@ describe('on a mobile browser', () => {
       { blob: new Blob([data]), name: 'notes.txt', type: 'text/plain' },
     );
 
+    Object.assign(controller, { askForCommands: true });
     await controller.processCommands();
     await controller.receiveFiles();
     const [received] = await shareHistoryItem.getValue();

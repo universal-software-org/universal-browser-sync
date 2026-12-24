@@ -279,7 +279,6 @@ describe('requests', () => {
     const from = { deviceId: other.deviceId, deviceName: 'Other' };
     const send = (url: string) => sendTab(other.client, other.key, from, deviceId, { url, title: 'Sent' });
     await Promise.all([send('https://example.com/one'), send('https://example.com/two')]);
-    requests();
     const opened = async (url: string) => expect(await fakeBrowser.tabs.query({ url })).toHaveLength(1);
     await vi.waitFor(() => opened('https://example.com/one').then(() => opened('https://example.com/two')), 5_000);
     const made: string[] = [];
@@ -289,6 +288,31 @@ describe('requests', () => {
     }, 5_000);
     made.push(...(await quiet(requests)));
     expect(made.filter((r) => r.startsWith('ws GET'))).toEqual([]);
+  });
+
+  it('two tabs that arrive together are handled without asking for more', async () => {
+    const { login, deviceId } = await signedIn();
+    const other = await addDevice({ login });
+    const c = controller() as unknown as {
+      account: AccountManager;
+      hold(commands: Command[]): void;
+      processCommands(): Promise<void>;
+    };
+    vi.mocked(fakeBrowser.tabs.query).mockRestore();
+    const from = { deviceId: other.deviceId, deviceName: 'Other' };
+    for (const n of [1, 2]) {
+      await sendTab(other.client, other.key, from, deviceId, { url: `https://example.com/t${n}`, title: 'Sent' });
+    }
+    const { client } = await c.account.requireUnlocked();
+    const [first, second] = await client.commands();
+    const requests = countRequests();
+    c.hold([first!]);
+    void c.processCommands();
+    c.hold([second!]);
+    await c.processCommands();
+    expect(requests().filter((r) => r.includes('GET'))).toEqual([]);
+    for (const n of [1, 2]) expect(await fakeBrowser.tabs.query({ url: `https://example.com/t${n}` })).toHaveLength(1);
+    expect(await client.commands()).toEqual([]);
   });
 
   it('a tab whose news overtakes an older state answer is still opened', async () => {
