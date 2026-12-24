@@ -1,6 +1,9 @@
 use std::fmt::Write as _;
 
-use ubs_proto::{CollectionInfo, PushMessage, Record, RecordOrder, RecordUpload};
+use ubs_proto::{
+    CollectionInfo, MAX_INLINE_CHANGE, PushMessage, Record, RecordChange, RecordOrder, RecordPage,
+    RecordUpload,
+};
 use ubs_store_proto::StoreError;
 use uuid::Uuid;
 
@@ -143,14 +146,20 @@ impl RecordStore for SqliteStore {
             frozen,
             collection_last,
             replaced,
+            sync_epoch,
+            tombstones_purged_until,
+            restored_until,
         } = sqlx::query_as(
             "SELECT a.last_modified, a.used_bytes, a.quota_bytes, a.denied_collections,
-                    a.retention_days, a.max_file_bytes, a.frozen,
-                    (SELECT last_modified FROM collections WHERE account_id = $1 AND name = $2) AS collection_last,
+                    a.retention_days, a.max_file_bytes, a.frozen, a.sync_epoch,
+                    c.last_modified AS collection_last,
+                    coalesce(c.tombstones_purged_until, 0) AS tombstones_purged_until,
+                    coalesce(c.restored_until, 0) AS restored_until,
                     (SELECT coalesce(sum(length(payload) + $4), 0) FROM records
                      WHERE account_id = $1 AND collection = $2
                        AND id IN (SELECT value FROM json_each($3))) AS replaced
-             FROM accounts a WHERE a.id = $1",
+             FROM accounts a LEFT JOIN collections c ON c.account_id = a.id AND c.name = $2
+             WHERE a.id = $1",
         )
         .bind(account_id)
         .bind(collection)
@@ -187,6 +196,18 @@ impl RecordStore for SqliteStore {
         // them in.
         let first = rules::next_modified(now, account_last);
         let last = first + batch.len().max(1) as i64 - 1;
+        let change = inline(collection, first, &batch).map(|records| RecordChange {
+            collection: collection.to_owned(),
+            since: collection_last.unwrap_or(0),
+            page: RecordPage {
+                records,
+                last_modified: last,
+                tombstones_purged_until,
+                epoch: sync_epoch,
+                restored_until,
+                next: None,
+            },
+        });
         write_batch(
             &mut tx,
             BatchWrite {
@@ -203,7 +224,10 @@ impl RecordStore for SqliteStore {
         tx.commit().await?;
         Ok(Committed {
             value: last,
-            events: vec![changed(account_id, device_id, collection)],
+            events: vec![Event {
+                change: change.map(Box::new),
+                ..changed(account_id, device_id, collection)
+            }],
         })
     }
 
@@ -264,6 +288,9 @@ struct UploadContext {
     frozen: bool,
     collection_last: Option<i64>,
     replaced: i64,
+    sync_epoch: String,
+    tombstones_purged_until: i64,
+    restored_until: i64,
 }
 
 /// Every write of an upload, sent as one batch of statements: the account's
@@ -350,7 +377,25 @@ fn changed(account_id: Uuid, writer: Uuid, collection: &str) -> Event {
         message: PushMessage::Changed {
             collections: vec![collection.to_owned()],
         },
+        change: None,
     }
+}
+
+/// The records of a write small enough to send along with the news of it. Tabs never are: devices
+/// only read each other's when someone looks at them.
+fn inline(collection: &str, first: i64, batch: &[RecordUpload]) -> Option<Vec<Record>> {
+    let bytes: usize = batch.iter().map(|r| r.payload.len() + r.id.len()).sum();
+    if collection == ubs_proto::collections::TABS || bytes > MAX_INLINE_CHANGE {
+        return None;
+    }
+    let record = |(modified, r): (i64, &RecordUpload)| Record {
+        id: r.id.clone(),
+        modified,
+        schema: r.schema,
+        deleted: r.deleted,
+        payload: r.payload.clone(),
+    };
+    Some((first..).zip(batch).map(record).collect())
 }
 
 #[cfg(test)]

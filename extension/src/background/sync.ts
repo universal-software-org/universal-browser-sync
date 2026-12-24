@@ -53,6 +53,8 @@ import {
   whileNotSyncing,
 } from '@/sync/engine';
 
+import { Offers } from '@/sync/offers';
+
 import { type AccountManager, type BrowserName, NotUnlockedError } from './account';
 
 const PERIODIC_ALARM = 'ubs-periodic-sync';
@@ -118,6 +120,8 @@ export class Syncer {
   private fullSyncAgain = false;
   /** For the next full sync to use instead of asking. */
   private brought: BroughtState | undefined;
+  /** What the push channel said other devices wrote. */
+  readonly offers = new Offers();
   readonly historyGuard = new EchoGuard();
   private readonly historyTracker: HistoryTracker;
 
@@ -317,6 +321,14 @@ export class Syncer {
     return outcome;
   }
 
+  /** The collections whose changes on other devices matter here. Tabs are only published; pages that show them ask. */
+  async watched(): Promise<string[]> {
+    const settings = await collectionSettingsItem.getValue();
+    const names = ['history', 'bookmarks'] as const;
+    const held = await Promise.all(names.map((name) => hasPermission(name)));
+    return names.filter((name, i) => settings[name] && held[i]);
+  }
+
   /** The account's limits, fetched again once they are an hour old. */
   private async limits(client: SyncClient): Promise<AccountLimits> {
     const cached = await accountLimitsItem.getValue();
@@ -505,13 +517,17 @@ export class Syncer {
     // One failing collection must not stop the others (e.g. history blocking bookmarks).
     let failure: unknown;
     for (const c of collections) {
+      const offered = this.offers.take(c.name);
       try {
         const result = await engine.sync(c, {
+          offered,
           uploadFirst: options.uploadFirst || unchanged(c.name),
           stillWanted: () => stillSwitchedOn(c.name),
         });
         uploaded += result.uploaded;
       } catch (err) {
+        // Whichever sync comes next has to pull.
+        if (offered !== undefined) this.offers.announced(c.name);
         if (isRevoked(err) || isMoved(err) || isMoving(err)) throw err;
         if (isCollectionDenied(err)) {
           // The limits changed since they were fetched: fetch them again next sync, which

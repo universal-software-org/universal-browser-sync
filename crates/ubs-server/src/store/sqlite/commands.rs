@@ -73,6 +73,7 @@ impl CommandStore for SqliteStore {
                 target: Some(target),
                 exclude: None,
                 message: PushMessage::Command,
+                change: None,
             }],
         })
     }

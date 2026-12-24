@@ -21,6 +21,12 @@ export type RecordUpload = Omit<Schemas['RecordUpload'], 'payload' | 'ttl_secs'>
   ttl_secs: number | null;
 };
 export type RecordPage = Omit<Schemas['RecordPage'], 'records'> & { records: ServerRecord[] };
+/** A small write the push channel sent along (`RecordChange` in Rust): `page` is what a pull from `since` would get. */
+export interface RecordChange {
+  collection: string;
+  since: number;
+  page: RecordPage;
+}
 export type RecordQuery = NonNullable<paths['/v1/collections/{name}']['get']['parameters']['query']>;
 export type UploadResult = Schemas['UploadResult'];
 export type CollectionInfo = Schemas['CollectionInfo'];

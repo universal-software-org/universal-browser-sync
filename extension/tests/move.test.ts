@@ -51,6 +51,7 @@ describe('accounts that move to another cell', () => {
     const push = new PushChannel(b.client.pushUrl(), b.client.token!, {
       onReady: () => events.push('ready'),
       onChanged: () => undefined,
+      onRecords: () => undefined,
       onCommand: () => undefined,
       onRevoked: () => events.push('revoked'),
       onMoved: (cell) => events.push(`moved:${cell}`),

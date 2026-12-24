@@ -86,8 +86,8 @@ export class Controller {
   private readonly browse = new BrowseCache();
   private push: PushChannel | undefined;
   private changeTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Collections the push channel said changed, waiting for the debounce; empty means all. */
-  private changed: Set<string> | undefined;
+  /** The push channel said anything may have changed. */
+  private missedChanges = false;
   /** Files being sent, one after another. */
   private uploads: Promise<void> = Promise.resolve();
   /** Sends cancelled while `uploadFiles` may be at them: it stops, and leaves their history alone. */
@@ -133,6 +133,7 @@ export class Controller {
     browser.notifications?.onClicked.addListener((id) => void this.onNotificationClick(id));
     this.watchPowerAndWindows();
     browser.permissions.onRemoved.addListener((removed) => void this.onPermissionsRemoved(removed.permissions ?? []));
+    browser.permissions.onAdded.addListener(() => void this.refreshWatch());
     void this.refreshPush();
     void this.updateBadge();
     void devicesItem.getValue().then((d) => this.rebuildMenus(d));
@@ -153,6 +154,7 @@ export class Controller {
     if (next.history !== current.history || next.bookmarks !== current.bookmarks) {
       await collectionSettingsItem.setValue(next);
     }
+    await this.refreshWatch();
     if (current.history && !next.history) await this.syncer.forgetHistory();
     if (current.bookmarks && !next.bookmarks) await this.syncer.forgetBookmarks();
   }
@@ -377,6 +379,7 @@ export class Controller {
       setSettings: async ({ settings }) => {
         const previous = await collectionSettingsItem.getValue();
         await collectionSettingsItem.setValue(settings);
+        await this.refreshWatch();
         // Turning history back on re-queues local history that changed meanwhile.
         if (settings.history && !previous.history) await historyImportedItem.setValue(0);
         if (!settings.history && previous.history) await this.syncer.forgetHistory();
@@ -823,6 +826,7 @@ export class Controller {
     await initCrypto(); // pushUrl reads the token's cell
     // A phone's battery is worth more than sent tabs arriving at once: there the background may sleep.
     const stayAwake = this.browserName === 'firefox' && !(await isAndroid());
+    const watched = await this.syncer.watched();
     // Nothing may wait between here and the new channel, or two calls could each open one.
     const url = pushUrl(account.serverUrl, account.deviceToken);
     if (this.push?.url === url && this.push.token === account.deviceToken) return;
@@ -835,21 +839,13 @@ export class Controller {
         else setTimeout(() => void this.syncer.syncAll(), Math.random() * CATCH_UP_SPREAD_MS);
       },
       onChanged: (collections) => {
-        // Tabs are publish-only; BrowseCache fetches other devices' snapshots on demand.
-        const relevant = collections.filter((c) => c !== 'tabs');
-        if (collections.length > 0 && relevant.length === 0) return;
-        // Pull what the server said changed; an empty list means everything.
-        if (collections.length === 0) this.changed = new Set();
-        else if (this.changed === undefined || this.changed.size > 0) {
-          this.changed = new Set([...(this.changed ?? []), ...relevant]);
-        }
-        clearTimeout(this.changeTimer);
-        this.changeTimer = setTimeout(() => {
-          const names = this.changed;
-          this.changed = undefined;
-          if (!names || names.size === 0) void this.syncer.syncAll();
-          else void this.syncer.syncSome([...names]);
-        }, CHANGE_DEBOUNCE_MS);
+        if (collections.length === 0) this.missedChanges = true;
+        for (const c of collections) if (c !== 'tabs') this.syncer.offers.announced(c);
+        this.syncChanged();
+      },
+      onRecords: (change) => {
+        this.syncer.offers.add(change);
+        this.syncChanged();
       },
       onCommand: () => void this.processCommands(),
       onRevoked: () => void this.account.revoked(account.deviceToken),
@@ -857,7 +853,26 @@ export class Controller {
     };
     const keepAwake = stayAwake ? () => void browser.runtime.getPlatformInfo() : undefined;
     this.push = new PushChannel(url, account.deviceToken, handlers, { keepAwake });
+    this.push.watch(watched);
     this.push.start();
+  }
+
+  /** Reads what other devices wrote, a moment later as more may follow. */
+  private syncChanged(): void {
+    clearTimeout(this.changeTimer);
+    this.changeTimer = setTimeout(() => {
+      const all = this.missedChanges;
+      this.missedChanges = false;
+      // A sync that ran meanwhile took the news it needed.
+      const names = this.syncer.offers.names();
+      if (all) void this.syncer.syncAll();
+      else if (names.length > 0) void this.syncer.syncSome(names);
+    }, CHANGE_DEBOUNCE_MS);
+  }
+
+  /** Tells the push channel which collections sync here, after that changed. */
+  private async refreshWatch(): Promise<void> {
+    this.push?.watch(await this.syncer.watched());
   }
 
   /**

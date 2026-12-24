@@ -5,7 +5,7 @@
 // traffic at least every 30s, hence the 20s ping.
 
 import { decodeCbor, encodeCbor } from '@/api/cbor';
-import { type StateResponse, clientHeader } from '@/api/client';
+import { type RecordChange, type StateResponse, clientHeader } from '@/api/client';
 import type { Tunnel, TunnelReply, TunnelRequest } from '@/api/tunnel';
 
 export interface PushHandlers {
@@ -17,6 +17,8 @@ export interface PushHandlers {
   onReady(info: { afterDrop: boolean; state?: StateResponse }): void;
   /** An empty list means "sync everything". */
   onChanged(collections: string[]): void;
+  /** As `onChanged`, for one collection, with what was written. */
+  onRecords(change: RecordChange): void;
   onCommand(): void;
   onRevoked(): void;
   /** The account moved to this cell; the token needs it in front. */
@@ -56,6 +58,7 @@ interface ServerMessage {
 /** A binary message from the server (`TunnelMessage` in Rust). */
 type BinaryMessage =
   | { type: 'ready'; state: StateResponse | null }
+  | ({ type: 'records' } & RecordChange)
   | { type: 'reply'; id: number; status: number; body: Uint8Array };
 
 interface Waiting {
@@ -90,6 +93,7 @@ export class PushChannel implements Tunnel {
   private readonly WS: typeof WebSocket;
   private readonly keepAwake: (() => void) | undefined;
   private readonly awakeMs: number;
+  private watched: string[] | undefined;
 
   constructor(
     readonly url: string,
@@ -105,6 +109,14 @@ export class PushChannel implements Tunnel {
     this.WS = options.WebSocketImpl ?? WebSocket;
     this.keepAwake = options.keepAwake;
     this.awakeMs = options.awakeMs ?? 20_000;
+  }
+
+  /** Hear only about changes to these collections; until called, about all. */
+  watch(collections: string[]): void {
+    if (this.watched?.join() === collections.join()) return;
+    this.watched = collections;
+    // One still connecting sends the list along with its token.
+    if (this.ws?.readyState === this.WS.OPEN) this.ws.send(JSON.stringify({ type: 'watch', collections }));
   }
 
   /** Open, and the server has answered recently. */
@@ -199,7 +211,7 @@ export class PushChannel implements Tunnel {
     }, this.connectTimeoutMs);
     const client = clientHeader() ?? undefined;
     const auth = { type: 'auth', token: this.token, keepalive: 'server', requests: true, client };
-    ws.onopen = () => ws.send(JSON.stringify(auth));
+    ws.onopen = () => ws.send(JSON.stringify({ ...auth, watch: this.watched }));
     ws.onmessage = (event) => {
       if (this.ws !== ws) return;
       this.lastHeard = Date.now();
@@ -243,6 +255,9 @@ export class PushChannel implements Tunnel {
       case 'ready':
         this.ready = true;
         this.onReady(ws, msg.state ?? undefined);
+        break;
+      case 'records':
+        this.handlers.onRecords({ collection: msg.collection, since: msg.since, page: msg.page });
         break;
       case 'reply': {
         const waiting = this.waiting.get(msg.id);

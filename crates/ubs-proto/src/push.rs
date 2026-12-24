@@ -26,6 +26,8 @@ pub enum ClientMessage {
         #[serde(flatten)]
         options: PushOptions,
     },
+    /// Replaces [`PushOptions::watch`].
+    Watch { collections: Vec<String> },
     /// Keeps the connection (and a Chrome MV3 service worker) alive; answered with `Pong`.
     Ping,
 }
@@ -44,7 +46,24 @@ pub struct PushOptions {
     /// Stands in for the `X-UBS-Client` header of those requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
+    /// The collections it wants to hear about; without a list, all of them. [`ClientMessage::Watch`]
+    /// changes it later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<Vec<String>>,
 }
+
+/// A small write to a collection, sent along with the news of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecordChange {
+    pub collection: String,
+    /// The collection's last-modified time before the write. For a client that has read exactly up
+    /// to here, `page` is what a pull would get; any other has to pull.
+    pub since: crate::Timestamp,
+    pub page: crate::RecordPage,
+}
+
+/// The most payload bytes a [`RecordChange`] carries. Larger writes are only announced.
+pub const MAX_INLINE_CHANGE: usize = 16 * 1024;
 
 /// An API request sent over the push channel: a binary frame of CBOR. It is handled exactly as the
 /// same request over HTTP would be, for the device the channel belongs to.
@@ -73,6 +92,8 @@ pub enum TunnelMessage {
     Ready {
         state: Option<Box<crate::StateResponse>>,
     },
+    /// Replaces [`PushMessage::Changed`] for a small write.
+    Records(Box<RecordChange>),
     /// The answer to a [`TunnelRequest`]. Status 0: this one can't be handled here; ask over HTTP.
     Reply {
         id: u32,

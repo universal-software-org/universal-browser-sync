@@ -174,6 +174,7 @@ impl DeviceStore for SqliteStore {
                 target: Some(device_id),
                 exclude: None,
                 message: PushMessage::DeviceRevoked,
+                change: None,
             }],
         })
     }

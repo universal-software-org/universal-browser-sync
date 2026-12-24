@@ -279,6 +279,7 @@ async fn session(
     let mut ping = tokio::time::interval(interval);
     ping.tick().await;
     let mut pings = 0u32;
+    let mut watch = options.watch;
     // Requests being handled. They don't hold up events, and end with the connection.
     let mut answers = FuturesUnordered::new();
     let exit = loop {
@@ -288,13 +289,13 @@ async fn session(
                     answers.push(async move { requests.answer(&frame).await });
                     Ok(())
                 }
-                (incoming, _) => client_message(&mut socket, incoming).await,
+                (incoming, _) => client_message(&mut socket, incoming, &mut watch).await,
             },
             Some(answer) = answers.next() => match answer {
                 Some(answer) => socket.send(answer).await.map_err(|_| Exit::Silent),
                 None => Ok(()),
             },
-            event = sub.rx.recv() => hub_event(&mut socket, event, auth.device_id).await,
+            event = sub.rx.recv() => hub_event(&mut socket, event, auth.device_id, watch.as_ref(), requests.is_some()).await,
             _ = ping.tick() => {
                 pings += 1;
                 heartbeat(&state, &mut socket, auth.device_id, pings, server_keepalive).await
@@ -334,33 +335,56 @@ enum Exit {
     Gone,
 }
 
-/// A message from the client: only `Ping` is answered.
+/// A text message from the client: only `Ping` is answered.
 async fn client_message(
     socket: &mut WebSocket,
     incoming: Option<Result<Message, axum::Error>>,
+    watch: &mut Option<Vec<String>>,
 ) -> Result<(), Exit> {
     match incoming {
-        Some(Ok(Message::Text(text))) => {
-            if matches!(serde_json::from_str(&text), Ok(ClientMessage::Ping))
-                && socket.send(json(&PushMessage::Pong)).await.is_err()
-            {
-                return Err(Exit::Silent);
+        Some(Ok(Message::Text(text))) => match serde_json::from_str(&text) {
+            Ok(ClientMessage::Ping) => socket
+                .send(json(&PushMessage::Pong))
+                .await
+                .map_err(|_| Exit::Silent),
+            Ok(ClientMessage::Watch { collections }) => {
+                *watch = Some(collections);
+                Ok(())
             }
-            Ok(())
-        }
+            _ => Ok(()),
+        },
         Some(Ok(Message::Close(_))) | None | Some(Err(_)) => Err(Exit::Silent),
         Some(Ok(_)) => Ok(()),
     }
 }
 
+/// Whether the client wants to hear of `message`: any but a change to collections it doesn't watch.
+fn wanted(message: &PushMessage, watch: Option<&Vec<String>>) -> bool {
+    match (message, watch) {
+        (PushMessage::Changed { collections }, Some(watch)) => {
+            collections.is_empty() || collections.iter().any(|c| watch.contains(c))
+        }
+        _ => true,
+    }
+}
+
 /// An event from the hub: forwarded if it is for this device; a lagging receiver is told to sync everything.
+/// `binary`: the client takes [`TunnelMessage`]s, so small changes come with their records.
 async fn hub_event(
     socket: &mut WebSocket,
     event: Result<std::sync::Arc<Event>, broadcast::error::RecvError>,
     device_id: Uuid,
+    watch: Option<&Vec<String>>,
+    binary: bool,
 ) -> Result<(), Exit> {
     let message = match event {
-        Ok(event) if event.is_for(device_id) => event.message.clone(),
+        Ok(event) if event.is_for(device_id) && wanted(&event.message, watch) => {
+            let change = event.change.clone().filter(|_| binary);
+            if let Some(records) = change.and_then(|c| tunnel::encode(&TunnelMessage::Records(c))) {
+                return socket.send(records).await.map_err(|_| Exit::Silent);
+            }
+            event.message.clone()
+        }
         Ok(_) => return Ok(()),
         Err(broadcast::error::RecvError::Lagged(_)) => PushMessage::Changed {
             collections: vec![],

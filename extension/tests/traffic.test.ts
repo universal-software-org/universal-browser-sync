@@ -5,6 +5,7 @@ import { fakeBrowser } from 'wxt/testing/fake-browser';
 
 import { Controller } from '@/background/controller';
 import { PushChannel } from '@/background/push';
+import { encodeJson } from '@/lib/bytes';
 import { accountItem } from '@/lib/page-state';
 import { collectionSettingsItem } from '@/lib/storage';
 import { sendTab } from '@/sync/commands';
@@ -140,5 +141,46 @@ describe('requests', () => {
     expect((await syncer.syncSome(['tabs'], { uploadFirst: true })).error).toBeUndefined();
     expect(requests()).toEqual(['POST /v1/collections/tabs']);
     expect(await uploaded()).toBeGreaterThan(after);
+  });
+
+  it('a small change on another device is applied without a request', async () => {
+    const { login } = await signedIn();
+    const added = vi.fn(async () => undefined);
+    const event = { addListener: () => undefined };
+    fake.history = {
+      onVisited: event,
+      onVisitRemoved: event,
+      search: async () => [],
+      getVisits: async () => [],
+      addUrl: added,
+      deleteUrl: async () => undefined,
+    };
+    vi.spyOn(fakeBrowser.permissions, 'contains').mockResolvedValue(true as never);
+    await collectionSettingsItem.setValue({ tabs: true, history: true, bookmarks: false });
+    const other = await addDevice({ login });
+    const keys = other.key.collection('history');
+    const visit = (url: string) => {
+      const id = keys.recordId(url);
+      const data = { url, title: '', visits: [Date.now()] };
+      return { id, schema: 1, deleted: false, payload: keys.encrypt(id, 1, encodeJson(data)), ttl_secs: null };
+    };
+    await other.client.uploadRecords('history', [visit('https://first.example/')]);
+    const requests = countRequests();
+    controller().start();
+    await quiet(requests);
+    expect(added).toHaveBeenCalledTimes(1);
+
+    await other.client.uploadRecords('history', [visit('https://second.example/')]);
+    requests();
+    await vi.waitFor(() => expect(added).toHaveBeenCalledTimes(2), 5_000);
+    expect(await quiet(requests)).toEqual([]);
+
+    // Tabs aren't read until someone looks at them: not even the news of them comes.
+    const heard = vi.spyOn(PushChannel.prototype as unknown as { onMessage(): void }, 'onMessage');
+    await other.client.uploadRecords('tabs', [{ ...visit('https://t.example/'), id: other.deviceId }]);
+    requests();
+    expect(await quiet(requests, 1_500)).toEqual([]);
+    expect(heard).not.toHaveBeenCalled();
+    keys.free();
   });
 });

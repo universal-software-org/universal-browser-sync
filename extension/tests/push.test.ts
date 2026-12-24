@@ -19,6 +19,7 @@ function recorder() {
   const handlers: PushHandlers = {
     onReady: ({ afterDrop }) => push(afterDrop ? 'ready:after-drop' : 'ready'),
     onChanged: (c) => push(`changed:${c.join(',')}`),
+    onRecords: () => undefined,
     onCommand: () => push('command'),
     onRevoked: () => push('revoked'),
     onMoved: (cell) => push(`moved:${cell}`),

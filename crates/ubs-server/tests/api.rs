@@ -310,6 +310,7 @@ scenarios!(
     push_targets_devices,
     push_channel_carries_requests,
     push_channel_requests_obey_the_rules,
+    small_changes_come_with_their_records,
     push_revocation,
     recovery,
     change_passphrase,
@@ -2746,6 +2747,83 @@ async fn push_channel_requests_obey_the_rules(dbs: &Databases) {
         401
     );
     drop(b);
+}
+
+async fn small_changes_come_with_their_records(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
+    let a = srv.signup("inline@example.com").await;
+    let b = srv.login("inline@example.com").await;
+    let (mut wb, _) = tunnel(&b, None).await;
+    let mut plain = push_channel(&srv.login("inline@example.com").await).await;
+    let watch = |collections: &[&str]| ClientMessage::Watch {
+        collections: collections.iter().map(|c| c.to_string()).collect(),
+    };
+    send_json(&mut wb, &watch(&["history", "bookmarks"])).await;
+    // Answered in order, so the watch has been read.
+    ask(&mut wb, tunnel_request(1, "GET", "/v1/info")).await;
+    let record = |id: &str, size: usize, deleted| RecordUpload {
+        id: id.into(),
+        schema: 1,
+        deleted,
+        payload: vec![7; size],
+        ttl_secs: None,
+    };
+
+    let mut since = 0;
+    for batch in [
+        vec![record("x", 10, false), record("y", 20, false)],
+        vec![record("x", 0, true)],
+    ] {
+        let written = a
+            .client
+            .upload_records("history", &batch, None)
+            .await
+            .unwrap();
+        // Exactly the page a device that had read up to `since` would pull.
+        let query = RecordQuery {
+            since,
+            ..Default::default()
+        };
+        let pulled = b.client.get_records("history", &query).await.unwrap();
+        match next_tunnelled(&mut wb).await {
+            Some(TunnelMessage::Records(change)) => {
+                assert_eq!(change.collection, "history");
+                assert_eq!(change.since, since);
+                assert_eq!(change.page, pulled);
+            }
+            other => panic!("expected the records, got {other:?}"),
+        }
+        assert!(matches!(
+            next_push(&mut plain).await,
+            Some(PushMessage::Changed { .. })
+        ));
+        since = written.modified;
+    }
+
+    // Too large to send along: only announced. Tabs aren't watched, so nothing is said.
+    a.client
+        .upload_records("tabs", &[record("t", 10, false)], None)
+        .await
+        .unwrap();
+    a.client
+        .upload_records("history", &[record("z", 17 * 1024, false)], None)
+        .await
+        .unwrap();
+    let told = next_push(&mut wb).await;
+    assert_eq!(
+        told,
+        Some(PushMessage::Changed {
+            collections: vec!["history".into()]
+        })
+    );
+    // Watching nothing hears nothing.
+    send_json(&mut wb, &watch(&[])).await;
+    ask(&mut wb, tunnel_request(2, "GET", "/v1/info")).await;
+    a.client
+        .upload_records("history", &[record("w", 10, false)], None)
+        .await
+        .unwrap();
+    assert_silent(&mut wb).await;
 }
 
 async fn push_revocation(dbs: &Databases) {

@@ -24,7 +24,14 @@
 // A pull trusts the server only so far: pages larger than asked for, more
 // restarts than a restore explains, or a feed that never ends stop the sync
 // with an error rather than letting a hostile server keep the device busy.
-import { ApiError, type RecordPage, type RecordQuery, type RecordUpload, type UploadResult } from '@/api/client';
+import {
+  ApiError,
+  type RecordChange,
+  type RecordPage,
+  type RecordQuery,
+  type RecordUpload,
+  type UploadResult,
+} from '@/api/client';
 import type { AccountKey, CollectionKeys } from '@/crypto';
 import { KeyedSerial, Serial } from '@/lib/serial';
 import { decodeJson, encodeJson } from '@/lib/bytes';
@@ -63,6 +70,11 @@ export interface SyncOptions {
    * For syncs after a local change; remote changes need a pull anyway.
    */
   uploadFirst?: boolean;
+  /**
+   * Another device wrote, so this sync pulls first whatever `uploadFirst` says. The change itself, if
+   * the push channel brought it along, takes the place of the pull if it starts where our cursor is.
+   */
+  offered?: RecordChange | null;
 }
 
 export interface Incoming {
@@ -189,7 +201,8 @@ export class SyncEngine {
         await this.push(collection, keys, cursor, result, false);
         return result;
       }
-      const cursor = options.uploadFirst ? await this.cursors.get(collection.name) : undefined;
+      const cursor =
+        options.uploadFirst && options.offered === undefined ? await this.cursors.get(collection.name) : undefined;
       if (cursor?.complete) {
         try {
           await this.push(collection, keys, cursor, result);
@@ -199,8 +212,10 @@ export class SyncEngine {
           result.conflicts += 1;
         }
       }
+      let { offered } = options;
       for (;;) {
-        const cursor = await this.pull(collection, keys, result);
+        const cursor = await this.pull(collection, keys, result, offered);
+        offered = undefined;
         try {
           await this.push(collection, keys, cursor, result);
           return result;
@@ -215,8 +230,17 @@ export class SyncEngine {
     }
   }
 
-  private async pull(collection: Collection, keys: CollectionKeys, result: SyncResult): Promise<Cursor> {
+  private async pull(
+    collection: Collection,
+    keys: CollectionKeys,
+    result: SyncResult,
+    offered?: RecordChange | null,
+  ): Promise<Cursor> {
     let cursor = (await this.cursors.get(collection.name)) ?? FROM_START;
+    // In one epoch timestamps only grow, so where a complete cursor stands says all of what was read.
+    const known = offered && cursorPhase(cursor) === 'complete' && cursor.epoch === offered.page.epoch;
+    if (known && cursor.lastModified >= offered.page.last_modified) return cursor;
+    let brought = known && cursor.lastModified === offered.since ? offered.page : undefined;
     // The IDs seen so far live only in memory, so an interrupted full pull restarts.
     if (cursorPhase(cursor) === 'fresh') cursor = startingOver(cursor, cursor.epoch);
     const live = new Set<string>();
@@ -226,11 +250,14 @@ export class SyncEngine {
     for (;;) {
       if (++pages > this.maxPages) throw new Error(`${collection.name}: server sent more than ${this.maxPages} pages`);
       if (cursor.since === 0 && cursor.afterId === undefined) await collection.discardIncoming?.();
-      const page = await this.api.getRecords(collection.name, {
-        since: cursor.since,
-        after_id: cursor.afterId,
-        limit: this.pageSize,
-      });
+      const page =
+        brought ??
+        (await this.api.getRecords(collection.name, {
+          since: cursor.since,
+          after_id: cursor.afterId,
+          limit: this.pageSize,
+        }));
+      brought = undefined;
       if (page.records.length > this.pageSize) {
         throw new Error(`${collection.name}: server sent more records than asked for`);
       }

@@ -230,6 +230,17 @@ stands in for the `X-UBS-Client` header. The messages are binary frames of CBOR:
   0 means the channel can't carry this one, so ask over HTTP: an answer over
   256 KiB, `/v1/blobs/`, or a path outside `/v1/`.
 
+On this channel a small write (up to 16 KiB of payload, never tabs) comes with
+its records instead of `changed`: `{type: "records", collection, since, page}`.
+`since` is the collection's last-modified time before the write, and `page` what
+`GET /collections/{name}?since=<since>` would answer. A device that has read
+exactly up to `since`, in the same epoch, uses it as that answer. Several join
+into one if each starts where the one before ended. Any other device has to pull.
+
+`"watch":["history","bookmarks"]` in the first message limits `changed` and
+`records` to those collections; `{"type":"watch","collections":[…]}` changes the
+list later.
+
 A request without an answer when the connection ends may or may not have been
 carried out, as over HTTP. The extension asks a read again over HTTP; a write
 fails, and the next sync sorts it out.
