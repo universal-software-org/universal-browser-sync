@@ -78,6 +78,8 @@ pub struct Limits {
     pub max_record_bytes: usize,
     pub default_page_size: u32,
     pub max_page_size: u32,
+    /// Approximate byte budget for one page of records (always at least one record).
+    pub max_page_bytes: usize,
     pub max_command_bytes: usize,
     /// Time a client gets to send a request's headers. hyper also counts the
     /// idle wait between requests on a kept-alive connection against it, so it
@@ -102,6 +104,7 @@ impl Default for Limits {
             max_record_bytes: 256 * 1024,
             default_page_size: 1000,
             max_page_size: 5000,
+            max_page_bytes: 16 * 1024 * 1024,
             max_command_bytes: 16 * 1024,
             request_header_timeout: std::time::Duration::from_secs(300),
             request_body_idle_timeout: std::time::Duration::from_secs(30),

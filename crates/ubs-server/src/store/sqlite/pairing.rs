@@ -53,40 +53,50 @@ impl PairingStore for SqliteStore {
         meta: &[u8],
     ) -> ApiResult<PairingJoined> {
         let now = now_ms();
-        let joined: Option<(Vec<u8>,)> = sqlx::query_as(
-            "UPDATE pairing_channels SET new_public_key_hash = $3, token_hash = $4, new_meta = $5
-             WHERE id = $1 AND join_hash = $2 AND expires_at > $6 AND new_public_key_hash IS NULL
-             RETURNING existing_meta",
+        let mut tx = self.write().await?;
+        // Check channel + join_hash before checking token_in_use so unauthenticated callers
+        // cannot probe whether an arbitrary token hash is registered.
+        let channel: Option<(Vec<u8>, bool)> = sqlx::query_as(
+            "SELECT existing_meta, new_public_key_hash IS NOT NULL FROM pairing_channels
+             WHERE id = $1 AND join_hash = $2 AND expires_at > $3",
         )
         .bind(id)
         .bind(join_hash)
+        .bind(now)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((existing_meta, already_joined)) = channel else {
+            return Err(ApiError::Store(StoreError::NotFound));
+        };
+        if already_joined {
+            return Err(ApiError::Conflict(
+                "already_joined",
+                "another device already joined this pairing".into(),
+            ));
+        }
+        let in_use: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM devices WHERE token_hash = $1)")
+                .bind(token_hash)
+                .fetch_one(&mut *tx)
+                .await?;
+        if in_use {
+            return Err(ApiError::Conflict(
+                "token_in_use",
+                "this device token is already in use".into(),
+            ));
+        }
+        sqlx::query(
+            "UPDATE pairing_channels SET new_public_key_hash = $2, token_hash = $3, new_meta = $4
+             WHERE id = $1",
+        )
+        .bind(id)
         .bind(public_key_hash)
         .bind(token_hash)
         .bind(meta)
-        .bind(now)
-        .fetch_optional(&self.writer)
+        .execute(&mut *tx)
         .await?;
-        if let Some((existing_meta,)) = joined {
-            return Ok(PairingJoined { existing_meta });
-        }
-        // Only someone holding the code learns that another device got there first.
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pairing_channels
-                            WHERE id = $1 AND join_hash = $2 AND expires_at > $3)",
-        )
-        .bind(id)
-        .bind(join_hash)
-        .bind(now)
-        .fetch_one(&self.reader)
-        .await?;
-        Err(if exists {
-            ApiError::Conflict(
-                "already_joined",
-                "another device already joined this pairing".into(),
-            )
-        } else {
-            ApiError::Store(StoreError::NotFound)
-        })
+        tx.commit().await?;
+        Ok(PairingJoined { existing_meta })
     }
 
     // Respond and reveal are idempotent: a retry after a lost response must not end the pairing.

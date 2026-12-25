@@ -298,6 +298,9 @@ pub struct RecordRead {
     pub restored_until: i64,
     pub epoch: String,
     pub records: Vec<ubs_proto::Record>,
+    /// True when the page stopped early due to the byte budget (`max_bytes`).
+    #[serde(default)]
+    pub has_more: bool,
 }
 
 /// How long a file waits on the server, unfinished and finished.
@@ -422,7 +425,11 @@ pub mod call {
             verified_hash: String,
             #[serde(with = "serde_bytes")] token_hash: Vec<u8>,
         } -> Uuid;
-        DeleteAccount = "delete_account" { account_id: Uuid } -> ();
+        DeleteAccount = "delete_account" {
+            account_id: Uuid,
+            device_id: Uuid,
+            verified_hash: String,
+        } -> ();
         AccountKeys = "account_keys" { account_id: Uuid } -> ubs_proto::AccountKeys;
         /// Used bytes and the limits the account has, its own on top of the store's defaults.
         Usage = "usage" { account_id: Uuid } -> (i64, DefaultLimits);
@@ -430,6 +437,7 @@ pub mod call {
         /// With `revoke_others`, revokes every device but `current`.
         ChangePassphrase = "change_passphrase" {
             account_id: Uuid,
+            verified_hash: String,
             auth_hash: String,
             new: ubs_proto::NewPassphrase,
             current: Uuid,
@@ -469,7 +477,8 @@ pub mod call {
         // ---- records ----
         ListCollections = "list_collections" { account_id: Uuid } -> Vec<ubs_proto::CollectionInfo>;
         /// The collection's timestamps and up to `fetch` records after the
-        /// cursor in `order`, from one snapshot.
+        /// cursor in `order`, from one snapshot, stopping early past `max_bytes`
+        /// (after at least one record).
         ReadRecords = "read_records" {
             account_id: Uuid,
             collection: String,
@@ -477,6 +486,7 @@ pub mod call {
             after_id: Option<String>,
             order: ubs_proto::RecordOrder,
             fetch: i64,
+            max_bytes: i64,
         } -> RecordRead;
         /// Upserts the batch under one new timestamp, which it answers.
         UploadRecords = "upload_records" { account_id: Uuid, device_id: Uuid, uploads: Vec<CollectionUpload> } -> Vec<i64>;

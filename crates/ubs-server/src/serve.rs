@@ -21,6 +21,36 @@ use tower::ServiceExt;
 /// Push channels never finish on their own; clients reconnect elsewhere.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 const HEALTH_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+/// Waits up to `timeout` for enough initial bytes to identify HTTP/1 vs HTTP/2
+/// without consuming them, closing silent or stalled connections before hyper's
+/// auto-detector can block indefinitely.
+async fn wait_for_preface(stream: &TcpStream, timeout: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut buf = [0u8; 24];
+    let mut prev = 0;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        match tokio::time::timeout(remaining, stream.peek(&mut buf)).await {
+            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return false,
+            Ok(Ok(n)) => {
+                // Not an HTTP/2 preface: HTTP/1's own header_read_timeout takes over.
+                if !H2_PREFACE.starts_with(&buf[..n]) || n >= H2_PREFACE.len() {
+                    return true;
+                }
+                // Partial HTTP/2 preface: wait briefly before peeking again so we don't busy-spin.
+                if n == prev {
+                    tokio::time::sleep(Duration::from_millis(10).min(remaining)).await;
+                }
+                prev = n;
+            }
+        }
+    }
+}
 
 /// Serves `router` on `listener` until `shutdown` resolves. A client gets
 /// `header_timeout` to send each request's headers, including the idle wait
@@ -43,7 +73,9 @@ pub async fn serve(
     builder
         .http2()
         .timer(TokioTimer::new())
-        .enable_connect_protocol();
+        .enable_connect_protocol()
+        .keep_alive_interval((header_timeout / 2).max(Duration::from_secs(1)))
+        .keep_alive_timeout(Duration::from_secs(20).min(header_timeout));
     let graceful = GracefulShutdown::new();
     let mut shutdown = std::pin::pin!(shutdown);
     loop {
@@ -61,16 +93,20 @@ pub async fn serve(
         };
         let _ = stream.set_nodelay(true);
         let router = router.clone();
-        let service = hyper::service::service_fn(move |mut req: Request<Incoming>| {
-            req.extensions_mut().insert(ConnectInfo(peer));
-            router.clone().oneshot(req)
-        });
-        let conn = builder
-            .serve_connection_with_upgrades(TokioIo::new(stream), service)
-            .into_owned();
-        let conn = graceful.watch(conn);
+        let builder = builder.clone();
+        let watcher = graceful.watcher();
         tokio::spawn(async move {
-            let _ = conn.await;
+            if !wait_for_preface(&stream, header_timeout).await {
+                return;
+            }
+            let service = hyper::service::service_fn(move |mut req: Request<Incoming>| {
+                req.extensions_mut().insert(ConnectInfo(peer));
+                router.clone().oneshot(req)
+            });
+            let conn = builder
+                .serve_connection_with_upgrades(TokioIo::new(stream), service)
+                .into_owned();
+            let _ = watcher.watch(conn).await;
         });
     }
     drop(listener);
@@ -114,4 +150,37 @@ pub async fn check_health(mut bind: SocketAddr) -> anyhow::Result<()> {
         "unhealthy: {status}: {body}"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn silent_connections_time_out() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let _ = serve(
+                listener,
+                Router::new(),
+                Duration::from_millis(150),
+                async move {
+                    let _ = rx.await;
+                },
+            )
+            .await;
+        });
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let mut buf = [0u8; 16];
+        let closed = tokio::time::timeout(Duration::from_millis(600), stream.read(&mut buf)).await;
+        let _ = tx.send(());
+        let _ = server.await;
+        assert!(
+            matches!(closed, Ok(Ok(0))),
+            "silent connection was not closed in time: {closed:?}"
+        );
+    }
 }

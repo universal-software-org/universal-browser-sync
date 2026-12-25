@@ -11,6 +11,7 @@ import { channelCell, joinToken } from '@/lib/cell';
 import type { DeviceMetaData } from '@/lib/device-meta';
 import { pairingLink } from '@/lib/pairing-link';
 import { type OfferMetaData, openOfferMeta, openPairingMeta, sealPairingMeta } from '@/lib/pairing-meta';
+import { normalizeServerUrl } from '@/lib/server-url';
 
 /** Wrong numbers allowed before the offer is withdrawn. */
 export const SAS_TRIES = 3;
@@ -165,6 +166,7 @@ export class JoinFlow {
   ) {}
 
   static async join(serverUrl: string, code: string, device: DeviceMetaData): Promise<JoinFlow> {
+    const normalizedServer = normalizeServerUrl(serverUrl);
     await initCrypto();
     let pairingCode: PairingCode;
     try {
@@ -174,7 +176,7 @@ export class JoinFlow {
     }
     const keypair = PairingKeypair.generate();
     try {
-      const client = new SyncClient(serverUrl);
+      const client = new SyncClient(normalizedServer);
       // Same shape as the tokens the server makes: the cell that opened the channel, then 32 random
       // bytes in base64url. Only the secret after the cell is hashed.
       const cell = channelCell(pairingCode.channelId());

@@ -81,6 +81,11 @@ export class HistoryQueueKey implements QueueSealer {
     this.session = undefined;
   }
 
+  /** Drops the in-memory ephemeral session key (called on sign-out). */
+  reset(): void {
+    this.session = undefined;
+  }
+
   async seal(plaintext: Uint8Array): Promise<SealedEntry | null> {
     this.session ??= this.startSession();
     const session = await this.session;

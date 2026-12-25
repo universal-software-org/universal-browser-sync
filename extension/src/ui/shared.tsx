@@ -12,6 +12,7 @@ import { handOverFiles } from '@/lib/file-handover';
 import { send } from '@/lib/messages';
 import { type ShareEntry, accountLimitsItem, devicesItem, shareHistoryItem } from '@/lib/page-state';
 import { canCancel, canDiscard, canRetry } from '@/lib/share-status';
+import { sanitizeFilename } from '@/sync/filename';
 import { useAsync, useBusy, useStorageItem } from '@/ui/hooks';
 import { PageLink } from '@/ui/page-link';
 import { fileLimit, formatSize } from '@/ui/size';
@@ -260,7 +261,8 @@ function SaveFile({ entry }: { entry: ShareEntry }) {
   useEffect(() => {
     let made: string | undefined;
     let live = true;
-    void inboxFile(entry.id, entry.chunks!, entry.mime ?? '').then(
+    // Always force an inert MIME type so opening the blob URL in a tab never renders HTML/SVG in the extension origin.
+    void inboxFile(entry.id, entry.chunks!, 'application/octet-stream').then(
       (blob) => {
         made = blob ? URL.createObjectURL(blob) : undefined;
         if (live) setUrl(made ?? null);
@@ -278,7 +280,7 @@ function SaveFile({ entry }: { entry: ShareEntry }) {
     <a
       class={entry.status === 'saved' ? 'button' : 'button primary'}
       href={url}
-      download={entry.title}
+      download={sanitizeFilename(entry.title)}
       onClick={() => void send('fileSaved', { id: entry.id })}
     >
       {entry.status === 'saved' ? 'Save again' : 'Save'}

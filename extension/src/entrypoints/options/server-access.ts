@@ -1,6 +1,7 @@
 import { browser } from 'wxt/browser';
 
 import type { OptionalPermission } from '@/lib/optional-permissions';
+import { normalizeServerUrl } from '@/lib/server-url';
 
 export const DEFAULT_SERVER = import.meta.env.DEV ? 'http://localhost:8080' : '';
 
@@ -13,7 +14,7 @@ export async function requestServerAccess(
   serverUrl: string,
   permissions: readonly OptionalPermission[] = [],
 ): Promise<true> {
-  const url = new URL(serverUrl);
+  const url = new URL(normalizeServerUrl(serverUrl));
   // Match patterns ignore the port.
   const origins = [`${url.protocol}//${url.hostname}/*`];
   // No `contains` check first: awaiting anything before `request` makes Firefox

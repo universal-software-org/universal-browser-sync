@@ -11,8 +11,10 @@ const MAX_NAME = 120;
  * Windows drops), no reserved device names, and not too long, keeping the extension.
  */
 export function sanitizeFilename(name: string): string {
-  // A name with a path keeps its last part.
+  // A name with a path keeps its last part. Strip Unicode format/bidi characters (e.g. U+202E)
+  // that can disguise file extensions.
   let clean = (name.split(/[/\\]/).pop() ?? '')
+    .replace(/\p{Cf}/gu, '')
     .replace(UNSAFE_CHARS, '_')
     .replace(/^[.\s]+/, '')
     .replace(/[.\s]+$/, '');

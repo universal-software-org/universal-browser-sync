@@ -143,6 +143,7 @@ async fn main() -> anyhow::Result<()> {
     let file = &SessionFile(cli.session);
     match cli.command {
         Command::Signup { server, login } => {
+            run::check_server_url(&server)?;
             let passphrase = secret("UBS_PASSPHRASE", "Passphrase")?;
             let (session, recovery) =
                 Session::signup(Client::new(&server), &login, &passphrase, device()).await?;
@@ -150,12 +151,14 @@ async fn main() -> anyhow::Result<()> {
             file.save(&server, &session)?;
         }
         Command::Login { server, login } => {
+            run::check_server_url(&server)?;
             let passphrase = secret("UBS_PASSPHRASE", "Passphrase")?;
             let session =
                 Session::login(Client::new(&server), &login, &passphrase, device()).await?;
             file.save(&server, &session)?;
         }
         Command::Recover { server, login } => {
+            run::check_server_url(&server)?;
             let recovery_key = secret("UBS_RECOVERY_KEY", "Recovery key")?;
             let passphrase = secret("UBS_PASSPHRASE", "New passphrase")?;
             let session = Session::recover(

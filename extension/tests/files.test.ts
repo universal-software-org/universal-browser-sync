@@ -546,6 +546,7 @@ describe('sanitizeFilename', () => {
     ['.bashrc', 'bashrc'],
     ['name. ', 'name'],
     ['a\u0000b\nc.txt', 'a_b_c.txt'],
+    ['report_\u202efdp.exe', 'report_fdp.exe'],
     ['CON', '_CON'],
     ['nul.txt', '_nul.txt'],
     ['...', 'file'],

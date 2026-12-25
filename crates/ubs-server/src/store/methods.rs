@@ -104,12 +104,17 @@ methods! {
             verified_hash: &str,
             token_hash: &[u8]
         ) -> Uuid;
-        write delete_account = DeleteAccount(account_id: Uuid) -> ();
+        write delete_account = DeleteAccount(
+            account_id: Uuid,
+            device_id: Uuid,
+            verified_hash: &str
+        ) -> ();
         read account_keys = AccountKeys(account_id: Uuid) -> AccountKeys;
         read usage = Usage(account_id: Uuid) -> (i64, DefaultLimits);
         read auth_hash = AuthHash(account_id: Uuid) -> String;
         write change_passphrase = ChangePassphrase(
             account_id: Uuid,
+            verified_hash: &str,
             auth_hash: &str,
             new: &NewPassphrase,
             current: Uuid,
@@ -142,7 +147,8 @@ methods! {
             since: i64,
             after_id: Option<&str>,
             order: RecordOrder,
-            fetch: i64
+            fetch: i64,
+            max_bytes: i64
         ) -> RecordRead;
         write upload_records = UploadRecords(
             account_id: Uuid,

@@ -406,7 +406,7 @@ export class SyncClient {
   /** Every collection's last-modified time, in one request. */
   /** Everything a full sync asks before it moves records. `known`: the `identity_tag` of the last state taken over. */
   state(known?: string | null): Promise<StateResponse> {
-    return this.cbor(known ? `/state?known=${known}` : '/state', {}, MAX_COMMANDS_BYTES);
+    return this.cbor(known ? `/state?known=${encodeURIComponent(known)}` : '/state', {}, MAX_COMMANDS_BYTES);
   }
 
   /** `meta`: base64 of the device's name and browser, sealed under the account key. */

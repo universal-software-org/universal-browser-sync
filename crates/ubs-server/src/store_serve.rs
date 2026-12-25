@@ -28,8 +28,8 @@ use crate::auth;
 use crate::error::ApiResult;
 use crate::store::Store;
 
-/// An import holds an account's whole quota, and then some.
-const MAX_REQUEST_BYTES: usize = 1 << 30;
+/// An import holds an account's whole quota (default 2 GiB), and then some.
+const MAX_REQUEST_BYTES: usize = 4usize.saturating_mul(1 << 30);
 
 /// Frames waiting for a slow follower before it misses some.
 const EVENT_BUFFER: usize = 4096;

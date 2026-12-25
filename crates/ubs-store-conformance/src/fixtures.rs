@@ -166,6 +166,7 @@ impl Tester {
                 after_id: None,
                 order: RecordOrder::Asc,
                 fetch: 100,
+                max_bytes: i64::MAX,
             })
             .await?
             .value)

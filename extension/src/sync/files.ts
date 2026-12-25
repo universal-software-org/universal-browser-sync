@@ -269,6 +269,7 @@ export class FileReceiver {
     if (!command) return this.drop(entry);
     try {
       if (!(await this.deps.enabled())) {
+        await removeInboxFile(command.id);
         await dropBlob(this.deps.api, command.blobId);
         await this.report(command, 'refused');
         return this.drop(entry);

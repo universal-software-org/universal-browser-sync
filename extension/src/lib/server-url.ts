@@ -37,3 +37,12 @@ export function isInsecureServer(url: string): boolean {
 
 export const INSECURE_WARNING =
   'This connection is not encrypted. Your tabs and history stay encrypted, but anyone on the network can see that you sync, use your device token, and tamper with replies. Use it only on a network you trust.';
+
+/** Validates and normalizes a sync server URL to its origin; plain http is restricted to local-network hosts. */
+export function normalizeServerUrl(url: string): string {
+  const parsed = new URL(url.trim());
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isPrivateHost(parsed.hostname))) {
+    throw new Error('The server must use https:// (http:// is allowed only on your local network)');
+  }
+  return parsed.origin;
+}

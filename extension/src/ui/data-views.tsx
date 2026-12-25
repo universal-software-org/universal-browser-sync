@@ -100,11 +100,9 @@ function loadCollapsed(): Set<string> {
 }
 const saveCollapsed = (ids: Set<string>) => writeLocal(COLLAPSED_KEY, JSON.stringify([...ids]));
 
-/** A site's icon, or a letter badge when it has none or cannot be loaded. */
-function SiteIcon({ url, favIconUrl }: { url: string; favIconUrl?: string }) {
-  const [broken, setBroken] = useState(false);
-  if (!favIconUrl || broken) return <span class="badge">{(hostOf(url)[0] ?? '•').toUpperCase()}</span>;
-  return <img src={favIconUrl} alt="" referrerpolicy="no-referrer" onError={() => setBroken(true)} />;
+/** A site's letter badge. Avoids contacting third-party sites for favicons when opening the view. */
+function SiteIcon({ url }: { url: string }) {
+  return <span class="badge">{(hostOf(url)[0] ?? '•').toUpperCase()}</span>;
 }
 
 /**
@@ -159,7 +157,7 @@ function OpenTabs() {
               <ul class="tabs">
                 {tabs.map((t, i) => (
                   <li key={`${i}:${t.url}`}>
-                    <PageLink url={t.url} title={t.title} icon={<SiteIcon url={t.url} favIconUrl={t.favIconUrl} />} />
+                    <PageLink url={t.url} title={t.title} icon={<SiteIcon url={t.url} />} />
                   </li>
                 ))}
               </ul>

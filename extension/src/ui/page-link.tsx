@@ -24,14 +24,15 @@ export async function openInTab(url: string): Promise<void> {
 
 /** A link that opens in a new tab, for plain web pages only. */
 export function PageLink(props: { url: string; title: string; detail?: string; icon?: ComponentChildren }) {
+  const safe = isSyncableUrl(props.url);
   return (
     <a
-      href={props.url}
+      href={safe ? props.url : undefined}
       title={props.url}
       onClick={(e) => {
         e.preventDefault();
         // Re-checked here: only plain web pages are opened.
-        if (isSyncableUrl(props.url)) void openInTab(props.url);
+        if (safe) void openInTab(props.url);
       }}
     >
       {props.icon}

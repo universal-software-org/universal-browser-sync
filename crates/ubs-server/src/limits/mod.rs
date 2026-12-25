@@ -168,10 +168,12 @@ fn coarse_bucket(ip: IpAddr) -> IpAddr {
 
 fn client_ip(req: &Request, trust_proxy: bool) -> IpAddr {
     if trust_proxy {
-        // The proxy appends the address it saw; the last entry is the one it vouches for.
+        // The proxy appends the address it saw; the last entry of the last header line is the one it vouches for.
         let forwarded = req
             .headers()
-            .get("x-forwarded-for")
+            .get_all("x-forwarded-for")
+            .iter()
+            .next_back()
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.rsplit(',').next())
             .and_then(|ip| ip.trim().parse().ok());
@@ -254,6 +256,19 @@ mod tests {
             bucket(ip("::ffff:203.0.113.7")),
             ip("203.0.113.7"),
             "mapped IPv4 is limited as IPv4"
+        );
+    }
+
+    #[test]
+    fn multi_line_x_forwarded_for_uses_last_header() {
+        let req = Request::builder()
+            .header("x-forwarded-for", "198.51.100.1")
+            .header("x-forwarded-for", "192.0.2.9, 203.0.113.7")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(
+            client_ip(&req, true),
+            "203.0.113.7".parse::<IpAddr>().unwrap()
         );
     }
 

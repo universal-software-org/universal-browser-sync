@@ -78,6 +78,7 @@ pub(crate) async fn state_of(
             None,
             ubs_proto::RecordOrder::Asc,
             1,
+            i64::MAX,
         ),
         state.store.list_commands(auth.device_id),
         accounts::account_usage(state, auth.account_id),

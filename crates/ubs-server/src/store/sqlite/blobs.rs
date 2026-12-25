@@ -122,6 +122,7 @@ impl BlobStore for SqliteStore {
             }
             Some(_) => {}
         }
+        self.check_disk(data.len() as u64)?;
         // A retried chunk replaces the first copy.
         self.files.write(blob_id, index, data).await?;
 

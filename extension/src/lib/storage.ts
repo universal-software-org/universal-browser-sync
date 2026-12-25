@@ -6,7 +6,7 @@
 import { storage } from 'wxt/utils/storage';
 
 import { clearUbsDb } from './db';
-import { historyQueueKeyItem } from './history-queue-key';
+import { historyQueueKey, historyQueueKeyItem } from './history-queue-key';
 import { clearPersistedKey, persistedKeyItem, staySignedInItem } from './keystore';
 import { clearFileStore } from './file-store';
 import {
@@ -127,6 +127,7 @@ export async function clearAccountData(): Promise<void> {
     pendingFilesItem,
     updateNoticeItem,
   ]);
+  historyQueueKey.reset();
   await clearPersistedKey();
   await clearUbsDb();
   await clearFileStore();

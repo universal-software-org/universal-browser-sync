@@ -127,6 +127,20 @@ export async function removeInboxFile(fileId: string): Promise<void> {
   await (await db()).delete('inbox', range);
 }
 
+/** Removes inbox chunks for files no longer referenced by `keep`; returns how many chunks were deleted. */
+export async function pruneInbox(keep: (fileId: string) => boolean): Promise<number> {
+  const tx = (await db()).transaction('inbox', 'readwrite');
+  let removed = 0;
+  for (let cursor = await tx.store.openCursor(); cursor; cursor = await cursor.continue()) {
+    if (!keep(cursor.key[0])) {
+      await cursor.delete();
+      removed += 1;
+    }
+  }
+  await tx.done;
+  return removed;
+}
+
 /** Forgets every file in or out, as at sign-out. */
 export async function clearFileStore(): Promise<void> {
   const tx = (await db()).transaction(['outbox', 'uploads', 'inbox'], 'readwrite');

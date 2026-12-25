@@ -1,7 +1,7 @@
 // Is the sync server reachable? Backs the check mark next to the server address.
 import { browser } from 'wxt/browser';
 
-import { MIN_SERVER_VERSION, SUPPORTED_API } from '@/api/client';
+import { MIN_SERVER_VERSION, SUPPORTED_API, readCapped } from '@/api/client';
 import { compareVersions, parseVersion } from '@/lib/version';
 
 import { normalizeServerUrl } from './account';
@@ -16,6 +16,12 @@ export interface ServerCheck {
 }
 
 const CHECK_TIMEOUT_MS = 8_000;
+const MAX_PROBE_BYTES = 64 * 1024;
+
+async function readProbeText(resp: Response): Promise<string> {
+  if (!resp.body) return (await resp.text()).slice(0, MAX_PROBE_BYTES);
+  return new TextDecoder().decode(await readCapped(resp, MAX_PROBE_BYTES));
+}
 
 /** GET /healthz, telling "unreachable", "blocked" and "not our server" apart. */
 export async function probeServer(origin: string, fetchImpl: typeof fetch = fetch): Promise<ServerCheck> {
@@ -40,7 +46,7 @@ export async function probeServer(origin: string, fetchImpl: typeof fetch = fetc
       };
     }
     if (!resp.ok) return { state: 'error', message: `The server answered HTTP ${resp.status}.` };
-    if ((await resp.text()).trim() !== 'ok')
+    if ((await readProbeText(resp)).trim() !== 'ok')
       return { state: 'error', message: 'Reached a web server, but it is not a sync server.' };
     const info = await readInfo(origin, fetchImpl, controller.signal);
     return info.mismatch ?? { state: 'ok', message: 'Server reachable.', registration: info.registration };
@@ -71,7 +77,7 @@ async function readInfo(
   if (!resp.ok) return { mismatch: unknown };
   let info: { api?: unknown; server?: unknown; registration?: unknown };
   try {
-    info = JSON.parse(await resp.text()) as typeof info;
+    info = JSON.parse(await readProbeText(resp)) as typeof info;
   } catch {
     return { mismatch: unknown };
   }

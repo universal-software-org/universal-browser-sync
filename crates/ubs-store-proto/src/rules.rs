@@ -55,11 +55,16 @@ impl AccountLimits {
 /// keep one chunk in memory at a time. The server and CLI are tested at 2 GiB.
 pub const MAX_FILE_BYTES_CEILING: i64 = 2 * 1024 * 1024 * 1024;
 
+/// Minimum storage charged per file: an empty file still takes a directory and
+/// a chunk file on disk (~8 KiB and two inodes).
+pub const MIN_BLOB_COST: i64 = 8 * 1024;
+
 /// What a file of `size` bytes charges against the quota while it waits: its sealed chunks,
-/// plus the per-record overhead for its row.
+/// plus the per-record overhead for its row (at least [`MIN_BLOB_COST`]).
 pub fn blob_cost(size: u64) -> i64 {
     let chunks = ubs_proto::file_chunk_count(size);
-    (size + chunks * ubs_proto::FILE_CHUNK_OVERHEAD) as i64 + RECORD_OVERHEAD_BYTES
+    let actual = (size + chunks * ubs_proto::FILE_CHUNK_OVERHEAD) as i64 + RECORD_OVERHEAD_BYTES;
+    actual.max(MIN_BLOB_COST)
 }
 
 /// Refuses a file over the account's limit (which may be 0: no files at all).
@@ -164,9 +169,10 @@ mod tests {
             Err(StoreError::FileTooLarge),
             "0 is off"
         );
-        // Each 1 MiB chunk carries 41 bytes of envelope; an empty file is one empty chunk.
+        // Each 1 MiB chunk carries 41 bytes of envelope; an empty file is one empty chunk,
+        // and tiny files still charge at least 8 KiB for their directory and file on disk.
         let mib = ubs_proto::FILE_CHUNK_LEN;
-        assert_eq!(blob_cost(0), 41 + RECORD_OVERHEAD_BYTES);
+        assert_eq!(blob_cost(0), 8 * 1024);
         assert_eq!(
             blob_cost(mib + 1),
             (mib + 1 + 2 * 41) as i64 + RECORD_OVERHEAD_BYTES

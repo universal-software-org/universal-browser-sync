@@ -144,6 +144,8 @@ pub trait AccountStore {
     fn delete_account(
         &self,
         account_id: Uuid,
+        device_id: Uuid,
+        verified_hash: &str,
     ) -> impl Future<Output = ApiResult<Committed<()>>> + Send;
     fn account_keys(&self, account_id: Uuid)
     -> impl Future<Output = ApiResult<AccountKeys>> + Send;
@@ -157,6 +159,7 @@ pub trait AccountStore {
     fn change_passphrase(
         &self,
         account_id: Uuid,
+        verified_hash: &str,
         auth_hash: &str,
         new: &NewPassphrase,
         current: Uuid,
@@ -212,7 +215,9 @@ pub trait RecordStore {
         account_id: Uuid,
     ) -> impl Future<Output = ApiResult<Vec<CollectionInfo>>> + Send;
     /// The collection's timestamps and up to `fetch` records after the cursor
-    /// in `order` (see [`ubs_proto::RecordQuery`]), read from one snapshot.
+    /// in `order` (see [`ubs_proto::RecordQuery`]), read from one snapshot,
+    /// stopping early once `max_bytes` of records have been read (after at least one).
+    #[allow(clippy::too_many_arguments)]
     fn read_records(
         &self,
         account_id: Uuid,
@@ -221,6 +226,7 @@ pub trait RecordStore {
         after_id: Option<&str>,
         order: RecordOrder,
         fetch: i64,
+        max_bytes: i64,
     ) -> impl Future<Output = ApiResult<RecordRead>> + Send;
     /// Upserts the records of every upload, or of none if any is refused. Returns each
     /// collection's new timestamp.

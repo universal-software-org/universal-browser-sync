@@ -1,10 +1,11 @@
-# Security audit, October 2026
+# Security audit
 
 What the server and the extension store, what was found and fixed, and how
-the cryptography compares with current guidance. Audited at commit `ee5cd07`;
-the extension's on-disk state was sealed afterwards (see findings 2 to 4).
-Sending files came later (`372cedf`); the rows marked *files* below describe
-what it stores, but it has not had the same review.
+the cryptography compares with current guidance. First audited in October 2026
+at commit `ee5cd07`, followed by an OWASP ASVS / API Security Top 10 pass
+(`aae85bb`), a post-quantum review (`b219225`), and a full-repo review in
+December 2026 covering file transfer (`372cedf` onward), the WebSocket tunnel,
+extension UI and CLI.
 
 The end-to-end encryption holds: nothing the server stores reveals a URL,
 title, bookmark, tab or device name, and every encryption path in the code
@@ -102,6 +103,59 @@ Fixed:
    `X-Content-Type-Options: nosniff`, and the `/pair` help page a CSP that
    allows no scripts and no framing.
 
+### December 2026 review (server, file transfer, extension, CLI)
+
+9. **Fixed.** `GET /v1/collections/{name}` bounded pages only by record count
+   (`max_page_size`), so a single page of 256 KiB records could buffer
+   gigabytes in memory. `read_records` now streams rows and stops at a 16 MiB
+   byte budget (at least one record) with a `next` cursor.
+10. **Fixed.** `POST /v1/collections` validated `max_records_per_batch` per
+    collection rather than across the request, and allowed unlimited collections
+    in one write transaction. It is now capped at 8 collections and
+    `max_records_per_batch` total records per upload.
+11. **Fixed.** Aborting a file chunk upload mid-write could leave orphaned
+    `.part` files uncounted by quota or disk reserve, and `put_blob_chunk` did
+    not check disk space. Chunk writes now finish or clean up in a blocking task
+    that survives request cancellation, `put_blob_chunk` checks disk space, and
+    each blob charges at least 8 KiB.
+12. **Fixed.** Silent connections and idle HTTP/2 connections were not covered
+    by HTTP/1 `header_read_timeout`. `serve` now enforces a first-bytes preface
+    deadline and HTTP/2 keepalive timeouts.
+13. **Fixed.** `X-Forwarded-For` parsing read only the first header line
+    (`HeaderMap::get`), allowing rate-limit bypass behind proxies that append a
+    separate header line. It now reads the last entry of the last header line
+    (`get_all`).
+14. **Fixed.** `change_passphrase` and `delete_account` verified the device and
+    passphrase outside the write transaction without re-checking inside it.
+    Both now re-verify device existence and the verified `auth_hash` inside the
+    write transaction (matching `login_add_device` and `complete_pairing`), and
+    eagerly remove revoked devices' blob files.
+15. **Fixed.** `POST /v1/pairing/{id}/join` checked `token_in_use` before
+    validating the channel ID and join token, exposing an unauthenticated
+    active-token oracle. `token_in_use` is now checked inside `join_pairing`
+    only after authenticating the channel and join hash.
+16. **Fixed.** Live SQLite database files (`ubs.db`, `-wal`, `-shm`, `.lock`)
+    and `-files/` directories inherited the default umask (`0644`/`0755`). They
+    are now restricted to owner-only (`0600`/`0700`) on Unix, matching backups.
+17. **Fixed.** Pairing (`JoinFlow.join` and `requestServerAccess`) did not
+    enforce `normalizeServerUrl` before contacting the server, allowing a
+    public `http://` pairing link to send the join token and new device token
+    in cleartext. Both now enforce HTTPS (local-network HTTP only) up front.
+18. **Fixed.** The Open Tabs view loaded third-party `favIconUrl` images
+    directly from remote sites; it now uses the local letter badge and the
+    extension CSP restricts `img-src 'self' data: blob:`.
+19. **Fixed.** The manual `Save` link for received files used the sender's MIME
+    type for the extension-origin `blob:` URL and an unsanitized `download`
+    attribute; it now forces `application/octet-stream` and runs
+    `sanitizeFilename`. Refusing a partly downloaded file now removes its
+    decrypted inbox chunks immediately, orphaned inbox chunks are pruned at
+    startup, `sanitizeFilename` strips Unicode bidi/format characters,
+    `PageLink` guards `href` with `isSyncableUrl`, and `clearAccountData`
+    resets the in-memory history queue session key.
+20. **Fixed.** The `ubs` CLI now sanitizes received filenames, refuses to
+    overwrite existing files, uses exclusive random temp files, strips control
+    characters from printed remote text, and refuses public `http://` servers.
+
 Accepted:
 
 - **Sign-up says whether a login is taken** (409), which prelogin and login
@@ -109,9 +163,11 @@ Accepted:
   answer; probing is held to the sign-in rate limit, and needs a valid invite
   on invite-only servers.
 - **A device token is the whole account, short of the passphrase.** A stolen
-  token can read ciphertext, upload or delete records, and revoke the other
-  devices, as in Firefox Sync. It cannot change the passphrase or delete the
-  account, so the owner can sign in again and revoke it.
+  token can read ciphertext, upload or delete records, add another device
+  (without the decryption key), and revoke the other devices, as in Firefox
+  Sync. It cannot change the passphrase or delete the account, so the owner can
+  sign in again and revoke any unknown devices—or change the passphrase with
+  "sign out other devices" to revoke them all at once.
 
 ## Cryptography against current guidance
 

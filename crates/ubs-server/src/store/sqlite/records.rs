@@ -1,5 +1,6 @@
 use std::fmt::Write as _;
 
+use futures_util::TryStreamExt as _;
 use ubs_proto::{
     CollectionInfo, CollectionUpload, MAX_INLINE_CHANGE, PushMessage, Record, RecordChange,
     RecordOrder, RecordPage, RecordUpload, TunnelMessage,
@@ -62,6 +63,7 @@ impl RecordStore for SqliteStore {
         after_id: Option<&str>,
         order: RecordOrder,
         fetch: i64,
+        max_bytes: i64,
     ) -> ApiResult<RecordRead> {
         // One read transaction is one snapshot, so the collection's timestamps
         // and its records agree.
@@ -82,31 +84,42 @@ impl RecordStore for SqliteStore {
             RecordOrder::Asc => READ_ASC,
             RecordOrder::Desc => READ_DESC,
         };
-        let rows: Vec<(String, i64, i16, bool, Vec<u8>)> = sqlx::query_as(sql)
-            .bind(account_id)
-            .bind(collection)
-            .bind(since)
-            .bind(after_id)
-            .bind(fetch)
-            .bind(now_ms())
-            .fetch_all(&mut *tx)
-            .await?;
+        let mut records = Vec::new();
+        let mut bytes: i64 = 0;
+        let mut has_more = false;
+        {
+            let mut rows = sqlx::query_as::<_, (String, i64, i16, bool, Vec<u8>)>(sql)
+                .bind(account_id)
+                .bind(collection)
+                .bind(since)
+                .bind(after_id)
+                .bind(fetch)
+                .bind(now_ms())
+                .fetch(&mut *tx);
+            while let Some((id, modified, schema, deleted, payload)) = rows.try_next().await? {
+                let row_bytes = payload.len() as i64 + RECORD_OVERHEAD_BYTES;
+                if !records.is_empty() && bytes.saturating_add(row_bytes) > max_bytes {
+                    has_more = true;
+                    break;
+                }
+                bytes = bytes.saturating_add(row_bytes);
+                records.push(Record {
+                    id,
+                    modified,
+                    schema: schema as u16,
+                    deleted,
+                    payload,
+                });
+            }
+        }
         tx.commit().await?;
         Ok(RecordRead {
             last_modified,
             tombstones_purged_until,
             restored_until,
             epoch: epoch.unwrap_or_default(),
-            records: rows
-                .into_iter()
-                .map(|(id, modified, schema, deleted, payload)| Record {
-                    id,
-                    modified,
-                    schema: schema as u16,
-                    deleted,
-                    payload,
-                })
-                .collect(),
+            records,
+            has_more,
         })
     }
 

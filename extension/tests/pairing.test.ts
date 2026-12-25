@@ -64,6 +64,21 @@ describe('device pairing through the real server', () => {
     expect((await paired.devices()).find((d) => d.current)).toBeDefined();
   });
 
+  it('refuses plain http to a public host before contacting the server', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      await expect(
+        JoinFlow.join('http://sync.example.com', 'ABAAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAAAA', {
+          name: 'Laptop',
+          browser: 'chrome',
+        }),
+      ).rejects.toThrow(/https:\/\//);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('removes the device a browser set up again replaces', async () => {
     const existing = await signupDevice();
     const add = async (replaces?: string) => {

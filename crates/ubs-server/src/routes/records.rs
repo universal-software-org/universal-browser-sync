@@ -16,6 +16,8 @@ use crate::routes::validate_collection;
 use crate::store::RecordStore;
 
 pub const IF_UNMODIFIED_SINCE: &str = "x-if-unmodified-since";
+/// Most collections one `POST /collections` request may name.
+const MAX_COLLECTIONS_PER_UPLOAD: usize = 8;
 
 fn validate_record_id(id: &str) -> ApiResult<()> {
     let ok = (1..=64).contains(&id.len())
@@ -73,10 +75,11 @@ pub async fn get_records(
             query.after_id.as_deref(),
             query.order.unwrap_or_default(),
             i64::from(limit) + 1,
+            limits.max_page_bytes as i64,
         )
         .await?;
     let mut records = read.records;
-    let has_more = records.len() > limit as usize;
+    let has_more = read.has_more || records.len() > limit as usize;
     records.truncate(limit as usize);
     let next = has_more
         .then(|| {
@@ -151,6 +154,11 @@ pub async fn upload_collections(
     auth: DeviceAuth,
     Cbor(uploads): Cbor<Vec<CollectionUpload>>,
 ) -> ApiResult<Cbor<Vec<UploadResult>>> {
+    if uploads.len() > MAX_COLLECTIONS_PER_UPLOAD {
+        return Err(ApiError::bad_request(format!(
+            "at most {MAX_COLLECTIONS_PER_UPLOAD} collections per upload"
+        )));
+    }
     let names: HashSet<_> = uploads.iter().map(|u| u.collection.as_str()).collect();
     if names.is_empty() || names.len() < uploads.len() {
         return Err(ApiError::bad_request("name each collection once"));
@@ -163,9 +171,17 @@ async fn write_uploads(
     auth: &DeviceAuth,
     uploads: Vec<CollectionUpload>,
 ) -> ApiResult<Vec<UploadResult>> {
+    let mut total_records = 0usize;
     for upload in &uploads {
         validate_collection(&upload.collection)?;
         validate_batch(state, &upload.records)?;
+        total_records = total_records.saturating_add(upload.records.len());
+    }
+    let max = state.settings.limits.max_records_per_batch;
+    if total_records > max {
+        return Err(ApiError::PayloadTooLarge(format!(
+            "at most {max} records per upload"
+        )));
     }
     let records = || uploads.iter().flat_map(|u| &u.records);
     let count = records().count() as u64;

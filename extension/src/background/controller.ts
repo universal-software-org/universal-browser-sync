@@ -12,6 +12,7 @@ import { UNNAMED_DEVICE, openDevices } from '@/lib/device-meta';
 import { coalesce } from '@/lib/coalesce';
 import {
   outboxEntry,
+  pruneInbox,
   pruneOutbox,
   removeFromOutbox,
   removeInboxFile,
@@ -119,7 +120,7 @@ export class Controller {
   start(): void {
     void this.history
       .restore()
-      .then(() => this.pruneOutbox())
+      .then(() => Promise.all([this.pruneOutbox(), this.pruneInbox()]))
       .catch((err: unknown) => console.warn('[ubs] could not restore waiting files', err));
     this.syncer.start({
       onState: async (state) => {
@@ -558,6 +559,17 @@ export class Controller {
   private async pruneOutbox(): Promise<void> {
     const listed = new Set((await this.history.list()).map((e) => e.id));
     await pruneOutbox(Date.now() - OUTBOX_HANDOVER_MS, (id) => listed.has(id));
+  }
+
+  /**
+   * Decrypted inbox chunks no longer referenced by any waiting file (e.g. a download paused offline
+   * whose command later expired or couldn't be opened). Only runs while no pending files are queued,
+   * since pending commands are sealed and their IDs aren't readable while locked.
+   */
+  private async pruneInbox(): Promise<void> {
+    if ((await pendingFilesItem.getValue()).length > 0) return;
+    const kept = new Set((await this.history.list()).filter((e) => e.chunks !== undefined).map((e) => e.id));
+    await pruneInbox((id) => kept.has(id));
   }
 
   private async uploadFiles(ids: string[]): Promise<void> {

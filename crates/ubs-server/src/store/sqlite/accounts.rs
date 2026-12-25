@@ -139,8 +139,14 @@ impl AccountStore for SqliteStore {
         Ok(device_id)
     }
 
-    async fn delete_account(&self, account_id: Uuid) -> ApiResult<Committed<()>> {
+    async fn delete_account(
+        &self,
+        account_id: Uuid,
+        device_id: Uuid,
+        verified_hash: &str,
+    ) -> ApiResult<Committed<()>> {
         let mut tx = self.write_account(account_id).await?;
+        verify_device_and_hash(&mut tx, account_id, device_id, verified_hash).await?;
         // Devices, commands, collections and (through collections) records cascade.
         sqlx::query("DELETE FROM accounts WHERE id = $1")
             .bind(account_id)
@@ -205,18 +211,23 @@ impl AccountStore for SqliteStore {
     async fn change_passphrase(
         &self,
         account_id: Uuid,
+        verified_hash: &str,
         auth_hash: &str,
         new: &NewPassphrase,
         current: Uuid,
         revoke_others: bool,
     ) -> ApiResult<Committed<()>> {
         let mut tx = self.write_account(account_id).await?;
+        verify_device_and_hash(&mut tx, account_id, current, verified_hash).await?;
         set_passphrase(&mut tx, account_id, auth_hash, new).await?;
         let mut events = Vec::new();
         if revoke_others {
             revoke_devices(&mut tx, &mut events, account_id, Some(current)).await?;
         }
         tx.commit().await?;
+        if revoke_others {
+            self.forget_blob_files().await;
+        }
         Ok(Committed { value: (), events })
     }
 
@@ -250,11 +261,41 @@ impl AccountStore for SqliteStore {
         let device_id =
             insert_device(&mut tx, self.max_devices, account_id, token_hash, now_ms()).await?;
         tx.commit().await?;
+        self.forget_blob_files().await;
         Ok(Committed {
             value: device_id,
             events,
         })
     }
+}
+
+/// Checks inside a write transaction that the calling device still exists and the
+/// passphrase hash verified outside the lock has not changed (e.g. via recovery).
+async fn verify_device_and_hash(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: Uuid,
+    device_id: Uuid,
+    verified_hash: &str,
+) -> ApiResult<()> {
+    let device_ok: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM devices WHERE id = $1 AND account_id = $2)",
+    )
+    .bind(device_id)
+    .bind(account_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !device_ok {
+        return Err(ApiError::Store(StoreError::Unauthorized));
+    }
+    let current: Option<String> =
+        sqlx::query_scalar("SELECT auth_hash FROM accounts WHERE id = $1")
+            .bind(account_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if current.as_deref() != Some(verified_hash) {
+        return Err(ApiError::Store(StoreError::InvalidCredentials));
+    }
+    Ok(())
 }
 
 pub(super) async fn account_keys(

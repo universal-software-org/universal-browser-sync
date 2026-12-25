@@ -5,7 +5,7 @@
 // - unlock: re-derive the KEK locally and unwrap; works offline.
 // - lock: forget the account key. logout: also revoke this device.
 import { Serial } from '@/lib/serial';
-import { isPrivateHost } from '@/lib/server-url';
+import { normalizeServerUrl } from '@/lib/server-url';
 import { type AccountKeys, ApiError, type NewPassphrase, type SessionResponse, SyncClient } from '@/api/client';
 import { type Tunnel, tunnelledFetch } from '@/api/tunnel';
 import {
@@ -99,14 +99,6 @@ function signInError(err: unknown, wrong: string): unknown {
 /** The form the server stores a login in (`ubs_proto::normalize_login`): lowercased, NFKC, trimmed. */
 function normalizeLogin(login: string): string {
   return login.toLowerCase().normalize('NFKC').trim();
-}
-
-function normalizeServerUrl(url: string): string {
-  const parsed = new URL(url.trim());
-  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isPrivateHost(parsed.hostname))) {
-    throw new Error('The server must use https:// (http:// is allowed only on your local network)');
-  }
-  return parsed.origin;
 }
 
 /** Fresh salt, KDF parameters and wrap of the account key for a new passphrase. */

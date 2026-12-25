@@ -244,8 +244,11 @@ pub async fn delete_account(
     auth: DeviceAuth,
     Json(req): Json<DeleteAccountRequest>,
 ) -> ApiResult<StatusCode> {
-    verify_current(&state, auth.account_id, req.auth_key).await?;
-    let committed = state.store.delete_account(auth.account_id).await?;
+    let verified_hash = verify_current(&state, auth.account_id, req.auth_key).await?;
+    let committed = state
+        .store
+        .delete_account(auth.account_id, auth.device_id, &verified_hash)
+        .await?;
     state.publish(committed).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -284,26 +287,28 @@ pub(super) async fn account_usage(
 
 /// Checks the account's current auth key, counting failures against the
 /// account so a stolen device token can't be used to guess the passphrase.
-async fn verify_current(state: &AppState, account_id: Uuid, auth_key: Vec<u8>) -> ApiResult<()> {
+/// Returns the verified stored hash so the write transaction can reject races.
+async fn verify_current(state: &AppState, account_id: Uuid, auth_key: Vec<u8>) -> ApiResult<String> {
     if auth_key.len() != AUTH_KEY_LEN {
         return Err(ApiError::bad_request("auth_key has the wrong length"));
     }
     let throttle_key = format!("account:{account_id}");
-    let verified = limits::guarded(
+    let (verified, stored) = limits::guarded(
         state,
         Guess::Passphrase,
         &throttle_key,
         async {
             let stored = state.store.auth_hash(account_id).await?;
-            password::verify_auth_key(auth_key, Some(stored)).await
+            let ok = password::verify_auth_key(auth_key, Some(stored.clone())).await?;
+            Ok::<_, ApiError>((ok, stored))
         },
-        |verified| !verified,
+        |(verified, _)| !verified,
     )
     .await?;
     if !verified {
         return Err(ApiError::Store(StoreError::InvalidCredentials));
     }
-    Ok(())
+    Ok(stored)
 }
 
 /// Changes the passphrase. Requires the current auth key as well as a device
@@ -318,12 +323,13 @@ pub async fn change_passphrase(
     Json(req): Json<ChangePassphraseRequest>,
 ) -> ApiResult<StatusCode> {
     validate_new_passphrase(&req.new)?;
-    verify_current(&state, auth.account_id, req.current_auth_key).await?;
+    let verified_hash = verify_current(&state, auth.account_id, req.current_auth_key).await?;
     let auth_hash = password::hash_auth_key(req.new.auth_key.clone()).await?;
     let committed = state
         .store
         .change_passphrase(
             auth.account_id,
+            &verified_hash,
             &auth_hash,
             &req.new,
             auth.device_id,

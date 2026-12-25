@@ -22,7 +22,7 @@ use crate::auth::DeviceAuth;
 use crate::error::{ApiError, ApiResult, ErrorBody};
 use crate::routes::accounts::WRAPPED_KEY_LEN;
 use crate::routes::{check_len, validate_meta};
-use crate::store::{DeviceStore, PairingStore};
+use crate::store::PairingStore;
 
 /// Short: the code on screen is an offer of the account to whoever scans it.
 const TTL_SECS: i64 = 2 * 60;
@@ -105,12 +105,6 @@ pub async fn join(
     validate_meta(&req.meta)?;
     check_len("public_key_hash", &req.public_key_hash, HASH_LEN)?;
     check_len("token_hash", &req.token_hash, HASH_LEN)?;
-    if state.store.token_in_use(&req.token_hash).await? {
-        return Err(ApiError::Conflict(
-            "token_in_use",
-            "this device token is already in use".into(),
-        ));
-    }
     state
         .store
         .join_pairing(

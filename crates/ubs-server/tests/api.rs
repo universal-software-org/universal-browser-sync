@@ -298,6 +298,7 @@ scenarios!(
     newest_first_paging,
     tombstones_and_collection_delete,
     upload_validation,
+    page_byte_budget,
     accounts_are_isolated,
     devices_and_revocation,
     device_details_are_end_to_end_encrypted,
@@ -1946,6 +1947,23 @@ async fn pairing_access(dbs: &Databases) {
     assert_eq!(joined.err().unwrap().code(), Some("not_found"));
     let status = owner.client.pairing_status(offer.code.channel_id()).await;
     assert_eq!(rejection(status).1, "not_found");
+
+    // Unknown channel with a real device's token hash must answer 404, not 409 token_in_use.
+    let (_, secret) = ubs_proto::cell::split_token(owner.device_token()).unwrap();
+    let owner_token_hash = sha2::Sha256::digest(secret.as_bytes()).to_vec();
+    let probe = srv
+        .client()
+        .pairing_join(
+            "ABAAAAAAAAAAAAAAAA",
+            "wrong-join-token",
+            &ubs_proto::PairingJoin {
+                public_key_hash: vec![1; 32],
+                token_hash: owner_token_hash,
+                meta: vec![ubs_crypto::ENVELOPE_V2; 64],
+            },
+        )
+        .await;
+    assert_eq!(rejection(probe).1, "not_found");
 }
 
 type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -2449,6 +2467,10 @@ async fn file_limits(dbs: &Databases) {
         code(a.client.create_blob(&b.device_id, 1000).await).as_deref(),
         Some("quota_exceeded")
     );
+    set(serde_json::json!({ "quota_bytes": null }))
+        .send()
+        .await
+        .unwrap();
 
     // Chunks must be the length the size implies, and only the sender uploads them.
     let blob = a.client.create_blob(&b.device_id, 10).await.unwrap();
@@ -3435,6 +3457,91 @@ async fn upload_validation(dbs: &Databases) {
         .await
         .unwrap();
     assert_eq!(resp.status().as_u16(), 415);
+
+    // POST /collections caps both collection count and total records across collections.
+    let nine: Vec<CollectionUpload> = (0..9)
+        .map(|i| CollectionUpload {
+            collection: format!("c{i}"),
+            since: None,
+            records: vec![RecordUpload {
+                id: "r1".into(),
+                schema: 1,
+                deleted: true,
+                payload: vec![],
+                ttl_secs: None,
+            }],
+        })
+        .collect();
+    assert_eq!(
+        a.client
+            .upload_collections(&nine)
+            .await
+            .err()
+            .unwrap()
+            .status()
+            .map(|s| s.as_u16()),
+        Some(400)
+    );
+    let over_total: Vec<CollectionUpload> = ["a", "b"]
+        .into_iter()
+        .map(|name| CollectionUpload {
+            collection: name.into(),
+            since: None,
+            records: (0..4)
+                .map(|i| RecordUpload {
+                    id: format!("r{i}"),
+                    schema: 1,
+                    deleted: true,
+                    payload: vec![],
+                    ttl_secs: None,
+                })
+                .collect(),
+        })
+        .collect();
+    assert_eq!(
+        a.client
+            .upload_collections(&over_total)
+            .await
+            .err()
+            .unwrap()
+            .status()
+            .map(|s| s.as_u16()),
+        Some(413)
+    );
+}
+
+async fn page_byte_budget(dbs: &Databases) {
+    // Each padded record is at least 256 + 41 + 128 = 425 bytes, so 512 bytes fits 1 record per page.
+    let limits = Limits {
+        max_page_bytes: 512,
+        ..test_limits()
+    };
+    let srv = TestServer::start(dbs, Registration::Open, limits).await;
+    let s = srv.signup("page-budget@example.com").await;
+    let payload = "x".repeat(1200);
+    let batch: Vec<_> = (0..4).map(|i| rec(&format!("r{i}"), &payload)).collect();
+    s.push("bookmarks", &batch, None).await.unwrap();
+
+    // Asking for 100 records still stops at the byte budget and sets `next`.
+    let page = s
+        .client
+        .get_records(
+            "bookmarks",
+            &ubs_proto::RecordQuery {
+                since: 0,
+                after_id: None,
+                limit: Some(100),
+                order: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.records.len(), 1);
+    assert!(page.next.is_some());
+
+    // Pulling across pages still retrieves every record.
+    let pulled = s.pull("bookmarks", 0, Some(100)).await.unwrap();
+    assert_eq!(pulled.records.len(), 4);
 }
 
 async fn accounts_are_isolated(dbs: &Databases) {
@@ -6108,10 +6215,7 @@ async fn pairing_channels_match_a_model(dbs: &Databases) {
                             },
                         )
                         .await;
-                    if phase == Phase::Completed {
-                        // The token is a registered device's by now, which is refused before the code.
-                        assert_eq!(joined.err().unwrap().code(), Some("token_in_use"));
-                    } else if v {
+                    if v {
                         assert_eq!(status(&joined), Some(404));
                     } else if phase == Phase::Offered {
                         joined.unwrap();

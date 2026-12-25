@@ -34,8 +34,8 @@ use crate::cbor::Cbor;
 use crate::error::{ApiError, ApiResult};
 use crate::store::{LimitChange, LimitsChange, MoveStore, OpsStore};
 
-/// An export holds an account's whole quota, and then some.
-const MAX_IMPORT_BYTES: usize = 1 << 30;
+/// An export holds an account's whole quota (default 2 GiB), and then some.
+const MAX_IMPORT_BYTES: usize = 4usize.saturating_mul(1 << 30);
 
 #[derive(Clone)]
 struct Admin {

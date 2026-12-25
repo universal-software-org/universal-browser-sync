@@ -61,7 +61,7 @@ export default defineConfig({
     // prompt for one server's origin.
     optional_host_permissions: ['https://*/*', 'http://*/*'],
     content_security_policy: {
-      extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
+      extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; img-src 'self' data: blob:",
     },
     browser_specific_settings: {
       gecko: {

@@ -78,12 +78,42 @@ fn current_uid() -> Option<u32> {
     line.split_whitespace().nth(1)?.parse().ok()
 }
 
+/// Restricts the database, its WAL/SHM/lock sidecars, and its files directory to the owner on Unix.
+fn tighten_permissions(database: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut sidecars = vec![database.to_path_buf(), lock_path(database)];
+        for suffix in ["-wal", "-shm"] {
+            let mut p = database.as_os_str().to_owned();
+            p.push(suffix);
+            sidecars.push(p.into());
+        }
+        for file in sidecars {
+            if file.exists() {
+                let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+        let files = files_dir(database);
+        if files.is_dir() {
+            let _ = std::fs::set_permissions(&files, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = database;
+}
+
 impl SqliteStore {
     /// Opens (creating it if needed) and migrates the database at `path`,
     /// with `readers` read-only connections.
     pub async fn connect(path: impl AsRef<Path>, readers: u32) -> anyhow::Result<Self> {
         let path = path.as_ref();
         check_writable(parent_dir(path))?;
+        // Create the database file owner-only before SQLite opens it, so it is never
+        // world-readable under a default umask (022).
+        if !path.exists() {
+            let _ = crate::private_file::create_new(path);
+        }
         let options = SqliteConnectOptions::new()
             .filename(path)
             .journal_mode(SqliteJournalMode::Wal)
@@ -108,6 +138,7 @@ impl SqliteStore {
             .run(&writer)
             .await
             .context("running migrations")?;
+        tighten_permissions(path);
         let reader = SqlitePoolOptions::new()
             .max_connections(readers.max(1))
             .acquire_timeout(Duration::from_secs(10))
@@ -287,6 +318,20 @@ mod tests {
         store.compact_on_start().await.unwrap();
         assert_eq!(pragma(pool, "freelist_count").await, 0);
         assert!(pragma(pool, "page_count").await < full / 4);
+        store.close().await;
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn database_is_owner_only_on_unix() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("ubs-perms-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ubs.db");
+        let store = SqliteStore::connect(&path, 1).await.unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
         store.close().await;
         std::fs::remove_dir_all(&dir).unwrap();
     }
