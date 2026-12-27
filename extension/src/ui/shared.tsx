@@ -28,8 +28,8 @@ export function Shared() {
   return (
     <div class="stack">
       {maxFileBytes > 0 && receivers.length > 0 && <SendFiles />}
-      <HistoryList title="Sent" entries={sent} empty="Tabs and files you send show up here." />
       <HistoryList title="Received" entries={received} empty="Tabs and files sent to this device show up here." />
+      <HistoryList title="Sent" entries={sent} empty="Tabs and files you send show up here." />
       {history.length > 0 && (
         <div>
           <button class="link" onClick={() => void run(() => send('clearShareHistory', {}).then(() => {}))}>
@@ -85,8 +85,8 @@ function SendFiles() {
     });
 
   return (
-    <div class="stack">
-      <div>
+    <div class="card">
+      <div class="group">
         <h3>Send files to</h3>
         <div class="send">
           {devices.map((d) => (
@@ -181,7 +181,7 @@ function SendFiles() {
 function HistoryList(props: { title: string; entries: ShareEntry[]; empty: string }) {
   const now = useNow();
   return (
-    <div>
+    <div class="card">
       <h3>{props.title}</h3>
       {props.entries.length === 0 ? (
         <p class="muted">{props.empty}</p>
@@ -218,30 +218,37 @@ function Row({ entry: e, now }: { entry: ShareEntry; now: number }) {
       </div>
       <div class="share-status">
         <span class={failed ? 'error' : 'muted'}>{`${kind} · ${statusText(e)}`}</span>
-        {canRetry(e) && (
-          <button
-            class="link"
-            onClick={() => void run(() => send('sendFiles', { deviceId: e.deviceId, fileIds: [e.id] }).then(() => {}))}
-          >
-            Retry
-          </button>
-        )}
-        {canCancel(e) && (
-          <button class="link" onClick={() => void run(() => send('cancelFileSend', { id: e.id }).then(() => {}))}>
-            Cancel
-          </button>
-        )}
-        {e.direction === 'received' && e.chunks !== undefined && <SaveFile entry={e} />}
-        {canDiscard(e) && (
-          <button class="link" onClick={() => void run(() => send('discardReceivedFile', { id: e.id }).then(() => {}))}>
-            Discard
-          </button>
-        )}
-        {e.downloadId !== undefined && browser.downloads?.show && (
-          <button class="link" onClick={() => browser.downloads.show(e.downloadId!)}>
-            Show
-          </button>
-        )}
+        <span class="share-actions">
+          {canRetry(e) && (
+            <button
+              class="link"
+              onClick={() =>
+                void run(() => send('sendFiles', { deviceId: e.deviceId, fileIds: [e.id] }).then(() => {}))
+              }
+            >
+              Retry
+            </button>
+          )}
+          {canCancel(e) && (
+            <button class="link" onClick={() => void run(() => send('cancelFileSend', { id: e.id }).then(() => {}))}>
+              Cancel
+            </button>
+          )}
+          {e.direction === 'received' && e.chunks !== undefined && <SaveFile entry={e} />}
+          {canDiscard(e) && (
+            <button
+              class="link"
+              onClick={() => void run(() => send('discardReceivedFile', { id: e.id }).then(() => {}))}
+            >
+              Discard
+            </button>
+          )}
+          {e.downloadId !== undefined && browser.downloads?.show && (
+            <button class="link" onClick={() => browser.downloads.show(e.downloadId!)}>
+              Show
+            </button>
+          )}
+        </span>
       </div>
       {error && (
         <div class="error" role="alert">

@@ -1,5 +1,5 @@
-// View-only Open tabs | History | Bookmarks tabs, shared by the popup and the settings page, and
-// a Shared tab: tabs and files sent between this device and the others.
+// View-only Open tabs | History | Bookmarks panels, shared by the popup and the settings page, and
+// the popup's tab bar over them and Shared (tabs and files sent between this device and the others).
 //
 // The view-only three are the account's copy, fetched on demand by the background (see
 // background/browse.ts), so they show other devices' data even where this browser doesn't sync
@@ -10,7 +10,7 @@ import { browser } from 'wxt/browser';
 
 import type { BookmarkView, HistoryView } from '@/background/browse';
 import { send } from '@/lib/messages';
-import { devicesItem } from '@/lib/page-state';
+import { devicesItem, shareHistoryItem } from '@/lib/page-state';
 import { Tabs } from '@/ui/components';
 import { errorMessage, useAsync, useStorageItem } from '@/ui/hooks';
 import { readLocal, writeLocal } from '@/ui/local-setting';
@@ -19,70 +19,98 @@ import { Shared } from '@/ui/shared';
 import { timeAgo, useNow } from '@/ui/time';
 
 export type DataView = 'tabs' | 'history' | 'bookmarks';
-export type View = DataView | 'shared' | 'options' | 'about';
-const DATA_LABELS: Record<DataView, string> = { tabs: 'Open tabs', history: 'History', bookmarks: 'Bookmarks' };
+export type PopupView = DataView | 'shared';
+export const DATA_VIEWS: readonly DataView[] = ['tabs', 'history', 'bookmarks'];
+export const DATA_LABELS: Record<DataView, string> = { tabs: 'Open tabs', history: 'History', bookmarks: 'Bookmarks' };
 /** Nothing here changes the data it shows; each tab says so. */
 const VIEW_ONLY = 'View only';
 
-export interface DataViewsProps {
-  /** The settings page puts its options first, under this tab. */
-  options?: ComponentChildren;
-  /** The settings page's About tab, last. */
-  about?: ComponentChildren;
-  unlocked: boolean;
+/** Whether there is another device to send to or receive from, and how many received files wait to be saved. */
+export function useSharing(unlocked: boolean): { canShare: boolean; waiting: number } {
+  const devices = useStorageItem(devicesItem) ?? [];
+  const history = useStorageItem(shareHistoryItem) ?? [];
+  const waiting = history.filter((e) => e.direction === 'received' && e.status === 'received').length;
+  return { canShare: unlocked && devices.some((d) => !d.current), waiting };
+}
+
+export function SharedLabel({ waiting }: { waiting: number }) {
+  return (
+    <>
+      Shared
+      {waiting > 0 && (
+        <span class="count">
+          {waiting}
+          <span class="sr-only"> waiting</span>
+        </span>
+      )}
+    </>
+  );
+}
+
+/** One panel per tab. Each loads the first time it opens and stays loaded. */
+export function Panels<T extends string>(props: {
+  ids: readonly T[];
+  selected: T;
+  children: (id: T) => ComponentChildren;
+}) {
+  const visited = useRef(new Set<T>()).current;
+  visited.add(props.selected);
+  return (
+    <>
+      {props.ids.map((id) => (
+        <div key={id} class="stack" hidden={id !== props.selected}>
+          {visited.has(id) && props.children(id)}
+        </div>
+      ))}
+    </>
+  );
+}
+
+/**
+ * One view of the account's copy. With `refresh`, the page has its own refresh control: the panel
+ * loads again whenever the number moves, and shows no button of its own.
+ */
+export function DataPanel({ view, unlocked, refresh }: { view: DataView; unlocked: boolean; refresh?: number }) {
+  if (!unlocked) return <p class="muted">Unlock to see your {view === 'tabs' ? 'open tabs' : view}.</p>;
+  if (view === 'tabs') return <OpenTabs refresh={refresh} />;
+  if (view === 'bookmarks') return <Bookmarks refresh={refresh} />;
+  return <History refresh={refresh} />;
+}
+
+/** The popup's tab bar and panels. */
+export function DataViews(props: {
   /** The tab to show first; anything unknown shows the first tab. */
   initial: string | null;
   /** Lets the page remember the chosen tab. */
-  onSelect?: (view: string) => void;
+  onSelect: (view: PopupView) => void;
   /** Views that can't work on this page: choosing one opens the settings page there instead. */
-  elsewhere?: Partial<Record<View, `/options.html${string}`>>;
-}
-
-/** The tab bar and its panels. Each panel loads the first time it opens and stays loaded. */
-export function DataViews(props: DataViewsProps) {
-  // Shared shows while there is another device to send to or receive from.
-  const devices = useStorageItem(devicesItem) ?? [];
-  const canShare = props.unlocked && devices.some((d) => !d.current);
-  const labels: Partial<Record<View, string>> = {
-    ...(props.options && { options: 'Options' }),
-    ...DATA_LABELS,
-    ...(canShare && { shared: 'Shared' }),
-    ...(props.about && { about: 'About' }),
-  };
-  const views = Object.keys(labels) as View[];
+  elsewhere?: Partial<Record<PopupView, `/options.html${string}`>>;
+  /** Moves when the popup's refresh button is used. */
+  refresh: number;
+}) {
+  const { canShare, waiting } = useSharing(true);
+  const views: readonly PopupView[] = canShare ? [...DATA_VIEWS, 'shared'] : DATA_VIEWS;
   // Kept while hidden (Shared, until the device list loads), and shown again if it comes back.
-  const [chosen, setView] = useState<View>(() => (props.initial as View | null) ?? views[0]!);
-  const shown = (v: View) => Object.hasOwn(labels, v) && !props.elsewhere?.[v];
-  const view = shown(chosen) ? chosen : views[0]!;
-  const visited = useRef(new Set<View>()).current;
-  visited.add(view);
-
-  const panel = (v: View): ComponentChildren => {
-    if (v === 'options') return props.options;
-    if (v === 'about') return props.about;
-    if (v === 'shared') return <Shared />;
-    if (!props.unlocked) return <p class="muted">Unlock to see your {v === 'tabs' ? 'open tabs' : v}.</p>;
-    if (v === 'tabs') return <OpenTabs />;
-    if (v === 'bookmarks') return <Bookmarks />;
-    return <History />;
-  };
+  const [chosen, setView] = useState(() => (props.initial ?? 'tabs') as PopupView);
+  const view = views.includes(chosen) && !props.elsewhere?.[chosen] ? chosen : 'tabs';
+  // A hidden panel keeps the number it last saw, so it asks again only once it is looked at.
+  const seen = useRef<Partial<Record<PopupView, number>>>({}).current;
+  seen[view] = props.refresh;
   return (
     <div>
       <Tabs
-        tabs={views.map((v) => [v, labels[v]!] as const)}
+        tabs={views.map((v) => [v, v === 'shared' ? <SharedLabel waiting={waiting} /> : DATA_LABELS[v]] as const)}
         selected={view}
         onSelect={(v) => {
           const url = props.elsewhere?.[v];
           if (url) return void openInTab(browser.runtime.getURL(url));
-          props.onSelect?.(v);
+          props.onSelect(v);
           setView(v);
         }}
       />
-      {views.map((v) => (
-        <div key={v} class="stack" hidden={v !== view}>
-          {visited.has(v) && panel(v)}
-        </div>
-      ))}
+      <Panels ids={views} selected={view}>
+        {(v) => (v === 'shared' ? <Shared /> : <DataPanel view={v} unlocked refresh={seen[v]} />)}
+      </Panels>
     </div>
   );
 }
@@ -119,9 +147,9 @@ function deviceTimes(tabsUpdated: number, lastSeen: number | undefined, now: num
   return { label: `seen ${timeAgo(Math.max(lastSeen, tabsUpdated), now)}`, title: `Tabs changed ${changed}` };
 }
 
-function OpenTabs() {
+function OpenTabs({ refresh }: { refresh?: number }) {
   const [refreshes, setRefreshes] = useState(0);
-  const { value, error, loading } = useAsync(() => send('browseTabs', {}), [refreshes]);
+  const { value, error, loading } = useAsync(() => send('browseTabs', {}), [refreshes, refresh]);
   const registry = useStorageItem(devicesItem) ?? [];
   const lastSeen = new Map(registry.map((d) => [d.id, d.last_seen]));
   // A snapshot carries the name its device had when it uploaded; the registry has the current one.
@@ -132,7 +160,11 @@ function OpenTabs() {
   const collapsed = loadCollapsed();
   return (
     <>
-      <LoadedLine loadedAt={value.loadedAt} error={value.error} onRefresh={() => setRefreshes((n) => n + 1)} />
+      <LoadedLine
+        loadedAt={value.loadedAt}
+        error={value.error}
+        onRefresh={refresh === undefined ? () => setRefreshes((n) => n + 1) : undefined}
+      />
       {loading && <p class="muted">Refreshing…</p>}
       <div>
         {value.devices.length === 0 && <p class="muted">No other devices have synced tabs yet.</p>}
@@ -151,7 +183,7 @@ function OpenTabs() {
               }}
             >
               <summary title={times.title}>
-                {`${names.get(d.deviceId) ?? d.deviceName} · ${tabs.length} tabs `}
+                {`${names.get(d.deviceId) ?? d.deviceName} · ${tabs.length} ${tabs.length === 1 ? 'tab' : 'tabs'} `}
                 <span class="muted">{`· ${times.label}`}</span>
               </summary>
               <ul class="tabs">
@@ -183,7 +215,7 @@ function hostOf(url: string): string {
  * "View only · loaded 2 min ago" and a Refresh button; with `error`, the list below is the last
  * copy, so it says why it couldn't be updated.
  */
-function LoadedLine(props: { loadedAt: number; error?: string; onRefresh: () => void }) {
+function LoadedLine(props: { loadedAt: number; error?: string; onRefresh?: () => void }) {
   const now = useNow();
   const loaded = `loaded ${timeAgo(props.loadedAt, now)}`;
   return (
@@ -193,21 +225,30 @@ function LoadedLine(props: { loadedAt: number; error?: string; onRefresh: () => 
       ) : (
         <span class="muted">{`${VIEW_ONLY} · ${loaded}`}</span>
       )}
-      <button type="button" onClick={props.onRefresh}>
-        Refresh
-      </button>
+      {props.onRefresh && (
+        <button type="button" onClick={props.onRefresh}>
+          Refresh
+        </button>
+      )}
     </div>
   );
 }
 
-function Bookmarks() {
+function Bookmarks({ refresh }: { refresh?: number }) {
   const [refreshes, setRefreshes] = useState(0);
-  const { value, error, loading } = useAsync(() => send('browseBookmarks', { refresh: refreshes > 0 }), [refreshes]);
+  const { value, error, loading } = useAsync(
+    () => send('browseBookmarks', { refresh: refreshes > 0 || (refresh ?? 0) > 0 }),
+    [refreshes, refresh],
+  );
   if (error) return <p class="error">{error}</p>;
   if (!value) return <p class="muted">Loading bookmarks…</p>;
   return (
     <>
-      <LoadedLine loadedAt={value.loadedAt} error={value.error} onRefresh={() => setRefreshes((n) => n + 1)} />
+      <LoadedLine
+        loadedAt={value.loadedAt}
+        error={value.error}
+        onRefresh={refresh === undefined ? () => setRefreshes((n) => n + 1) : undefined}
+      />
       {loading && <p class="muted">Refreshing…</p>}
       {value.roots.length === 0 && <p class="muted">No bookmarks yet.</p>}
       {value.roots.map((root, i) => (
@@ -233,7 +274,7 @@ function BookmarkNode({ node, open = false }: { node: BookmarkView; open?: boole
 }
 
 /** Newest first; the next page loads as the end of the list scrolls into view. */
-function History() {
+function History({ refresh }: { refresh?: number }) {
   const [view, setView] = useState<HistoryView>();
   const [status, setStatus] = useState<{ text: string; error?: true }>({ text: 'Loading…' });
   const loading = useRef(false);
@@ -256,7 +297,7 @@ function History() {
       loading.current = false;
     }
   };
-  useEffect(() => void load({}), []);
+  useEffect(() => void load(refresh ? { refresh: true } : {}), [refresh]);
 
   // A new observer after each page reports the sentinel again even if it never left the
   // viewport, so a page too short to scroll keeps loading until it fills the screen.
@@ -276,7 +317,11 @@ function History() {
     <>
       <div>
         {view && (
-          <LoadedLine loadedAt={view.loadedAt} error={view.error} onRefresh={() => void load({ refresh: true })} />
+          <LoadedLine
+            loadedAt={view.loadedAt}
+            error={view.error}
+            onRefresh={refresh === undefined ? () => void load({ refresh: true }) : undefined}
+          />
         )}
       </div>
       <ul class="tabs history">

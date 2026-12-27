@@ -1,30 +1,61 @@
+/* Cobalt accent, tinted cards, compact rows. --tap is the minimum size of a touch target: 0 with a mouse. */
 :root {
   color-scheme: light dark;
   --bg: #ffffff;
-  --fg: #1d1d1f;
-  --muted: #6b6b70;
-  --border: #d9d9de;
-  --accent: #2f6fdb;
-  --error: #c62828;
-  --ok: #26734a;
-  --hover: #f1f3f7;
-  --on-accent: #fff;
+  --fg: #18181b;
+  --muted: #52525b;
+  --border: #e4e4e7;
+  --surface: #f6f7f9;
+  --hover: #eef0f4;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: #eff6ff;
+  --on-accent: #ffffff;
+  --error: #c01c1c;
+  --error-soft: #fef2f2;
+  --ok: #166534;
+  --ok-soft: #dcfce7;
+  --badge-bg: #e4e4e7;
+  --badge-fg: #3f3f46;
   /* Controls need 3:1 against the page; --border stays faint for separators. */
-  --input-border: #8a8a90;
+  --input-border: #85858e;
+  --tap: 0px;
+  --input-font: 1em;
+  --check: 15px;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #1e1f22;
-    --fg: #e8e8ea;
-    --muted: #9a9aa2;
-    --border: #3a3b40;
-    --accent: #6b9bff;
-    --error: #ff6b6b;
-    --ok: #4cc38a;
-    --hover: #2a2c31;
-    --on-accent: #0b1a33;
-    --input-border: #6a6b72;
+    --bg: #18191c;
+    --fg: #f4f4f5;
+    --muted: #a1a1aa;
+    --border: #2e3138;
+    --surface: #22242a;
+    --hover: #2b2e36;
+    --accent: #60a5fa;
+    --accent-hover: #93c5fd;
+    --accent-soft: #1e2a3d;
+    --on-accent: #09152b;
+    --error: #f87171;
+    --error-soft: #33222a;
+    --ok: #4ade80;
+    --ok-soft: #1d3128;
+    --badge-bg: #32353e;
+    --badge-fg: #e4e4e7;
+    --input-border: #6b6f7b;
   }
+}
+/* Touch screens, and Firefox for Android whatever pointer it reports: 44px targets, and 16px inputs so iOS doesn't zoom. */
+@media (pointer: coarse) {
+  :root {
+    --tap: 44px;
+    --input-font: 16px;
+    --check: 22px;
+  }
+}
+html.android {
+  --tap: 44px;
+  --input-font: 16px;
+  --check: 22px;
 }
 /* Author display rules (e.g. label { display: flex }) would otherwise beat the built-in hidden style. */
 [hidden] {
@@ -47,11 +78,39 @@ h1 {
   margin: 0 0 12px;
 }
 h2 {
-  font-size: 0.9em;
-  margin: 16px 0 6px;
+  font-size: 0.85em;
+  margin: 12px 0 6px;
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+h2.screen-title {
+  font-size: 1.15em;
+  color: var(--fg);
+  text-transform: none;
+  letter-spacing: -0.01em;
+}
+a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  color: var(--accent);
+  text-underline-offset: 2px;
+}
+a:hover {
+  color: var(--accent-hover);
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .send {
   display: flex;
@@ -69,7 +128,20 @@ h3 {
 .error {
   color: var(--error);
   font-size: 0.875em;
-  min-height: 1em;
+  overflow-wrap: anywhere;
+}
+/* Takes no room, or flex gap, while empty, but stays in the accessibility tree so that an alert that fills is announced. */
+.error:empty,
+.muted:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+p {
+  overflow-wrap: anywhere;
 }
 form,
 .stack {
@@ -82,11 +154,6 @@ form,
   gap: 8px;
   align-items: center;
   justify-content: space-between;
-}
-fieldset {
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 8px 12px;
 }
 /* Wraps a form's controls only so they can be disabled together; it has no look of its own. */
 fieldset.plain {
@@ -101,9 +168,11 @@ fieldset.plain {
 label.check {
   flex-direction: row;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
+  min-height: var(--tap);
   font-size: 1em;
   color: var(--fg);
+  cursor: pointer;
 }
 label {
   display: flex;
@@ -112,33 +181,77 @@ label {
   font-size: 0.875em;
   color: var(--muted);
 }
-input {
+input,
+select {
   font: inherit;
+  font-size: var(--input-font);
+  min-height: var(--tap);
+  box-sizing: border-box;
+  min-width: 0;
   color: var(--fg);
   background: var(--bg);
   border: 1px solid var(--input-border);
-  border-radius: 6px;
-  padding: 6px 8px;
+  border-radius: 7px;
+  padding: 6px 9px;
+}
+input::placeholder {
+  color: var(--muted);
+}
+input[type='checkbox'] {
+  flex: none;
+  width: var(--check);
+  height: var(--check);
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--accent);
 }
 button,
 a.button {
   font: inherit;
   cursor: pointer;
-  border-radius: 6px;
-  padding: 6px 12px;
+  min-height: var(--tap);
+  min-width: var(--tap);
+  border-radius: 7px;
+  padding: 5px 11px;
   border: 1px solid var(--input-border);
   background: var(--bg);
   color: var(--fg);
+  transition:
+    background-color 120ms,
+    border-color 120ms,
+    color 120ms;
+}
+a.button {
+  justify-content: center;
+  text-decoration: none;
+}
+button:hover:not(:disabled),
+a.button:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+button:active:not(:disabled),
+a.button:active {
+  transform: translateY(1px);
 }
 button.danger {
   border-color: var(--error);
   color: var(--error);
 }
+button.danger:hover:not(:disabled) {
+  background: var(--error-soft);
+  color: var(--error);
+}
 button.primary,
 a.button.primary {
-  text-decoration: none;
   background: var(--accent);
   border-color: var(--accent);
+  color: var(--on-accent);
+}
+button.primary:hover:not(:disabled),
+a.button.primary:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
   color: var(--on-accent);
 }
 button:disabled {
@@ -152,10 +265,11 @@ button:disabled {
 }
 .tabs a {
   display: flex;
+  box-sizing: border-box;
   gap: 8px;
   align-items: center;
-  padding: 4px 6px;
-  border-radius: 4px;
+  padding: 5px 6px;
+  border-radius: 6px;
   color: inherit;
   text-decoration: none;
   overflow: hidden;
@@ -164,6 +278,10 @@ button:disabled {
 }
 .tabs a:hover {
   background: var(--hover);
+  color: inherit;
+}
+.tabs a:active {
+  background: var(--border);
 }
 /* A long title shrinks with an ellipsis; the host and time after it stay readable. */
 .tabs .page-title {
@@ -197,9 +315,9 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 3px;
-  background: var(--border);
-  color: var(--muted);
+  border-radius: 4px;
+  background: var(--badge-bg);
+  color: var(--badge-fg);
   font-size: 10px;
   font-weight: 600;
 }
@@ -228,7 +346,8 @@ button:disabled {
   text-align: center;
   padding: 10px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 8px;
+  background: var(--bg);
   user-select: all;
 }
 .pairing-code {
@@ -250,13 +369,42 @@ button:disabled {
   border-radius: 4px;
 }
 .other-ways {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.other-ways-buttons {
   justify-content: flex-start;
   flex-wrap: wrap;
-  margin-top: 16px;
 }
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.label-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.label-head a {
+  font-size: 0.875em;
+}
+/* Padding, not only min-height: a list-item can't centre its text, so the extra height would all sit under it. */
 details summary {
   cursor: pointer;
-  margin: 4px 0;
+  box-sizing: border-box;
+  min-height: var(--tap);
+  padding-block: max(4px, calc((var(--tap) - 1.4em) / 2));
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+details summary:hover {
+  color: var(--accent);
 }
 
 .server-row {
@@ -281,25 +429,75 @@ details summary {
   color: var(--error);
 }
 
-/* Tabs wrap onto a second line rather than scroll: a scrolled-off tab is easy to miss. */
+/* One row, always: four short labels fit a 360px screen. */
 .mode-tabs {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 2px;
   margin-bottom: 12px;
   border-bottom: 1px solid var(--border);
 }
-.mode-tab {
+button.mode-tab {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
   white-space: nowrap;
   border: 0;
   border-bottom: 2px solid transparent;
-  border-radius: 0;
+  border-radius: 6px 6px 0 0;
+  margin-bottom: -1px;
   background: none;
-  padding: 6px 8px;
+  color: var(--muted);
+  font-weight: 500;
+  padding: 7px 11px;
 }
-.mode-tab.active {
+button.mode-tab.active {
+  color: var(--accent);
   border-bottom-color: var(--accent);
   font-weight: 600;
+}
+@media (max-width: 480px) {
+  button.mode-tab {
+    flex-grow: 1;
+    padding-inline: 6px;
+  }
+}
+.mode-tabs.segmented {
+  align-self: flex-start;
+  gap: 2px;
+  margin: 0;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.segmented button.mode-tab {
+  border: 0;
+  border-radius: 6px;
+  margin: 0;
+  padding: 4px 11px;
+}
+.segmented button.mode-tab.active {
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.15);
+}
+.count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border-radius: 99px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 10.5px;
+  font-weight: 700;
 }
 button.link {
   border: 0;
@@ -308,6 +506,10 @@ button.link {
   color: var(--accent);
   text-decoration: underline;
   cursor: pointer;
+}
+button.link:hover:not(:disabled) {
+  background: none;
+  color: var(--accent-hover);
 }
 
 .recovery-actions {
@@ -322,29 +524,63 @@ button.copy-failed {
   color: var(--error);
 }
 
-.sync-line {
+.popup-header {
   display: flex;
-  gap: 6px;
+  flex-wrap: nowrap;
   align-items: center;
-  margin-top: 16px;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 .popup-header h1 {
   margin: 0;
 }
+.header-actions {
+  display: flex;
+  flex: none;
+  gap: 4px;
+}
+.sync-line {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+  padding: 3px 4px 3px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+}
+.sync-line > .sync-text {
+  flex: 1;
+  min-width: 0;
+}
+.dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  background: var(--ok);
+}
+.dot.bad {
+  background: var(--error);
+}
+.dot.idle {
+  background: var(--muted);
+}
 button.icon-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: max(28px, var(--tap));
+  min-height: max(28px, var(--tap));
   border: 0;
   background: none;
-  padding: 2px 6px;
+  padding: 0;
   font-size: 16px;
   line-height: 1;
   color: var(--muted);
-  cursor: pointer;
 }
-button.icon-button:hover:not(:disabled) {
-  color: var(--fg);
-}
-button.icon-button.spinning {
-  display: inline-block;
+button.icon-button.spinning svg {
   animation: spin 0.8s linear infinite;
 }
 @keyframes spin {
@@ -353,9 +589,26 @@ button.icon-button.spinning {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  button.icon-button.spinning {
+  button.icon-button.spinning svg {
     animation: none;
   }
+}
+.send-block {
+  margin-bottom: 10px;
+}
+.send button {
+  border-color: var(--border);
+  border-radius: 99px;
+  padding: 4px 11px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.send button:hover:not(:disabled) {
+  border-color: var(--input-border);
+}
+.send button.primary,
+.send button.primary:hover:not(:disabled) {
+  border-color: var(--accent);
 }
 
 .scanner {
@@ -372,40 +625,6 @@ button.icon-button.spinning {
   object-fit: cover;
 }
 
-/* Touch screens: bigger targets, and 16px inputs so iOS doesn't zoom the page on focus. */
-@media (pointer: coarse) {
-  button,
-  input:not([type='checkbox']),
-  select {
-    min-height: 44px;
-  }
-  input:not([type='checkbox']) {
-    font-size: 16px;
-  }
-  input[type='checkbox'] {
-    width: 22px;
-    height: 22px;
-  }
-  button.icon-button {
-    min-width: 44px;
-  }
-  .tabs a,
-  button.link {
-    min-height: 44px;
-  }
-  /* 44px including the padding; otherwise each row is 52px with one line of text in it. */
-  .tabs a {
-    box-sizing: border-box;
-  }
-  /* Padding, not only min-height: a list-item can't centre its text, so the extra height would all sit under it. */
-  details summary {
-    min-height: 44px;
-    box-sizing: border-box;
-    padding-block: 12px;
-    margin: 0;
-    display: list-item;
-  }
-}
 /* Narrow screens: let button rows and long values wrap instead of overflowing. */
 @media (max-width: 480px) {
   .row {
@@ -422,6 +641,9 @@ h1.brand {
   display: flex;
   gap: 8px;
   align-items: center;
+  min-width: 0;
+  white-space: nowrap;
+  letter-spacing: -0.01em;
 }
 h1.brand img {
   flex: none;
@@ -458,7 +680,8 @@ h1.brand img {
   white-space: nowrap;
 }
 .share-head a {
-  color: var(--accent);
+  display: block;
+  line-height: max(1.4em, var(--tap));
   text-decoration: none;
 }
 .share-head a:hover {
@@ -479,9 +702,23 @@ h1.brand img {
 }
 .share-status > span {
   font-size: 1em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.share-actions {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 10px;
+}
+.share-actions:empty {
+  display: none;
 }
 .share-status a.button {
   padding: 2px 10px;
+}
+.share-status button.link {
+  text-align: left;
 }
 /* The file picker: click to choose, or drop files on it. */
 button.drop-zone {
@@ -496,10 +733,10 @@ button.drop-zone {
   background: var(--bg);
   text-align: center;
 }
-button.drop-zone:hover,
+button.drop-zone:hover:not(:disabled),
 button.drop-zone.dragging {
   border-color: var(--accent);
-  background: var(--hover);
+  background: var(--accent-soft);
 }
 button.drop-zone .muted {
   font-size: 0.875em;
@@ -521,4 +758,206 @@ button.drop-zone .muted {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Cards, on the settings page and in the Shared list. */
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.card h2,
+.card h3 {
+  margin: 0;
+  font-size: 1em;
+  font-weight: 650;
+  color: var(--fg);
+  text-transform: none;
+  letter-spacing: 0;
+}
+.card p {
+  margin: 0;
+}
+.card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.card-head > .muted {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.group + .group {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.card.danger-zone {
+  border-color: color-mix(in srgb, var(--error) 40%, var(--border));
+}
+.card.danger-zone h2 {
+  color: var(--error);
+}
+.confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+progress.usage {
+  appearance: none;
+  width: 100%;
+  height: 7px;
+  border: 0;
+  border-radius: 99px;
+  overflow: hidden;
+  background: var(--border);
+}
+progress.usage::-webkit-progress-bar {
+  background: var(--border);
+}
+progress.usage::-webkit-progress-value {
+  border-radius: 99px;
+  background: var(--accent);
+}
+progress.usage::-moz-progress-bar {
+  border-radius: 99px;
+  background: var(--accent);
+}
+
+/* The settings page's header: the name, then the account, which opens the Account tab. */
+.page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.page-header h1 {
+  margin: 0;
+}
+button.account-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 10px;
+  border-color: var(--border);
+  border-radius: 99px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.875em;
+}
+.account-pill > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.device-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.device-info {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.device-name {
+  font-weight: 550;
+}
+.tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: 99px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.8em;
+  font-weight: 600;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: auto;
+}
+form.rename {
+  flex-direction: row;
+  flex-wrap: wrap;
+  flex: 1;
+  gap: 6px;
+}
+form.rename input {
+  flex: 1 1 80px;
+}
+.pairing-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pairing-flow:empty {
+  display: none;
+}
+footer.about {
+  padding: 2px 2px 16px;
+  color: var(--muted);
+  font-size: 0.875em;
+  line-height: 1.45;
+}
+footer.about p {
+  margin: 4px 0;
+}
+.about-links {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 14px;
+  row-gap: 0;
+}
+.danger-zone > button,
+.danger-zone > .confirm {
+  align-self: flex-start;
+}
+/* Explanations line up with the text of the checkbox above them. */
+.group > label.check ~ .muted,
+.group > div > label.check ~ .muted {
+  padding-left: calc(var(--check) + 9px);
+}
+/* The question on its own line, so the two answers stay together. */
+.confirm > span {
+  flex: 1 1 100%;
+  text-align: right;
+}
+.danger-zone > .confirm {
+  justify-content: flex-start;
+}
+.danger-zone > .confirm > span {
+  text-align: left;
+}
+@media (prefers-reduced-motion: reduce) {
+  button,
+  a.button {
+    transition: none;
+  }
 }

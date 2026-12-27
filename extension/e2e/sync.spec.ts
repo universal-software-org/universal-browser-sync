@@ -346,7 +346,8 @@ test('the options page shows the account bookmarks and history', async () => {
 
   // The tab order (Shared joins once the device list, with the CLI, has loaded), and open
   // tabs shown as in the popup (none from other devices here).
-  await expect(options.getByRole('tab')).toContainText(['Options', 'Open tabs', 'History', 'Bookmarks', 'About']);
+  // Three tabs while there is no other device to share with, then the views under Browse.
+  await expect(options.getByRole('tab')).toContainText(['Sync', 'Browse', 'Account', 'Open tabs']);
   await options.getByRole('tab', { name: 'Open tabs' }).click();
   await expect(options.getByText('No other devices have synced tabs yet.')).toBeVisible();
 
@@ -372,6 +373,7 @@ test('the storage line updates after a sync, without a reload', async () => {
 
   const options = await context.newPage();
   await options.goto(`${extensionUrl}/options.html`);
+  await options.getByRole('tab', { name: 'Account' }).click();
   const usage = options.getByText(/^Storage: \d+ KiB of \d+ (MiB|GiB) used$/);
   await expect(usage).toBeVisible({ timeout: 15_000 });
   const shown = async () => Number((await usage.textContent())!.match(/\d+/)![0]);
@@ -468,6 +470,7 @@ test('changing the passphrase in the browser: the old one stops working, the new
   const options = await context.newPage();
   await options.goto(`${extensionUrl}/options.html`);
   await expect(options.getByText(`Signed in as ${login}`)).toBeVisible();
+  await options.getByRole('tab', { name: 'Account' }).click();
   await options.getByText('Change passphrase', { exact: true }).first().click();
   await options.getByLabel('Current passphrase').fill(PASSPHRASE);
   await options.getByLabel('New passphrase', { exact: true }).fill(NEW_PASSPHRASE);
@@ -592,6 +595,7 @@ test('deleting the account in the browser needs the login and passphrase, signs 
   const options = await context.newPage();
   await options.goto(`${extensionUrl}/options.html`);
   await expect(options.getByText(`Signed in as ${login}`)).toBeVisible();
+  await options.getByRole('tab', { name: 'Account' }).click();
   await options.getByText('Delete account', { exact: true }).first().click();
 
   // A wrong login or passphrase deletes nothing.
@@ -612,7 +616,7 @@ test('deleting the account in the browser needs the login and passphrase, signs 
   expect(() => ubs(other, 'login', '--server', server, '--login', login)).toThrow();
 });
 
-test('renaming this device in the browser shows in the page header and on the other devices', async () => {
+test('renaming this device in the browser shows on its card and on the other devices', async () => {
   const server = process.env.UBS_E2E_SERVER!;
   const login = `e2e-rename-${Date.now()}@example.com`;
   const extensionUrl = await signUpInBrowser(server, login);
@@ -621,12 +625,79 @@ test('renaming this device in the browser shows in the page header and on the ot
   expect(ubs(session, 'devices')).toContain('E2E Chromium');
 
   const options = await context.newPage();
-  options.on('dialog', (d) => void d.accept('Renamed Chromium'));
   await options.goto(`${extensionUrl}/options.html`);
-  await options.getByRole('button', { name: 'Rename' }).first().click();
-  await expect(options.getByText('Renamed Chromium (this device)')).toBeVisible();
+  const rename = options.getByRole('button', { name: 'Rename E2E Chromium' });
+  const field = options.getByRole('textbox', { name: 'New name for E2E Chromium' });
+  // Escape and Cancel leave the name alone.
+  await rename.click();
+  await field.fill('Not this');
+  await field.press('Escape');
+  await rename.click();
+  await options.getByRole('button', { name: 'Cancel' }).click();
+  await expect(field).toHaveCount(0);
+  await rename.click();
+  await field.fill('Renamed Chromium');
+  await field.press('Enter');
+  await expect(options.locator('.card-head', { hasText: 'This device' })).toContainText('Renamed Chromium');
+  await expect(options.locator('.device-row', { hasText: 'Renamed Chromium' })).toContainText('This device');
   await expect.poll(() => ubs(session, 'devices')).toContain('Renamed Chromium');
   expect(ubs(session, 'devices')).not.toContain('E2E Chromium');
+  expect(ubs(session, 'devices')).not.toContain('Not this');
+});
+
+test('removing a device and signing out each take a second click', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-confirm-${Date.now()}@example.com`;
+  const extensionUrl = await signUpInBrowser(server, login);
+  const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
+  ubs(session, 'login', '--server', server, '--login', login);
+
+  const options = await context.newPage();
+  await options.goto(`${extensionUrl}/options.html`);
+  const remove = options.getByRole('button', { name: /^Remove ubs-cli/ });
+  await remove.click();
+  await options.getByRole('button', { name: 'Cancel' }).click();
+  expect(ubs(session, 'devices')).toContain('ubs-cli');
+  await remove.click();
+  await options.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await expect(remove).toHaveCount(0);
+  expect(() => ubs(session, 'devices')).toThrow();
+
+  await options.getByRole('tab', { name: 'Account' }).click();
+  const signOut = options.getByRole('button', { name: 'Sign out of this device' });
+  await signOut.click();
+  await options.getByRole('button', { name: 'Cancel' }).click();
+  await signOut.click();
+  await options.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await expect(options.getByRole('heading', { name: 'Set up sync' })).toBeVisible({ timeout: 15_000 });
+});
+
+test('replacing local data on sign-in asks first, and only the second button goes ahead', async () => {
+  const server = process.env.UBS_E2E_SERVER!;
+  const login = `e2e-replace-${Date.now()}@example.com`;
+  const extensionUrl = await signUpInBrowser(server, login);
+  const options = await context.newPage();
+  await options.goto(`${extensionUrl}/options.html#account`);
+  await options.getByRole('button', { name: 'Sign out of this device' }).click();
+  await options.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await expect(options.getByRole('heading', { name: 'Set up sync' })).toBeVisible({ timeout: 15_000 });
+
+  await options.getByLabel('Server').fill(server);
+  await options.getByLabel('Login (email or username)').fill(login);
+  await options.getByLabel('Passphrase', { exact: true }).fill(PASSPHRASE);
+  await options.getByLabel('Replace all data on this device').check();
+  const signIn = options.getByRole('button', { name: 'Sign in', exact: true });
+  const question = options.getByRole('group', { name: 'Confirm replacing local data' });
+  await signIn.click();
+  await expect(question).toBeVisible();
+  // Enter in a field is not an answer.
+  await options.getByLabel('Passphrase', { exact: true }).press('Enter');
+  await question.getByRole('button', { name: 'Cancel' }).click();
+  await expect(question).toHaveCount(0);
+  await expect(signIn).toBeEnabled();
+  await signIn.click();
+  await question.getByRole('button', { name: 'Delete and continue' }).click();
+  await expect(options.getByText(`Signed in as ${login}`)).toBeVisible({ timeout: 30_000 });
 });
 
 test('turning Open tabs off in the browser stops uploading them, turning it back on uploads again', async () => {
@@ -983,7 +1054,7 @@ test('pairing: Chromium shows a code, the CLI joins with its link', async () => 
 
   const options = await context.newPage();
   await options.goto(`${extensionUrl}/options.html`);
-  await options.getByRole('button', { name: 'Show a code for a new device' }).click();
+  await options.getByRole('button', { name: 'Pair a new device' }).click();
   await expect(options.locator('.qr svg')).toBeVisible();
   await expect(options.getByText(/Anyone who scans this can ask to join your account/)).toBeVisible();
   const code = (await options.locator('.pairing-code').textContent())!.trim();
@@ -1001,7 +1072,7 @@ test('pairing: Chromium shows a code, the CLI joins with its link', async () => 
   await options.getByRole('button', { name: 'Add device' }).click();
   await expect(options.getByText(/^Added /)).toBeVisible();
   // Another device can be added without reloading.
-  await expect(options.getByRole('button', { name: 'Show a code for a new device' })).toBeVisible();
+  await expect(options.getByRole('button', { name: 'Pair a new device' })).toBeVisible();
 
   expect(await joining.exited).toBe(0);
   expect(ubs(session, 'devices')).toContain('E2E Chromium');

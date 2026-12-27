@@ -42,14 +42,18 @@ function Popup() {
 
 function SignedOut() {
   return (
-    <>
+    <div class="stack">
       <BrandTitle />
       <SignOutNotice />
-      <p class="muted">Sync tabs, history and bookmarks, end-to-end encrypted.</p>
-      <button class="primary" onClick={openSettings}>
-        Sign in or create account
-      </button>
-    </>
+      <div class="card">
+        <p class="muted">Sync tabs, history and bookmarks, end-to-end encrypted.</p>
+        <div class="row">
+          <button class="primary" onClick={openSettings}>
+            Sign in or create account
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -57,40 +61,45 @@ function Locked({ status, onUnlocked }: { status: SignedInStatus; onUnlocked: ()
   const [passphrase, setPassphrase] = useState('');
   const { busy, error, run } = useBusy();
   return (
-    <>
-      <h1>Sync is locked</h1>
-      <p class="muted">{status.login}</p>
-      <Form
-        busy={busy}
-        onSubmit={() =>
-          void run(async () => {
-            await send('unlock', { passphrase });
-            onUnlocked();
-          })
-        }
-      >
-        <label>
-          Passphrase
-          <input
-            type="password"
-            autocomplete="current-password"
-            required
-            autofocus
-            value={passphrase}
-            onInput={(e) => setPassphrase(e.currentTarget.value)}
-          />
-        </label>
-        <button class="primary" type="submit">
-          Unlock
-        </button>
-        <div class="error" role="alert">
-          {error}
-        </div>
-      </Form>
-      <div class="row">
+    <div class="stack">
+      <div class="popup-header">
+        <BrandTitle />
         <SettingsButton />
       </div>
-    </>
+      <div class="card">
+        <h2 class="screen-title">Sync is locked</h2>
+        <p class="muted">{status.login}</p>
+        <Form
+          busy={busy}
+          onSubmit={() =>
+            void run(async () => {
+              await send('unlock', { passphrase });
+              onUnlocked();
+            })
+          }
+        >
+          <label>
+            Passphrase
+            <input
+              type="password"
+              autocomplete="current-password"
+              required
+              autofocus
+              value={passphrase}
+              onInput={(e) => setPassphrase(e.currentTarget.value)}
+            />
+          </label>
+          <div class="row">
+            <button class="primary" type="submit">
+              Unlock
+            </button>
+          </div>
+          <div class="error" role="alert">
+            {error}
+          </div>
+        </Form>
+      </div>
+    </div>
   );
 }
 

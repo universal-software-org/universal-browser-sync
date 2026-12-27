@@ -165,7 +165,7 @@ async function captureRaw(context: BrowserContext, ext: string, server: string, 
   const options = await seed(context, ext, server, login);
 
   const popup = await context.newPage();
-  await popup.setViewportSize({ width: 360, height: 520 });
+  await popup.setViewportSize({ width: 388, height: 540 });
   await popup.goto(`${ext}/popup.html`);
   await popup.getByRole('button', { name: 'Sync now' }).click();
   await expect(popup.getByText('Synced just now')).toBeVisible({ timeout: 15_000 });
@@ -175,6 +175,8 @@ async function captureRaw(context: BrowserContext, ext: string, server: string, 
   await popup.screenshot({ path: `${RAW}/popup-open-tabs.png` });
   await popup.getByRole('tab', { name: 'Shared' }).click();
   await expect(popup.getByText('Send files to')).toBeVisible({ timeout: 15_000 });
+  // Off the tab just clicked, so it isn't drawn hovered.
+  await popup.mouse.move(0, 0);
   await popup.screenshot({ path: `${RAW}/popup-shared.png`, fullPage: true });
 
   const settings = await context.newPage();
@@ -183,15 +185,15 @@ async function captureRaw(context: BrowserContext, ext: string, server: string, 
   await expect(settings.getByText('Pixel 8 (Firefox)').first()).toBeVisible({ timeout: 15_000 });
   await disguise(settings, server, login);
   await settings.screenshot({ path: `${RAW}/settings.png` });
-  await settings.getByRole('button', { name: 'Show a code for a new device' }).click();
+  await settings.getByRole('button', { name: 'Pair a new device' }).click();
   await expect(settings.locator('.qr svg')).toBeVisible();
   await disguise(settings, server, login);
-  await settings.locator('fieldset', { has: settings.locator('.qr') }).screenshot({ path: `${RAW}/pairing.png` });
+  await settings.locator('.pairing-flow').screenshot({ path: `${RAW}/pairing.png` });
 
   // Firefox for Android keeps a received file until it is saved from Shared.
   await options.evaluate(async () => {
     const db: IDBDatabase = await new Promise((resolve, reject) => {
-      const r = indexedDB.open('ubs-files', 1);
+      const r = indexedDB.open('ubs-files');
       r.onsuccess = () => resolve(r.result);
       r.onerror = () => reject(r.error);
     });
@@ -253,9 +255,9 @@ const STYLE = `
   .page { padding: 48px 64px; color: #1f2937; }
   .page .t { height: 26px; width: 46%; background: #d6dbe4; border-radius: 6px; margin-bottom: 26px; }
   .page .l { height: 12px; background: #e6e9ef; border-radius: 6px; margin-bottom: 14px; }
-  .popup { position: absolute; right: 18px; top: 52px; width: 360px; border-radius: 10px; overflow: hidden;
+  .popup { position: absolute; right: 18px; top: 52px; width: 388px; border-radius: 10px; overflow: hidden;
     background: #fff; box-shadow: 0 16px 48px rgba(0,0,0,.35), 0 0 0 1px rgba(0,0,0,.08); }
-  .popup img { display: block; width: 360px; }
+  .popup img { display: block; width: 388px; }
   .cards { position: absolute; inset: 0 0 40px; display: flex; gap: 48px; align-items: flex-start; justify-content: center; }
   .card { padding: 18px 20px; border-radius: 14px; overflow: hidden; background: #fff; box-shadow: 0 30px 80px rgba(0,0,0,.5); }
   .card img { display: block; }
@@ -312,7 +314,7 @@ const SHOTS: { name: string; body: () => string }[] = [
     body: () =>
       header(
         'On your phone, <em>too</em>',
-        'Firefox for Android shows your open tabs, sends tabs, and receives files.',
+        'Works on Android browsers that support extensions — open tabs, sending tabs, and files.',
       ) +
       `<div class="stage"><div class="cards">
         <ul><li>See the tabs open on your computers</li><li>Send the tab you're reading to another device</li><li>Files sent to the phone wait under Shared until you save them</li></ul>
@@ -352,6 +354,7 @@ test('store screenshots', async () => {
   const context = await chromium.launchPersistentContext('', {
     channel: 'chromium',
     colorScheme: 'light',
+    reducedMotion: 'reduce',
     deviceScaleFactor: 2,
     args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
   });

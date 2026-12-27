@@ -1,5 +1,5 @@
 // Fields shared by the sign-in, pairing and recovery screens.
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useId, useRef, useState } from 'preact/hooks';
 
 import type { ServerCheck } from '@/background/server';
 import { send } from '@/lib/messages';
@@ -120,12 +120,21 @@ export function ServerField(props: {
     );
   };
 
+  const inputId = useId();
   return (
     <div class="stack">
-      <label>
-        Server
+      <div class="field-group">
+        <div class="label-head">
+          <label for={inputId}>Server</label>
+          {!props.readOnly && (
+            <a href={SELF_HOSTING} target="_blank" rel="noopener noreferrer">
+              Set up your own
+            </a>
+          )}
+        </div>
         <div class="server-row">
           <input
+            id={inputId}
             type="url"
             value={props.value}
             readOnly={props.readOnly}
@@ -145,16 +154,8 @@ export function ServerField(props: {
             Check
           </button>
         </div>
-      </label>
+      </div>
       <div class="muted">{mark.detail}</div>
-      {!props.readOnly && (
-        <div class="muted">
-          No server yet?{' '}
-          <a href={SELF_HOSTING} target="_blank" rel="noopener noreferrer">
-            Set up your own
-          </a>
-        </div>
-      )}
       <div class="error" hidden={!isInsecureServer(props.value)}>
         {INSECURE_WARNING}
       </div>
@@ -165,8 +166,48 @@ export function ServerField(props: {
 export const REPLACE_WARNING =
   'Deletes all bookmarks and history in this browser. Once you turn on bookmark and history sync, only what is in your account will be here. If this browser also syncs with Google, Microsoft or Firefox, those deletions can sync there too.';
 
-/** Asked at submit time, so the box can still be unticked after reading the warning. */
-export const confirmReplace = (checked: boolean) => !checked || confirm(`${REPLACE_WARNING}\n\nContinue?`);
+/**
+ * Asked at submit time, so the box can still be unticked after reading the warning. The answer is a
+ * second click on a submit button, so the form's handler still runs inside a click and can ask for
+ * permissions. `ok()` in the submit handler says whether to go on; `asking` says to show the question.
+ */
+export function useReplaceConfirm(replace: boolean) {
+  const [asked, setAsked] = useState(false);
+  const yes = useRef(false);
+  const asking = asked && replace;
+  return {
+    asking,
+    ok(): boolean {
+      const confirmed = yes.current;
+      yes.current = false;
+      setAsked(replace && !confirmed);
+      return !replace || confirmed;
+    },
+    accept: () => void (yes.current = true),
+    cancel: () => setAsked(false),
+  };
+}
+
+/**
+ * The question and its buttons, after the form's own submit button. That one is disabled while this
+ * shows, so pressing Enter in a field doesn't answer for the user.
+ */
+export function ReplaceConfirm({ confirm }: { confirm: ReturnType<typeof useReplaceConfirm> }) {
+  if (!confirm.asking) return null;
+  return (
+    <div class="card danger-zone" role="group" aria-label="Confirm replacing local data">
+      <p>Delete all bookmarks and history in this browser and continue?</p>
+      <div class="row">
+        <button type="submit" class="danger" onClick={confirm.accept}>
+          Delete and continue
+        </button>
+        <button type="button" onClick={confirm.cancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
 
 /** "Replace all data on this device": a checkbox with its warning, for existing accounts only. */
 export function ReplaceLocalField(props: { checked: boolean; onChange: (checked: boolean) => void; hidden?: boolean }) {
@@ -188,21 +229,24 @@ export function OtherWays({ current }: { current: 'signIn' | 'pair' | 'recover' 
   const { go } = useApp();
   return (
     <div class="row other-ways">
-      {current !== 'signIn' && (
-        <button type="button" onClick={() => go({ name: 'signIn' })}>
-          Sign in with passphrase
-        </button>
-      )}
-      {current !== 'pair' && (
-        <button type="button" onClick={() => go({ name: 'pair' })}>
-          Pair with a device
-        </button>
-      )}
-      {current !== 'recover' && (
-        <button type="button" onClick={() => go({ name: 'recover' })}>
-          Use recovery key
-        </button>
-      )}
+      <span class="muted other-ways-label">Other ways to set up</span>
+      <div class="row other-ways-buttons">
+        {current !== 'signIn' && (
+          <button type="button" onClick={() => go({ name: 'signIn' })}>
+            Sign in with passphrase
+          </button>
+        )}
+        {current !== 'pair' && (
+          <button type="button" onClick={() => go({ name: 'pair' })}>
+            Pair with a device
+          </button>
+        )}
+        {current !== 'recover' && (
+          <button type="button" onClick={() => go({ name: 'recover' })}>
+            Use recovery key
+          </button>
+        )}
+      </div>
     </div>
   );
 }

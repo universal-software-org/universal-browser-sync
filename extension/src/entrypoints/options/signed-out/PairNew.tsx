@@ -10,10 +10,11 @@ import { useApp } from '../context';
 import {
   DeviceNameField,
   OtherWays,
+  ReplaceConfirm,
   ReplaceLocalField,
   ServerField,
-  confirmReplace,
   useConnectionForm,
+  useReplaceConfirm,
 } from '../fields';
 import { POLL_MS, cameraMessage, formatSas } from '../helpers';
 import { hostOf, startServerAccess } from '../server-access';
@@ -26,17 +27,19 @@ export function PairNew() {
   const startOver = () => void send('joinCancel', {}).finally(() => setStep({ step: 'form' }));
   return (
     <>
-      <h1>Pair with a device</h1>
-      {step.step === 'form' && <PairForm onOffer={(login, from) => setStep({ step: 'account', login, from })} />}
-      {step.step === 'account' && (
-        <JoinAccount
-          login={step.login}
-          from={step.from}
-          onAccepted={() => setStep({ step: 'sas', from: step.from })}
-          onCancel={startOver}
-        />
-      )}
-      {step.step === 'sas' && <ShowSas from={step.from} onCancel={startOver} />}
+      <h2 class="screen-title">Pair with a device</h2>
+      <div class="card">
+        {step.step === 'form' && <PairForm onOffer={(login, from) => setStep({ step: 'account', login, from })} />}
+        {step.step === 'account' && (
+          <JoinAccount
+            login={step.login}
+            from={step.from}
+            onAccepted={() => setStep({ step: 'sas', from: step.from })}
+            onCancel={startOver}
+          />
+        )}
+        {step.step === 'sas' && <ShowSas from={step.from} onCancel={startOver} />}
+      </div>
     </>
   );
 }
@@ -45,6 +48,7 @@ function PairForm({ onOffer }: { onOffer: (login: string, from: string) => void 
   const { optionalCollections } = useApp();
   const [code, setCode] = useState('');
   const { serverUrl, setServerUrl, deviceName, setDeviceName, replace, setReplace } = useConnectionForm();
+  const confirmation = useReplaceConfirm(replace);
   const [scanning, setScanning] = useState(false);
   // Once the live camera is refused (Firefox for Android never gives an extension page the
   // camera), the phone's camera app takes a photo instead.
@@ -118,7 +122,7 @@ function PairForm({ onOffer }: { onOffer: (login: string, from: string) => void 
       setError(errorMessage(err));
       return;
     }
-    if (!confirmReplace(replace)) return;
+    if (!confirmation.ok()) return;
     // The link's server, if it carried one; the state above only has it on the next draw.
     const url = parsePairingLink(code).serverUrl ?? serverUrl;
     // permissions.request must run synchronously inside the click's user gesture.
@@ -139,8 +143,8 @@ function PairForm({ onOffer }: { onOffer: (login: string, from: string) => void 
   return (
     <>
       <p class="muted">
-        Adds this browser using a device that is already signed in. On that device, open these settings and choose "Show
-        a code for a new device". No passphrase needed.
+        Adds this browser using a device that is already signed in. On that device, open these settings and choose "Pair
+        a new device". No passphrase needed.
       </p>
       <Form busy={busy} onSubmit={submit}>
         <label>
@@ -187,10 +191,11 @@ function PairForm({ onOffer }: { onOffer: (login: string, from: string) => void 
         <DeviceNameField value={deviceName} onInput={setDeviceName} />
         <ReplaceLocalField checked={replace} onChange={setReplace} />
         <div class="row">
-          <button class="primary" type="submit" ref={submitButton}>
+          <button class="primary" type="submit" ref={submitButton} disabled={confirmation.asking}>
             {host ? `Continue to ${host}` : 'Continue'}
           </button>
         </div>
+        <ReplaceConfirm confirm={confirmation} />
         <div class="error" role="alert">
           {error}
         </div>

@@ -18,60 +18,60 @@ interface Offer {
 
 type Step = { step: 'start'; note?: string } | ({ step: 'code' } & Offer) | { step: 'confirm'; deviceName: string };
 
-/** Signed-in device: show a code for a new device, then check the number it shows. */
-export function AddDevice({ onAdded }: { onAdded: () => void }) {
+/**
+ * Signed-in device: show a code for a new device, then check the number it shows. Draws the head of
+ * the card it sits in, with the button that starts this, and the steps under it.
+ */
+export function AddDevice({ title, onAdded }: { title: string; onAdded: () => void }) {
   const [step, setStep] = useState<Step>({ step: 'start' });
+  const { busy, error, run } = useBusy();
   const cancel = (note?: string) => {
     void send('offerCancel', {}).catch(() => undefined);
     setStep({ step: 'start', note });
   };
   return (
-    <fieldset class="stack">
-      <legend>Add a device</legend>
-      {step.step === 'start' && <Start note={step.note} onOffer={(offer) => setStep({ step: 'code', ...offer })} />}
-      {step.step === 'code' && (
-        <ShowCode
-          offer={step}
-          onJoined={(deviceName) => setStep({ step: 'confirm', deviceName })}
-          onExpired={() => cancel('That code has expired.')}
-          onCancel={() => cancel()}
-        />
-      )}
-      {step.step === 'confirm' && (
-        <Confirm
-          deviceName={step.deviceName}
-          onAdded={(deviceName) => {
-            // Back to the start, so another device can be added without reloading.
-            setStep({ step: 'start', note: `Added ${deviceName}.` });
-            onAdded();
-          }}
-          onGaveUp={() => setStep({ step: 'start', note: 'Too many wrong numbers, so the pairing was cancelled.' })}
-          onCancel={() => cancel()}
-        />
-      )}
-    </fieldset>
-  );
-}
-
-function Start({ note, onOffer }: { note?: string; onOffer: (offer: Offer) => void }) {
-  const { busy, error, run } = useBusy();
-  return (
     <>
-      {note && <p>{note}</p>}
-      <p class="muted">On the new device, choose "Pair with a device" and scan or type the code shown here.</p>
-      <div class="row">
-        <button
-          class="primary"
-          type="button"
-          disabled={busy}
-          onClick={() => void run(async () => onOffer(await send('offerStart', {})))}
-        >
-          Show a code for a new device
-        </button>
+      <div class="card-head">
+        <h2>{title}</h2>
+        {step.step === 'start' && (
+          <button
+            class="primary"
+            type="button"
+            disabled={busy}
+            onClick={() => void run(async () => setStep({ step: 'code', ...(await send('offerStart', {})) }))}
+          >
+            + Pair a new device
+          </button>
+        )}
       </div>
       <div class="error" role="alert">
         {error}
       </div>
+      {step.step === 'start' && step.note && <p role="status">{step.note}</p>}
+      {step.step !== 'start' && (
+        <div class="pairing-flow">
+          {step.step === 'code' && (
+            <ShowCode
+              offer={step}
+              onJoined={(deviceName) => setStep({ step: 'confirm', deviceName })}
+              onExpired={() => cancel('That code has expired.')}
+              onCancel={() => cancel()}
+            />
+          )}
+          {step.step === 'confirm' && (
+            <Confirm
+              deviceName={step.deviceName}
+              onAdded={(deviceName) => {
+                // Back to the start, so another device can be added without reloading.
+                setStep({ step: 'start', note: `Added ${deviceName}.` });
+                onAdded();
+              }}
+              onGaveUp={() => setStep({ step: 'start', note: 'Too many wrong numbers, so the pairing was cancelled.' })}
+              onCancel={() => cancel()}
+            />
+          )}
+        </div>
+      )}
     </>
   );
 }

@@ -78,7 +78,7 @@ Needs Chrome 147 or later (or a browser based on it), or Firefox 140 or later.
    passphrase.
 3. On your other browsers, either sign in with the passphrase or choose
    **Pair with a device** and scan (or type) the code that a signed-in browser
-   shows under **Add a device**.
+   shows with **Pair a new device**, under **Devices** in its settings.
 
 Each device can switch open tabs, history and bookmarks off in its settings:
 

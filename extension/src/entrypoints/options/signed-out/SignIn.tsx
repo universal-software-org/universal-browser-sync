@@ -9,10 +9,11 @@ import { useApp } from '../context';
 import {
   DeviceNameField,
   OtherWays,
+  ReplaceConfirm,
   ReplaceLocalField,
   ServerField,
-  confirmReplace,
   useConnectionForm,
+  useReplaceConfirm,
 } from '../fields';
 import { startServerAccess } from '../server-access';
 import { PassphraseStrength, checkNewPassphrase } from '../passphrase';
@@ -36,6 +37,7 @@ export function SignIn() {
   const { busy, error, run } = useBusy();
 
   const signup = mode === 'signup';
+  const replacing = useReplaceConfirm(!signup && replace);
   const closed = signup && registration === 'closed';
   const switchMode = (m: Mode) => {
     setMode(m);
@@ -44,7 +46,7 @@ export function SignIn() {
 
   const submit = () => {
     setNewHere(false);
-    if (!signup && !confirmReplace(replace)) return;
+    if (!replacing.ok()) return;
     // permissions.request must run synchronously inside the click's user gesture.
     // Replacing local data clears bookmarks and history, which needs those permissions too.
     const wipes = !signup && replace;
@@ -77,65 +79,68 @@ export function SignIn() {
 
   return (
     <>
-      <h1>Set up sync</h1>
+      <h2 class="screen-title">Set up sync</h2>
       <SignOutNotice />
-      <Form busy={busy} onSubmit={submit}>
-        <Tabs tabs={MODES} selected={mode} onSelect={switchMode} />
-        <ServerField
-          value={serverUrl}
-          onInput={setServerUrl}
-          onCheck={(check) => setRegistration(check?.registration)}
-        />
-        <label>
-          Login (email or username)
-          <input type="text" autocomplete="username" required {...field('login')} />
-        </label>
-        <label>
-          Passphrase
-          <input
-            type="password"
-            autocomplete={signup ? 'new-password' : 'current-password'}
-            required
-            {...field('passphrase')}
+      <Tabs tabs={MODES} selected={mode} onSelect={switchMode} />
+      <div class="card">
+        <Form busy={busy} onSubmit={submit}>
+          <ServerField
+            value={serverUrl}
+            onInput={setServerUrl}
+            onCheck={(check) => setRegistration(check?.registration)}
           />
-        </label>
-        {signup && <PassphraseStrength passphrase={passphrase} related={[login, serverUrl]} />}
-        <label hidden={!signup}>
-          Confirm passphrase
-          <input type="password" autocomplete="new-password" required={signup} {...field('confirmation')} />
-        </label>
-        {/* Ask for an invite only where one is needed, and say up front when sign-up is closed. */}
-        <label hidden={!signup || registration === 'open' || registration === 'closed'}>
-          <span>{registration === 'invite' ? 'Invite code' : 'Invite code (if required)'}</span>
-          <input
-            type="text"
-            autocomplete="off"
-            spellcheck={false}
-            required={signup && registration === 'invite'}
-            {...field('invite')}
-          />
-        </label>
-        <p class="error" hidden={!closed}>
-          This server isn't accepting new accounts. Sign in instead, or ask whoever runs it.
-        </p>
-        <DeviceNameField value={deviceName} onInput={setDeviceName} />
-        <ReplaceLocalField checked={replace} onChange={setReplace} hidden={signup} />
-        <div class="row">
-          <button class="primary" type="submit" disabled={closed}>
-            {signup ? 'Create account' : 'Sign in'}
-          </button>
-        </div>
-        <div class="error" role="alert">
-          {error}
-        </div>
-        <p class="muted" hidden={!newHere}>
-          New here?{' '}
-          <button type="button" class="link" onClick={() => switchMode('signup')}>
-            Create an account
-          </button>
-        </p>
-      </Form>
-      <OtherWays current="signIn" />
+          <label>
+            Login (email or username)
+            <input type="text" autocomplete="username" required {...field('login')} />
+          </label>
+          <label>
+            Passphrase
+            <input
+              type="password"
+              autocomplete={signup ? 'new-password' : 'current-password'}
+              required
+              {...field('passphrase')}
+            />
+          </label>
+          {signup && <PassphraseStrength passphrase={passphrase} related={[login, serverUrl]} />}
+          <label hidden={!signup}>
+            Confirm passphrase
+            <input type="password" autocomplete="new-password" required={signup} {...field('confirmation')} />
+          </label>
+          {/* Ask for an invite only where one is needed, and say up front when sign-up is closed. */}
+          <label hidden={!signup || registration === 'open' || registration === 'closed'}>
+            <span>{registration === 'invite' ? 'Invite code' : 'Invite code (if required)'}</span>
+            <input
+              type="text"
+              autocomplete="off"
+              spellcheck={false}
+              required={signup && registration === 'invite'}
+              {...field('invite')}
+            />
+          </label>
+          <p class="error" hidden={!closed}>
+            This server isn't accepting new accounts. Sign in instead, or ask whoever runs it.
+          </p>
+          <DeviceNameField value={deviceName} onInput={setDeviceName} />
+          <ReplaceLocalField checked={replace} onChange={setReplace} hidden={signup} />
+          <div class="row">
+            <button class="primary" type="submit" disabled={closed || replacing.asking}>
+              {signup ? 'Create account' : 'Sign in'}
+            </button>
+          </div>
+          <ReplaceConfirm confirm={replacing} />
+          <div class="error" role="alert">
+            {error}
+          </div>
+          <p class="muted" hidden={!newHere}>
+            New here?{' '}
+            <button type="button" class="link" onClick={() => switchMode('signup')}>
+              Create an account
+            </button>
+          </p>
+        </Form>
+        <OtherWays current="signIn" />
+      </div>
     </>
   );
 }

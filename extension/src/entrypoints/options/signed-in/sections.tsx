@@ -56,8 +56,7 @@ export function StaySignedIn(props: {
     }
   };
   return (
-    <fieldset class="stack">
-      <legend>Unlocking</legend>
+    <div class="group">
       <label class="check">
         <input
           type="checkbox"
@@ -75,7 +74,7 @@ export function StaySignedIn(props: {
       <div class="error" role="alert">
         {error}
       </div>
-    </fieldset>
+    </div>
   );
 }
 
@@ -130,8 +129,7 @@ export function CollectionToggles() {
   };
 
   return (
-    <fieldset class="stack">
-      <legend>Sync on this device</legend>
+    <div class="group">
       {settings && !shown.some((name) => settings[name]) && (
         <div class="muted">Nothing syncs on this device yet. Choose what to sync.</div>
       )}
@@ -163,7 +161,7 @@ export function CollectionToggles() {
       <div class="error" role="alert">
         {error || loaded.error}
       </div>
-    </fieldset>
+    </div>
   );
 }
 
@@ -211,8 +209,7 @@ export function ReceiveFiles() {
   };
 
   return (
-    <fieldset class="stack">
-      <legend>Files</legend>
+    <div class="group">
       <label class="check">
         <input
           type="checkbox"
@@ -235,7 +232,7 @@ export function ReceiveFiles() {
       <div class="error" role="alert">
         {error}
       </div>
-    </fieldset>
+    </div>
   );
 }
 
@@ -297,9 +294,9 @@ export function ChangePassphrase({ login, serverUrl }: { login: string; serverUr
             onInput={(e) => setConfirmation(e.currentTarget.value)}
           />
         </label>
-        <label>
+        <label class="check">
           <input type="checkbox" checked={signOutOthers} onChange={(e) => setSignOutOthers(e.currentTarget.checked)} />
-          {' Sign out all other devices (recommended if one may have been lost or compromised)'}
+          {'Sign out all other devices (recommended if one may have been lost or compromised)'}
         </label>
         <button type="submit">Change passphrase</button>
         <div class="error" role="alert">
@@ -315,7 +312,13 @@ export function Usage() {
   const value = useUsage();
   // Offline: not worth an error here.
   if (!value) return null;
-  return <div class="muted">{`Storage: ${formatSize(value.usedBytes)} of ${formatSize(value.quotaBytes)} used`}</div>;
+  const text = `Storage: ${formatSize(value.usedBytes)} of ${formatSize(value.quotaBytes)} used`;
+  return (
+    <div class="group">
+      <div class="muted">{text}</div>
+      <progress class="usage" aria-label="Server storage" max={value.quotaBytes || 1} value={value.usedBytes} />
+    </div>
+  );
 }
 
 export function DeleteAccount({ login }: { login: string }) {

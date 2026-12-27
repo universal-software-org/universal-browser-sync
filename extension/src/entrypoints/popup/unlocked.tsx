@@ -6,7 +6,7 @@ import type { DeviceInfo } from '@/lib/page-state';
 import { type SignedInStatus, send } from '@/lib/messages';
 import { type LastSync, type ShareEntry, devicesItem, lastSyncItem, shareHistoryItem } from '@/lib/page-state';
 import { isInsecureServer } from '@/lib/server-url';
-import { BrandTitle, UpdateNotice } from '@/ui/components';
+import { BrandTitle, Icon, UpdateNotice } from '@/ui/components';
 import { DataViews } from '@/ui/data-views';
 import { readLocal, writeLocal } from '@/ui/local-setting';
 import { errorMessage, useStorageItem } from '@/ui/hooks';
@@ -37,6 +37,7 @@ export function Unlocked(props: {
   // Kept for the few outcomes the background reports without storing them.
   const [clicked, setClicked] = useState<LastSync>();
   const [syncing, setSyncing] = useState(false);
+  const [refresh, setRefresh] = useState(0);
   const now = useNow();
   const lastSync = clicked && (!stored || clicked.at > stored.at) ? clicked : stored;
   const sync = async () => {
@@ -47,27 +48,39 @@ export function Unlocked(props: {
       setClicked({ at: Date.now(), error: errorMessage(err) });
     } finally {
       setSyncing(false);
+      // What the tabs below show is loaded again with it.
+      setRefresh((n) => n + 1);
     }
   };
   return (
     <>
-      <div class="row popup-header">
+      <div class="popup-header">
         <BrandTitle />
-        <div class="row">
+        <div class="header-actions">
           <SettingsButton />
-          <button onClick={() => void send('lock', {}).then(props.onLocked)}>Lock</button>
+          <button
+            type="button"
+            class="icon-button"
+            aria-label="Lock"
+            title="Lock sync"
+            onClick={() => void send('lock', {}).then(props.onLocked)}
+          >
+            <Icon name="lock" />
+          </button>
         </div>
       </div>
       <div class="sync-line" aria-live="polite">
-        <span class={lastSync?.error ? 'error' : 'muted'}>{syncText(lastSync, now)}</span>
+        <span class={lastSync?.error ? 'dot bad' : lastSync?.at && !lastSync.offline ? 'dot' : 'dot idle'} />
+        <span class={lastSync?.error ? 'sync-text error' : 'sync-text muted'}>{syncText(lastSync, now)}</span>
         <button
+          type="button"
           class={syncing ? 'icon-button spinning' : 'icon-button'}
           title="Sync now"
           aria-label="Sync now"
           disabled={syncing}
           onClick={() => void sync()}
         >
-          ↻
+          <Icon name="sync" />
         </button>
       </div>
       <div class="error" hidden={!isInsecureServer(props.status.serverUrl)}>
@@ -76,7 +89,7 @@ export function Unlocked(props: {
       <UpdateNotice />
       <SendTab active={props.active} initialDevices={props.devices} />
       <DataViews
-        unlocked
+        refresh={refresh}
         initial={loadView()}
         onSelect={saveView}
         // Sending files needs a file picker, which would close this popup.
@@ -109,7 +122,7 @@ function SendTab({ active, initialDevices }: { active?: Browser.tabs.Tab; initia
   const lastSent = (d: DeviceInfo) =>
     history.find((e) => e.direction === 'sent' && e.kind === 'tab' && e.url === url && e.deviceId === d.id);
   return (
-    <div>
+    <div class="send-block">
       <h2>Send this tab to</h2>
       <div class="send">
         {devices.map((d) => (

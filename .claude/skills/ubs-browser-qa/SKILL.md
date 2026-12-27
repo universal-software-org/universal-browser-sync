@@ -16,7 +16,8 @@ export PATH="$HOME/.cargo/bin:$PATH"
 npm run test:e2e
 ```
 
-- Rebuilds WASM, builds both Chrome and Firefox MV3 e2e bundles, and runs `e2e/sync.spec.ts`, `e2e/firefox.spec.ts`, and `e2e/load.spec.ts` against a real dev server.
+- Rebuilds WASM, builds both Chrome and Firefox MV3 e2e bundles, and runs `e2e/sync.spec.ts`, `e2e/firefox.spec.ts`, `e2e/load.spec.ts` and `e2e/ui-audit.spec.ts` against a real dev server.
+- `ui-audit.spec.ts` checks every popup and settings screen for contrast, overflow, wrapping, touch targets and accessible names; its pictures are in `test-results/ui-audit/`.
 - To run a single spec or test: `npx playwright test e2e/sync.spec.ts -g "<pattern>"` (after `npm run wasm && npx wxt build --mode e2e`).
 - For the large-blob E2E test, set `UBS_E2E_BIG_MIB=10` (or desired size).
 

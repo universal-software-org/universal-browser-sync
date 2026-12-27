@@ -27,47 +27,51 @@ export function Recover() {
 
   return (
     <>
-      <h1>Recover your account</h1>
-      <p class="muted">Use the recovery key you saved when creating the account, and choose a new passphrase.</p>
-      <Form busy={busy} onSubmit={submit}>
-        <label>
-          Server
-          <input
-            type="url"
-            placeholder="https://sync.example.com"
-            required
-            autocomplete="on"
-            list="known-servers"
-            value={serverUrl}
-            onInput={(e) => setServerUrl(e.currentTarget.value)}
-          />
-        </label>
-        <label>
-          Login (email or username)
-          <input type="text" autocomplete="username" required {...field('login')} />
-        </label>
-        <label>
-          Recovery key
-          <input type="text" required autocomplete="off" spellcheck={false} {...field('recoveryKey')} />
-        </label>
-        <label>
-          New passphrase
-          <input type="password" autocomplete="new-password" required {...field('passphrase')} />
-        </label>
-        <PassphraseStrength passphrase={passphrase} related={[login, serverUrl]} />
-        <label>
-          Confirm new passphrase
-          <input type="password" autocomplete="new-password" required {...field('confirmation')} />
-        </label>
-        <DeviceNameField value={deviceName} onInput={setDeviceName} />
-        <button class="primary" type="submit">
-          Recover account
-        </button>
-        <div class="error" role="alert">
-          {error}
-        </div>
-      </Form>
-      <OtherWays current="recover" />
+      <h2 class="screen-title">Recover your account</h2>
+      <div class="card">
+        <p class="muted">Use the recovery key you saved when creating the account, and choose a new passphrase.</p>
+        <Form busy={busy} onSubmit={submit}>
+          <label>
+            Server
+            <input
+              type="url"
+              placeholder="https://sync.example.com"
+              required
+              autocomplete="on"
+              list="known-servers"
+              value={serverUrl}
+              onInput={(e) => setServerUrl(e.currentTarget.value)}
+            />
+          </label>
+          <label>
+            Login (email or username)
+            <input type="text" autocomplete="username" required {...field('login')} />
+          </label>
+          <label>
+            Recovery key
+            <input type="text" required autocomplete="off" spellcheck={false} {...field('recoveryKey')} />
+          </label>
+          <label>
+            New passphrase
+            <input type="password" autocomplete="new-password" required {...field('passphrase')} />
+          </label>
+          <PassphraseStrength passphrase={passphrase} related={[login, serverUrl]} />
+          <label>
+            Confirm new passphrase
+            <input type="password" autocomplete="new-password" required {...field('confirmation')} />
+          </label>
+          <DeviceNameField value={deviceName} onInput={setDeviceName} />
+          <div class="row">
+            <button class="primary" type="submit">
+              Recover account
+            </button>
+          </div>
+          <div class="error" role="alert">
+            {error}
+          </div>
+        </Form>
+        <OtherWays current="recover" />
+      </div>
     </>
   );
 }

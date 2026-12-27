@@ -7,10 +7,18 @@
     <style>
       body {
         box-sizing: border-box;
-        width: 360px;
-        min-width: 360px;
+        width: 388px;
+        min-width: 388px;
         max-height: 560px;
         overflow-x: hidden;
+      }
+      /* The body scrolls, not the viewport: Firefox doesn't widen its panel for a scrollbar, so
+         a viewport one would cover the right padding. */
+      html:not(.android) {
+        overflow: hidden;
+      }
+      html:not(.android) body {
+        overflow-y: auto;
       }
       /* Firefox for Android shows the popup as a page of its own, not a panel sized by the body: fill the screen. */
       html.android body {
@@ -18,8 +26,21 @@
         min-width: 0;
         max-height: none;
       }
+      /* Chromium on Android does size a panel by the body, so keep the desktop width where the
+         screen has room: short content would otherwise shrink the popup. */
+      @media (min-device-width: 388px) {
+        html.android body {
+          min-width: 388px;
+        }
+      }
       #app {
         padding: 12px;
+      }
+      /* Brave and Vivaldi on Android size a short popup 50 to 80px less than its content, and a
+         drag can't reach that strip: leave room there, so that what is cut off is empty. Content
+         that arrives after the popup is sized can still be cut. */
+      html.android #app {
+        padding-bottom: 80px;
       }
     </style>
   </head>

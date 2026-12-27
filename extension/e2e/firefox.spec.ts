@@ -290,7 +290,7 @@ test('pairing: Firefox shows a code, the CLI joins with its link', async () => {
   const options = await signUpInBrowser(server, login);
   const session = path.join(mkdtempSync(path.join(tmpdir(), 'ubs-e2e-')), 'session.json');
 
-  await click(options, 'button', 'Show a code for a new device');
+  await click(options, 'button', 'Pair a new device');
   await options.waitForSelector('.pairing-code');
   const code = ((await options.$eval('.pairing-code', (el) => el.textContent)) ?? '').trim();
   const joining = ubsLive(session, 'pair-join', `${server}/pair#${code}`);

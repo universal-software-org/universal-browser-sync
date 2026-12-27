@@ -4,6 +4,7 @@ import { knownServers } from '@/lib/known-servers';
 import { type Status, send } from '@/lib/messages';
 import { accountItem } from '@/lib/page-state';
 import { type OptionalPermission, availableCollections } from '@/lib/optional-permissions';
+import { BrandTitle } from '@/ui/components';
 import { errorMessage, useAsync } from '@/ui/hooks';
 
 import { AppContext, type AppState, type Screen } from './context';
@@ -57,6 +58,8 @@ export function App() {
           <option key={value} value={value} />
         ))}
       </datalist>
+      {/* The same header signed out as signed in; the signed-in page adds the account to its own. */}
+      {screen.name !== 'signedIn' && <BrandTitle />}
       {screen.name === 'signIn' && <SignIn />}
       {screen.name === 'pair' && <PairNew />}
       {screen.name === 'recover' && <Recover />}

@@ -45,12 +45,14 @@ export function UpdateNotice() {
 
 /** A tab bar; `selected` is the current tab's id. */
 export function Tabs<T extends string>(props: {
-  tabs: readonly (readonly [T, string])[];
+  tabs: readonly (readonly [T, ComponentChildren])[];
   selected: T;
   onSelect: (id: T) => void;
+  /** A switcher inside a tab's panel, rather than the page's own tabs. */
+  segmented?: boolean;
 }) {
   return (
-    <div class="mode-tabs" role="tablist">
+    <div class={props.segmented ? 'mode-tabs segmented' : 'mode-tabs'} role="tablist">
       {props.tabs.map(([id, label]) => (
         <button
           key={id}
@@ -110,5 +112,97 @@ export function CopyButton({ text }: { text: string }) {
     >
       {flash?.label ?? 'Copy'}
     </button>
+  );
+}
+
+const ICONS = {
+  settings: (
+    <>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.56 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z" />
+    </>
+  ),
+  lock: (
+    <>
+      <rect x="3" y="11" width="18" height="11" rx="2" />
+      <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+    </>
+  ),
+  sync: (
+    <>
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <polyline points="21 3 21 9 15 9" />
+    </>
+  ),
+};
+
+/** A decorative icon; the button around it carries the name. */
+export function Icon({ name }: { name: keyof typeof ICONS }) {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      {ICONS[name]}
+    </svg>
+  );
+}
+
+/** An action that takes a second click: the button, then the question with Confirm and Cancel in its place. */
+export function ConfirmButton(props: {
+  label: string;
+  ariaLabel?: string;
+  question: string;
+  disabled?: boolean;
+  onConfirm: () => void;
+}) {
+  const [asking, setAsking] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  // Focus follows the swap, starting on the harmless choice.
+  const asked = useRef(false);
+  useEffect(() => {
+    if (asking) cancel.current?.focus();
+    else if (asked.current) trigger.current?.focus();
+    asked.current = asking;
+  }, [asking]);
+  if (!asking) {
+    return (
+      <button
+        type="button"
+        ref={trigger}
+        class="danger"
+        aria-label={props.ariaLabel}
+        disabled={props.disabled}
+        onClick={() => setAsking(true)}
+      >
+        {props.label}
+      </button>
+    );
+  }
+  return (
+    <div class="confirm" role="group" onKeyDown={(e) => e.key === 'Escape' && setAsking(false)}>
+      <span>{props.question}</span>
+      <button
+        type="button"
+        class="danger"
+        onClick={() => {
+          setAsking(false);
+          props.onConfirm();
+        }}
+      >
+        Confirm
+      </button>
+      <button type="button" ref={cancel} onClick={() => setAsking(false)}>
+        Cancel
+      </button>
+    </div>
   );
 }
