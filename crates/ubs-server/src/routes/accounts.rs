@@ -288,7 +288,11 @@ pub(super) async fn account_usage(
 /// Checks the account's current auth key, counting failures against the
 /// account so a stolen device token can't be used to guess the passphrase.
 /// Returns the verified stored hash so the write transaction can reject races.
-async fn verify_current(state: &AppState, account_id: Uuid, auth_key: Vec<u8>) -> ApiResult<String> {
+async fn verify_current(
+    state: &AppState,
+    account_id: Uuid,
+    auth_key: Vec<u8>,
+) -> ApiResult<String> {
     if auth_key.len() != AUTH_KEY_LEN {
         return Err(ApiError::bad_request("auth_key has the wrong length"));
     }

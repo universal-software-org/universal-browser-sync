@@ -48,6 +48,20 @@ pub struct RateLimits {
     max_pending_push: usize,
     /// Push connections per address that haven't authenticated yet.
     pending_push: Mutex<HashMap<IpAddr, usize>>,
+    /// Per-account semaphore bounding buffered record-page response bytes (in KiB).
+    page_reads: Mutex<HashMap<Uuid, Arc<tokio::sync::Semaphore>>>,
+}
+
+/// RAII permit held inside `Bytes::from_owner` until a record page response buffer is flushed and dropped.
+pub type PageReadPermit = tokio::sync::OwnedSemaphorePermit;
+
+/// Per-account buffered record-page budget (64 MiB, tracked in KiB units).
+const PAGE_READ_BUDGET_KIB: u32 = 64 * 1024;
+/// How long a page read waits for buffered bytes to drain before returning 429.
+const MAX_PAGE_READ_WAIT: Duration = Duration::from_secs(2);
+
+fn page_read_kib(bytes: usize) -> u32 {
+    (bytes.div_ceil(1024) as u32).clamp(1, PAGE_READ_BUDGET_KIB)
 }
 
 impl RateLimits {
@@ -64,7 +78,38 @@ impl RateLimits {
             file_chunks,
             max_pending_push: limits.push.max_unauthenticated_push_per_address.max(1),
             pending_push: Mutex::default(),
+            page_reads: Mutex::default(),
         })
+    }
+
+    /// Reserves `bytes` against `account`'s buffered record-page budget (64 MiB),
+    /// waiting briefly if the budget is currently full. Callers reserve the worst-case
+    /// page size *before* reading from the store, then shrink the permit with
+    /// [`Self::shrink_page_read`] to the actual encoded size so waiters never hold page memory.
+    pub async fn acquire_page_read(
+        &self,
+        account: Uuid,
+        bytes: usize,
+    ) -> Result<PageReadPermit, ApiError> {
+        let kib = page_read_kib(bytes);
+        let sem = {
+            let mut map = self.page_reads.lock().expect("page reads lock");
+            map.entry(account)
+                .or_insert_with(|| {
+                    Arc::new(tokio::sync::Semaphore::new(PAGE_READ_BUDGET_KIB as usize))
+                })
+                .clone()
+        };
+        tokio::time::timeout(MAX_PAGE_READ_WAIT, sem.acquire_many_owned(kib))
+            .await
+            .map_err(|_| ApiError::RateLimited)?
+            .map_err(|_| ApiError::RateLimited)
+    }
+
+    /// Releases any excess KiB reserved beyond `actual_bytes`, waking waiters immediately.
+    pub fn shrink_page_read(mut permit: PageReadPermit, actual_bytes: usize) -> PageReadPermit {
+        let needed = page_read_kib(actual_bytes) as usize;
+        permit.split(needed).unwrap_or(permit)
     }
 
     /// Takes a slot for an unauthenticated push connection from `ip`, unless
@@ -106,6 +151,10 @@ impl RateLimits {
         if let Some(file_chunks) = &self.file_chunks {
             file_chunks.retain_recent();
         }
+        self.page_reads
+            .lock()
+            .expect("page reads lock")
+            .retain(|_, sem| Arc::strong_count(sem) > 1);
     }
 }
 

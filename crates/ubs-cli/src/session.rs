@@ -511,9 +511,9 @@ impl Session {
     }
 
     /// Downloads and opens a file sent to this device into `out`, one chunk at
-    /// a time, then deletes it from the server. On an error, `out` may hold
+    /// a time, without deleting it from the server. On an error, `out` may hold
     /// part of the file.
-    pub async fn receive_file(
+    pub async fn download_file(
         &self,
         file: &SentFile,
         mut out: impl AsyncWrite + Unpin,
@@ -551,6 +551,14 @@ impl Session {
             ));
         }
         out.flush().await?;
+        Ok(())
+    }
+
+    /// Downloads and opens a file sent to this device into `out`, one chunk at
+    /// a time, then deletes it from the server. On an error, `out` may hold
+    /// part of the file.
+    pub async fn receive_file(&self, file: &SentFile, out: impl AsyncWrite + Unpin) -> Result<()> {
+        self.download_file(file, out).await?;
         self.client.delete_blob(&file.blob_id).await?;
         Ok(())
     }

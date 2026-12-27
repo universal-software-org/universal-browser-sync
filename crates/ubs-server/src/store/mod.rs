@@ -196,6 +196,7 @@ pub trait DeviceStore {
     fn set_device_meta(
         &self,
         account_id: Uuid,
+        caller: Uuid,
         device_id: Uuid,
         meta: &[u8],
     ) -> impl Future<Output = ApiResult<bool>> + Send;

@@ -184,6 +184,7 @@ pub const CONFLICT_CODES: &[&str] = &[
     "too_many_devices",
     "token_in_use",
     "too_many_commands",
+    "too_many_collections",
     "already_joined",
     "account_exists",
     "not_frozen",
@@ -465,6 +466,7 @@ pub mod call {
         ListDevices = "list_devices" { account_id: Uuid, current: Uuid } -> Vec<ubs_proto::Device>;
         SetDeviceMeta = "set_device_meta" {
             account_id: Uuid,
+            caller: Uuid,
             device_id: Uuid,
             #[serde(with = "serde_bytes")] meta: Vec<u8>,
         } -> bool;

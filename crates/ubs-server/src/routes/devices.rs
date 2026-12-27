@@ -36,7 +36,7 @@ pub async fn set_meta(
     validate_meta(&req.meta)?;
     let updated = state
         .store
-        .set_device_meta(auth.account_id, id, &req.meta)
+        .set_device_meta(auth.account_id, auth.device_id, id, &req.meta)
         .await?;
     if !updated {
         Err(ApiError::Store(StoreError::NotFound))

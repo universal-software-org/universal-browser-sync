@@ -331,4 +331,25 @@ describe('browsing through the controller', () => {
       'Secret',
     ]);
   });
+
+  it('rejects a non-advancing page cursor instead of looping forever', async () => {
+    const device = await signupDevice();
+    let calls = 0;
+    const hostileApi = {
+      getRecords: async () => {
+        if (++calls > 5) throw new Error('looped past safety guard');
+        return {
+          records: [],
+          last_modified: 10,
+          tombstones_purged_until: 0,
+          epoch: 'e1',
+          restored_until: 0,
+          next: { since: 10, after_id: 'a' },
+        };
+      },
+      devices: async () => [],
+    };
+    await expect(new BrowseCache().bookmarks(hostileApi, device.key)).rejects.toThrow(/cursor did not advance/i);
+    expect(calls).toBe(2);
+  });
 });

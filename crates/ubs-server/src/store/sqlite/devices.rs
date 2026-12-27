@@ -138,10 +138,11 @@ impl DeviceStore for SqliteStore {
     async fn set_device_meta(
         &self,
         account_id: Uuid,
+        caller: Uuid,
         device_id: Uuid,
         meta: &[u8],
     ) -> ApiResult<bool> {
-        let mut tx = self.write_account(account_id).await?;
+        let mut tx = self.write_device(account_id, caller).await?;
         let result = sqlx::query("UPDATE devices SET meta = $1 WHERE id = $2 AND account_id = $3")
             .bind(meta)
             .bind(device_id)

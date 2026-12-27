@@ -355,6 +355,10 @@ scenarios!(
     permanent_invites,
     slow_clients,
     unauthenticated_push_cap,
+    ws_oversized_frame_rejected_immediately,
+    collections_per_account_are_capped,
+    revoked_device_cannot_finish_inflight_upload,
+    stalled_page_reads_hit_per_account_cap,
 );
 
 /// A disk without `UBS_MIN_FREE_MIB` left takes no more data, whatever the
@@ -948,7 +952,12 @@ async fn version_handshake(dbs: &Databases) {
     assert_eq!(old.status(), 426);
     let body: serde_json::Value = old.json().await.unwrap();
     assert_eq!(body["error"], "client_too_old");
-    assert_eq!(get(Some(concat!("extension/", env!("CARGO_PKG_VERSION")))).await.status(), 200);
+    assert_eq!(
+        get(Some(concat!("extension/", env!("CARGO_PKG_VERSION"))))
+            .await
+            .status(),
+        200
+    );
     assert_eq!(get(Some("extension/99.0.0")).await.status(), 200);
     assert_eq!(get(Some("something-else")).await.status(), 200);
     assert_eq!(get(None).await.status(), 200);
@@ -4899,6 +4908,263 @@ async fn unauthenticated_push_cap(dbs: &Databases) {
     .await;
     assert_eq!(next_push(&mut first).await, Some(PushMessage::Ready));
     let _third = ws_raw(&a).await;
+}
+
+async fn ws_oversized_frame_rejected_immediately(dbs: &Databases) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let srv = TestServer::new(dbs).await;
+    let addr = srv.url.strip_prefix("http://").unwrap();
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let req = format!(
+        "GET /v1/ws HTTP/1.1\r\n\
+         Host: {addr}\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut resp = [0u8; 512];
+    let n = stream.read(&mut resp).await.unwrap();
+    assert!(
+        String::from_utf8_lossy(&resp[..n]).starts_with("HTTP/1.1 101"),
+        "expected 101 Switching Protocols"
+    );
+
+    // Send only the WebSocket frame header declaring a payload 1 byte over MAX_TUNNEL_REQUEST
+    // (masked binary frame, 64-bit extended length), without sending the body. With
+    // max_frame_size set, the server must reject the frame header immediately instead of
+    // waiting to buffer up to 16 MiB.
+    let oversized = (ubs_proto::MAX_TUNNEL_REQUEST + 1) as u64;
+    let mut header = Vec::with_capacity(14);
+    header.push(0x82); // FIN + Binary
+    header.push(0x80 | 127); // MASK + 64-bit length
+    header.extend_from_slice(&oversized.to_be_bytes());
+    header.extend_from_slice(&[0x12, 0x34, 0x56, 0x78]); // masking key
+    stream.write_all(&header).await.unwrap();
+
+    let mut buf = [0u8; 64];
+    let closed = tokio::time::timeout(std::time::Duration::from_millis(500), async {
+        loop {
+            match stream.read(&mut buf).await {
+                Ok(0) | Err(_) => return true,
+                Ok(_) => continue,
+            }
+        }
+    })
+    .await;
+    assert_eq!(
+        closed,
+        Ok(true),
+        "server did not close oversized frame header immediately"
+    );
+}
+
+async fn collections_per_account_are_capped(dbs: &Databases) {
+    let srv = TestServer::new(dbs).await;
+    let a = srv.signup("many-collections@example.com").await;
+    let rec = |id: &str| RecordUpload {
+        id: id.into(),
+        schema: 1,
+        deleted: false,
+        payload: b"v".to_vec(),
+        ttl_secs: None,
+    };
+    for i in 0..64 {
+        a.client
+            .upload_records(&format!("c{i}"), &[rec("r1")], None)
+            .await
+            .unwrap();
+    }
+    // Uploading to an existing collection still succeeds.
+    a.client
+        .upload_records("c0", &[rec("r2")], None)
+        .await
+        .unwrap();
+    // Creating one more collection is rejected with 409 too_many_collections.
+    let err = a
+        .client
+        .upload_records("c64", &[rec("r1")], None)
+        .await
+        .expect_err("65th collection should be rejected");
+    assert_eq!(err.status().map(|s| s.as_u16()), Some(409));
+}
+
+async fn revoked_device_cannot_finish_inflight_upload(dbs: &Databases) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let srv = TestServer::new(dbs).await;
+    let a = srv.signup("revoke-race@example.com").await;
+    let b = srv.login("revoke-race@example.com").await;
+
+    let batch = vec![RecordUpload {
+        id: "r-after-revoke".into(),
+        schema: 1,
+        deleted: false,
+        payload: b"secret".to_vec(),
+        ttl_secs: None,
+    }];
+    let mut body = Vec::new();
+    ciborium::into_writer(&batch, &mut body).unwrap();
+
+    let addr = srv.url.strip_prefix("http://").unwrap();
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let head = format!(
+        "POST /v1/collections/bookmarks HTTP/1.1\r\n\
+         Host: {addr}\r\n\
+         Authorization: Bearer {}\r\n\
+         Content-Type: application/cbor\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n",
+        b.device_token(),
+        body.len()
+    );
+    // Send headers + first byte so DeviceAuth runs before the body finishes.
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(&body[..1]).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    // Owner revokes device b while its upload is in flight.
+    a.client.revoke_device(&b.device_id).await.unwrap();
+
+    // Now finish sending the body: the write transaction must reject the revoked device.
+    stream.write_all(&body[1..]).await.unwrap();
+    let mut resp = Vec::new();
+    stream.read_to_end(&mut resp).await.unwrap();
+    let status_line = String::from_utf8_lossy(&resp)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        status_line.contains(" 401 "),
+        "expected 401 after revocation, got: {status_line}"
+    );
+    let page = a
+        .client
+        .get_records("bookmarks", &RecordQuery::default())
+        .await
+        .unwrap();
+    assert!(
+        page.records.is_empty(),
+        "revoked device's upload should not have landed"
+    );
+}
+
+async fn stalled_page_reads_hit_per_account_cap(dbs: &Databases) {
+    use tokio::io::AsyncWriteExt;
+
+    let srv = TestServer::new(dbs).await;
+    let a = srv.signup("stalled-reads@example.com").await;
+    let other = srv.signup("other-reader@example.com").await;
+
+    // 20 simultaneous small reads on one account must all succeed (no false 429s).
+    other
+        .client
+        .upload_records(
+            "history",
+            &[RecordUpload {
+                id: "small".into(),
+                schema: 1,
+                deleted: false,
+                payload: vec![0x42; 300],
+                ttl_secs: None,
+            }],
+            None,
+        )
+        .await
+        .unwrap();
+    let q = RecordQuery::default();
+    let burst =
+        futures_util::future::join_all((0..20).map(|_| other.client.get_records("history", &q)))
+            .await;
+    for res in burst {
+        assert_eq!(res.unwrap().records.len(), 1);
+    }
+
+    // Upload ~15 MiB (larger than loopback TCP send+recv buffers) so 5 stalled
+    // readers exceed the 64 MiB per-account buffered-page budget.
+    let big = vec![0xABu8; 250 * 1024];
+    for batch_i in 0..6 {
+        let recs: Vec<RecordUpload> = (0..10)
+            .map(|j| RecordUpload {
+                id: format!("r{batch_i}-{j}"),
+                schema: 1,
+                deleted: false,
+                payload: big.clone(),
+                ttl_secs: None,
+            })
+            .collect();
+        a.client
+            .upload_records("history", &recs, None)
+            .await
+            .unwrap();
+    }
+
+    let addr = srv.url.strip_prefix("http://").unwrap();
+    let req = format!(
+        "GET /v1/collections/history HTTP/1.1\r\n\
+         Host: {addr}\r\n\
+         Authorization: Bearer {}\r\n\
+         Connection: close\r\n\r\n",
+        a.device_token()
+    );
+    let mut stalled = Vec::new();
+    for _ in 0..4 {
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(req.as_bytes()).await.unwrap();
+        stalled.push(s);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+
+    // 5th concurrent ~15 MiB page read exceeds the 64 MiB budget and returns 429.
+    let err = a
+        .client
+        .get_records("history", &RecordQuery::default())
+        .await
+        .expect_err("5th concurrent stalled large page read should be 429");
+    assert_eq!(err.status().map(|s| s.as_u16()), Some(429));
+
+    // Another account is unaffected (no cross-account global cap DoS).
+    other
+        .client
+        .get_records("history", &RecordQuery::default())
+        .await
+        .unwrap();
+
+    // A waiter blocked on budget must not have called read_records yet: start a
+    // waiter, write a fresh record while it waits, then free the stalled sockets
+    // and assert the waiter sees the record written while it was waiting.
+    let waiter_client = a.client.clone();
+    let waiter = tokio::spawn(async move {
+        waiter_client
+            .get_records("history", &RecordQuery::default())
+            .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    a.client
+        .upload_records(
+            "history",
+            &[RecordUpload {
+                id: "written-while-waiting".into(),
+                schema: 1,
+                deleted: false,
+                payload: b"fresh".to_vec(),
+                ttl_secs: None,
+            }],
+            None,
+        )
+        .await
+        .unwrap();
+
+    // Closing the stalled sockets frees the budget so the waiter proceeds.
+    drop(stalled);
+    let page = waiter.await.unwrap().unwrap();
+    assert!(
+        page.records.iter().any(|r| r.id == "written-while-waiting"),
+        "waiter should read from the store only after acquiring page budget"
+    );
 }
 
 /// Bodies a client could send that no client of ours would: random bytes, a

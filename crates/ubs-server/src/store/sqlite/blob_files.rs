@@ -164,6 +164,9 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&root);
-        assert!(parts.is_empty(), "aborted writes leaked .part files: {parts:?}");
+        assert!(
+            parts.is_empty(),
+            "aborted writes leaked .part files: {parts:?}"
+        );
     }
 }

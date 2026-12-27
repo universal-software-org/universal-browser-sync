@@ -25,7 +25,7 @@ const TRASH_PER_PASS: i64 = 500;
 impl BlobStore for SqliteStore {
     async fn create_blob(&self, blob: &NewBlob) -> ApiResult<Uuid> {
         let now = now_ms();
-        let mut tx = self.write_account(blob.account_id).await?;
+        let mut tx = self.write_device(blob.account_id, blob.sender).await?;
         let found: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM devices WHERE id = $1 AND account_id = $2)",
         )
@@ -214,7 +214,7 @@ impl BlobStore for SqliteStore {
         device_id: Uuid,
         blob_id: Uuid,
     ) -> ApiResult<bool> {
-        let mut tx = self.write_account(account_id).await?;
+        let mut tx = self.write_device(account_id, device_id).await?;
         let cost: Option<i64> = sqlx::query_scalar(
             "DELETE FROM blobs
              WHERE id = $1 AND account_id = $2 AND (sender_device = $3 OR target_device = $3)

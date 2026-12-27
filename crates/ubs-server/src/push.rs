@@ -122,6 +122,7 @@ pub async fn ws(
     // made each idle channel cost ~130 KiB.
     upgrade
         .max_message_size(MAX_TUNNEL_REQUEST)
+        .max_frame_size(MAX_TUNNEL_REQUEST)
         .read_buffer_size(4096)
         // Messages are written as they're sent; nothing is worth batching.
         .write_buffer_size(0)

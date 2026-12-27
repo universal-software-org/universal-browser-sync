@@ -74,6 +74,7 @@ pub async fn serve(
         .http2()
         .timer(TokioTimer::new())
         .enable_connect_protocol()
+        .max_concurrent_streams(32)
         .keep_alive_interval((header_timeout / 2).max(Duration::from_secs(1)))
         .keep_alive_timeout(Duration::from_secs(20).min(header_timeout));
     let graceful = GracefulShutdown::new();

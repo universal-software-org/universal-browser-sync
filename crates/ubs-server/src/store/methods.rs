@@ -133,7 +133,7 @@ methods! {
         read authenticate = Authenticate(token_hash: &[u8]) -> DeviceAuth;
         read moved_to = MovedTo(token_hash: &[u8]) -> Option<String>;
         read list_devices = ListDevices(account_id: Uuid, current: Uuid) -> Vec<Device>;
-        read set_device_meta = SetDeviceMeta(account_id: Uuid, device_id: Uuid, meta: &[u8]) -> bool;
+        read set_device_meta = SetDeviceMeta(account_id: Uuid, caller: Uuid, device_id: Uuid, meta: &[u8]) -> bool;
         write revoke_device = RevokeDevice(account_id: Uuid, device_id: Uuid) -> ();
         read device_exists = DeviceExists(device_id: Uuid) -> bool;
         read token_in_use = TokenInUse(token_hash: &[u8]) -> bool;

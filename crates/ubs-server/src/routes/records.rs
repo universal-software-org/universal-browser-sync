@@ -1,8 +1,10 @@
 use std::collections::HashSet;
 
 use axum::Json;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use ubs_proto::{
     CollectionInfo, CollectionUpload, PageCursor, RecordPage, RecordQuery, RecordUpload,
     UploadResult,
@@ -10,10 +12,24 @@ use ubs_proto::{
 
 use crate::AppState;
 use crate::auth::DeviceAuth;
-use crate::cbor::Cbor;
+use crate::cbor::{self, Cbor};
 use crate::error::{ApiError, ApiResult, ErrorBody};
+use crate::limits::PageReadPermit;
 use crate::routes::validate_collection;
 use crate::store::RecordStore;
+
+/// Owns the encoded page buffer and its [`PageReadPermit`] together inside `Bytes::from_owner`,
+/// so the permit stays held until hyper flushes and drops the chunk (or the connection closes).
+struct PermitBytes {
+    buf: Vec<u8>,
+    _permit: PageReadPermit,
+}
+
+impl AsRef<[u8]> for PermitBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.buf
+    }
+}
 
 pub const IF_UNMODIFIED_SINCE: &str = "x-if-unmodified-since";
 /// Most collections one `POST /collections` request may name.
@@ -57,9 +73,16 @@ pub async fn get_records(
     auth: DeviceAuth,
     Path(name): Path<String>,
     Query(query): Query<RecordQuery>,
-) -> ApiResult<Cbor<RecordPage>> {
+) -> ApiResult<Response> {
     validate_collection(&name)?;
     let limits = &state.settings.limits;
+    // Reserve worst-case page memory before reading from the store so requests
+    // waiting for budget never buffer page data in memory.
+    let reserve_bytes = limits.max_page_bytes.saturating_add(1024 * 1024);
+    let permit = state
+        .limits
+        .acquire_page_read(auth.account_id, reserve_bytes)
+        .await?;
     let limit = query
         .limit
         .unwrap_or(limits.default_page_size)
@@ -89,14 +112,31 @@ pub async fn get_records(
             })
         })
         .flatten();
-    Ok(Cbor(RecordPage {
+    let page = RecordPage {
         records,
         last_modified: read.last_modified,
         tombstones_purged_until: read.tombstones_purged_until,
         epoch: read.epoch,
         restored_until: read.restored_until,
         next,
-    }))
+    };
+    let mut buf = Vec::new();
+    ciborium::into_writer(&page, &mut buf)
+        .map_err(|e| ApiError::Internal(anyhow::anyhow!("CBOR encoding failed: {e}")))?;
+    drop(page);
+    let permit = crate::limits::RateLimits::shrink_page_read(permit, buf.len());
+    let body = Body::from(Bytes::from_owner(PermitBytes {
+        buf,
+        _permit: permit,
+    }));
+    Ok((
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(cbor::CONTENT_TYPE),
+        )],
+        body,
+    )
+        .into_response())
 }
 
 /// Upserts a batch of records and tombstones. The records get consecutive

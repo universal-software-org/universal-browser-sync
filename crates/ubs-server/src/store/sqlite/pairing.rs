@@ -26,7 +26,7 @@ impl PairingStore for SqliteStore {
     ) -> ApiResult<i64> {
         let expires_at = now_ms() + ttl_secs * 1000;
         // A device added while the account is copied to another cell would be lost.
-        let mut tx = self.write_account(account_id).await?;
+        let mut tx = self.write_device(account_id, device_id).await?;
         sqlx::query(
             "INSERT INTO pairing_channels
                  (id, account_id, created_by, join_hash, existing_meta, expires_at)

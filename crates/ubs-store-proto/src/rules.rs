@@ -8,6 +8,9 @@ use crate::{AccountLimits, DefaultLimits, StoreError};
 /// Without it, empty tombstones would be free and could fill the database.
 pub const RECORD_OVERHEAD_BYTES: i64 = 128;
 
+/// Most collections one account may hold at once.
+pub const MAX_COLLECTIONS_PER_ACCOUNT: i64 = 64;
+
 /// The timestamp for a new write: now, but strictly after anything the account
 /// has already been given, so `modified` stays monotonic across clock steps.
 pub fn next_modified(now_ms: i64, account_last: i64) -> i64 {

@@ -242,6 +242,8 @@ async function loadBookmarks(api: Api, key: AccountKey, previous: BookmarksState
   return { records, mark, view: { roots: bookmarkTree(records), loadedAt: Date.now() } };
 }
 
+const MAX_BROWSE_PAGES = 1000;
+
 /**
  * A collection's records that `parse` accepts, by ID; with `previous`, those it holds plus what
  * changed since. Starts over if changes may have been missed (a restore, or purged tombstones).
@@ -258,19 +260,34 @@ async function readOn<R>(
   let records = new Map(previous?.records);
   let since = previous?.mark.upTo ?? 0;
   let mark: ReadMark | undefined;
+  let pages = 0;
   try {
     let cursor: PageCursor | null | undefined;
     do {
+      if (++pages > MAX_BROWSE_PAGES) {
+        throw new Error(`${collection}: server sent more than ${MAX_BROWSE_PAGES} pages`);
+      }
+      const prevSince = cursor?.since ?? since;
+      const prevAfterId = cursor?.after_id ?? '';
       const page = await api.getRecords(collection, {
-        since: cursor?.since ?? since,
+        since: prevSince,
         after_id: cursor?.after_id,
         limit,
       });
+      if (page.records.length > limit) {
+        throw new Error(`${collection}: server sent more records than asked for`);
+      }
       if (previous && !cursor && !canReadOn(previous.mark, page)) {
         records = new Map();
         since = 0;
         previous = undefined;
         continue;
+      }
+      if (
+        page.next &&
+        !(page.next.since > prevSince || (page.next.since === prevSince && (page.next.after_id ?? '') > prevAfterId))
+      ) {
+        throw new Error(`${collection}: server page cursor did not advance`);
       }
       for (const r of decryptRecords(keys, page.records).incoming) {
         const record = r.deleted ? null : parse(r);

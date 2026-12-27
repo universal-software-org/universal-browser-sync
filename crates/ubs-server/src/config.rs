@@ -89,8 +89,9 @@ pub struct Limits {
     /// for nearly every request. It stops a slow client holding a connection
     /// forever; the proxy in front is what stops many of them.
     pub request_header_timeout: std::time::Duration,
-    /// Longest a request body may go without sending anything. Slow but steady
-    /// uploads are fine; a body that stalls is cut off.
+    /// Longest a request body may go without sending anything. Bodies also
+    /// have a total deadline of 4× this duration so a slow-drip body cannot
+    /// stay open indefinitely.
     pub request_body_idle_timeout: std::time::Duration,
 }
 

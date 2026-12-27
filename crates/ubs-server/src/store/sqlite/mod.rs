@@ -175,6 +175,30 @@ impl SqliteStore {
         }
         Ok(tx)
     }
+
+    /// Like [`write_account`](Self::write_account), and also re-checks inside the
+    /// write transaction that the calling device has not been revoked while its
+    /// request body was arriving, in a single statement.
+    async fn write_device(
+        &self,
+        account_id: Uuid,
+        device_id: Uuid,
+    ) -> ApiResult<Transaction<'static, Sqlite>> {
+        let mut tx = self.write().await?;
+        let state: Option<(bool, bool)> = sqlx::query_as(
+            "SELECT a.frozen, EXISTS (SELECT 1 FROM devices WHERE id = $2 AND account_id = $1)
+             FROM accounts a WHERE a.id = $1",
+        )
+        .bind(account_id)
+        .bind(device_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        match state {
+            Some((true, _)) => Err(ApiError::Store(StoreError::AccountMoving)),
+            Some((false, true)) => Ok(tx),
+            _ => Err(ApiError::Store(StoreError::Unauthorized)),
+        }
+    }
 }
 
 /// The directory the database at `path` is in.

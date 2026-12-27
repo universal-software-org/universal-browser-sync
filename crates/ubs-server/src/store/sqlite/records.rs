@@ -162,7 +162,7 @@ impl RecordStore for SqliteStore {
         device_id: Uuid,
         collection: &str,
     ) -> ApiResult<Committed<()>> {
-        let mut tx = self.write_account(account_id).await?;
+        let mut tx = self.write_device(account_id, device_id).await?;
         // Free the storage before the delete (records cascade) removes what it counts.
         sqlx::query(
             "UPDATE accounts SET used_bytes = max(used_bytes - (
@@ -228,6 +228,8 @@ impl SqliteStore {
             retention_days: retention,
             max_file_bytes: max_file,
             frozen,
+            device_exists,
+            collection_count,
             collection_last,
             replaced,
             sync_epoch,
@@ -236,6 +238,8 @@ impl SqliteStore {
         } = sqlx::query_as(
             "SELECT a.last_modified, a.used_bytes, a.quota_bytes, a.denied_collections,
                     a.retention_days, a.max_file_bytes, a.frozen, a.sync_epoch,
+                    EXISTS (SELECT 1 FROM devices WHERE id = $5 AND account_id = $1) AS device_exists,
+                    (SELECT count(*) FROM collections WHERE account_id = $1) AS collection_count,
                     c.last_modified AS collection_last,
                     coalesce(c.tombstones_purged_until, 0) AS tombstones_purged_until,
                     coalesce(c.restored_until, 0) AS restored_until,
@@ -249,10 +253,21 @@ impl SqliteStore {
         .bind(&collection)
         .bind(ids)
         .bind(RECORD_OVERHEAD_BYTES)
-        .fetch_one(&mut *tx)
-        .await?;
+        .bind(device_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(ApiError::Store(StoreError::Unauthorized))?;
         if frozen {
             return Err(ApiError::Store(StoreError::AccountMoving));
+        }
+        if !device_exists {
+            return Err(ApiError::Store(StoreError::Unauthorized));
+        }
+        if collection_last.is_none() && collection_count >= rules::MAX_COLLECTIONS_PER_ACCOUNT {
+            return Err(ApiError::Conflict(
+                "too_many_collections",
+                "the account has too many collections".into(),
+            ));
         }
         let limits = limits_from_columns((quota, denied, retention, max_file))?;
         let added = rules::batch_cost(&batch);
@@ -323,6 +338,8 @@ struct UploadContext {
     retention_days: Option<i64>,
     max_file_bytes: Option<i64>,
     frozen: bool,
+    device_exists: bool,
+    collection_count: i64,
     collection_last: Option<i64>,
     replaced: i64,
     sync_epoch: String,

@@ -29,7 +29,7 @@ pub async fn pair_offer(
         .new_device
         .as_ref()
         .map_or("Unnamed device", |d| d.name.as_str());
-    println!("{name} wants to join.");
+    println!("{} wants to join.", clean_terminal(name));
     let typed = match sas {
         Some(sas) => sas,
         None => {
@@ -64,7 +64,8 @@ pub async fn pair_join(
     let mut pairing = JoinedPairing::join(Client::new(&server), code, device()).await?;
     println!(
         "Joining {}'s account from {}.",
-        pairing.offer.login, pairing.offer.device.name
+        clean_terminal(&pairing.offer.login),
+        clean_terminal(&pairing.offer.device.name)
     );
     let mut shown = false;
     let session = loop {
@@ -97,7 +98,7 @@ pub async fn devices(session: Session) -> anyhow::Result<()> {
             if d.current { "* " } else { "  " },
             d.id,
             browser,
-            name,
+            clean_terminal(name),
             if files { "  (receives files)" } else { "" }
         );
     }
@@ -128,7 +129,9 @@ pub async fn send_file(s: Session, device: &str, path: &Path, mime: &str) -> any
 
 /// Prints the commands waiting for this device; saves the files among them when `save_to` is given, and acknowledges them with `ack`.
 pub async fn commands(s: Session, ack: bool, save_to: Option<PathBuf>) -> anyhow::Result<()> {
+    let mut failed = 0usize;
     for (command, opened) in s.receive_commands().await? {
+        let mut should_ack = ack;
         match opened {
             Ok(DeviceCommand::OpenTab(tab)) => println!(
                 "{}\t{}\t{}\t{}",
@@ -145,8 +148,12 @@ pub async fn commands(s: Session, ack: bool, save_to: Option<PathBuf>) -> anyhow
                     clean_terminal(&file.name),
                     file.size
                 );
-                if let Some(dir) = &save_to {
-                    save_received_file(&s, &file, dir).await?;
+                if let Some(dir) = &save_to
+                    && let Err(e) = save_received_file(&s, &file, dir).await
+                {
+                    eprintln!("{}: failed to save: {e:#}", clean_terminal(&file.name));
+                    failed += 1;
+                    should_ack = false;
                 }
             }
             Ok(DeviceCommand::Receipt(receipt)) => println!(
@@ -158,35 +165,82 @@ pub async fn commands(s: Session, ack: bool, save_to: Option<PathBuf>) -> anyhow
             ),
             Err(e) => println!("{}\t<unreadable: {e}>", command.id),
         }
-        if ack {
+        if should_ack {
             s.client.ack_command(&command.id).await?;
         }
+    }
+    if failed > 0 {
+        anyhow::bail!("{failed} file(s) could not be saved");
     }
     Ok(())
 }
 
-/// Strips control characters (including ANSI escapes) from untrusted remote text before printing.
+fn is_bidi_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{061C}'
+    )
+}
+
+/// Strips control characters (including ANSI escapes) and bidi overrides from untrusted remote text before printing.
 fn clean_terminal(s: &str) -> String {
     s.chars()
+        .filter(|&c| !is_bidi_format(c))
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
 }
 
-/// Makes a filename from another device safe: single component, no leading dots, no control or bidi chars.
+fn is_windows_reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("");
+    matches!(
+        stem.to_ascii_lowercase().as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com0"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt0"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
+}
+
+/// Truncates `s` to at most `max_bytes` UTF-8 bytes on a character boundary.
+fn truncate_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Makes a filename from another device safe: single component, no leading dots, no control or bidi chars,
+/// no Windows reserved device names, and bounded in UTF-8 bytes so filesystems never reject it.
 fn sanitize_filename(raw: &str) -> String {
+    const MAX_BYTES: usize = 120;
     let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
     let cleaned: String = base
         .chars()
-        .filter(|&c| {
-            !matches!(
-                c,
-                '\u{200E}'
-                    | '\u{200F}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2066}'..='\u{2069}'
-                    | '\u{061C}'
-            )
-        })
+        .filter(|&c| !is_bidi_format(c))
         .map(|c| {
             if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
                 '_'
@@ -195,23 +249,87 @@ fn sanitize_filename(raw: &str) -> String {
             }
         })
         .collect();
-    let trimmed = cleaned.trim_start_matches(['.', ' ']).trim_end_matches(['.', ' ']);
+    let trimmed = cleaned
+        .trim_start_matches(['.', ' '])
+        .trim_end_matches(['.', ' ']);
     if trimmed.is_empty() {
+        return "file".to_owned();
+    }
+    let mut name = if is_windows_reserved(trimmed) {
+        format!("_{trimmed}")
+    } else {
+        trimmed.to_owned()
+    };
+    if name.len() > MAX_BYTES {
+        let ext = name
+            .rfind('.')
+            .filter(|&dot| dot > 0 && name.len() - dot <= 16)
+            .map(|dot| name[dot..].to_owned())
+            .unwrap_or_default();
+        let stem_budget = MAX_BYTES.saturating_sub(ext.len());
+        let stem = truncate_bytes(&name, stem_budget).trim_end_matches(['.', ' ']);
+        name = format!("{stem}{ext}");
+    }
+    if name.is_empty() {
         "file".to_owned()
     } else {
-        trimmed.chars().take(120).collect()
+        name
     }
 }
 
-/// Downloads a received file into `dir`, refusing to overwrite an existing file.
+/// Splits `name` into `(stem, ext)` where `ext` includes the leading `.` (or empty).
+fn split_ext(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 && name.len() - dot <= 16 => (&name[..dot], &name[dot..]),
+        _ => (name, ""),
+    }
+}
+
+/// Moves `part` to a non-existing filename in `dir` starting with `name`, adding ` (1)`, ` (2)`, ...
+/// on collision. Falls back to `rename` on filesystems without hard links (e.g. exFAT/FAT32).
+async fn place_unique(part: &Path, dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+    let (stem, ext) = split_ext(name);
+    for attempt in 0u32..1000 {
+        let candidate = if attempt == 0 {
+            dir.join(name)
+        } else {
+            dir.join(format!("{stem} ({attempt}){ext}"))
+        };
+        match tokio::fs::hard_link(part, &candidate).await {
+            Ok(()) => {
+                let _ = tokio::fs::remove_file(part).await;
+                return Ok(candidate);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                if tokio::fs::symlink_metadata(&candidate).await.is_ok() {
+                    continue;
+                }
+                tokio::fs::rename(part, &candidate).await?;
+                return Ok(candidate);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "too many files with the same name",
+    ))
+}
+
+/// Downloads a received file into `dir`, picking a unique filename and deleting the server's copy
+/// only after the file is safely saved at its final path.
 async fn save_received_file(
     s: &Session,
     file: &ubs_client::SentFile,
     dir: &Path,
 ) -> anyhow::Result<()> {
     let name = sanitize_filename(&file.name);
-    let dest = dir.join(&name);
-    anyhow::ensure!(!dest.exists(), "{}: already exists, refusing to overwrite", dest.display());
     // Random temp file created exclusively so it never follows a pre-existing symlink.
     let part = dir.join(format!(".{name}.{}.part", uuid::Uuid::new_v4().simple()));
     let temp = tokio::fs::OpenOptions::new()
@@ -220,20 +338,32 @@ async fn save_received_file(
         .open(&part)
         .await?;
     let mut out = tokio::io::BufWriter::new(temp);
-    match s.receive_file(file, &mut out).await {
+    match s.download_file(file, &mut out).await {
         Ok(()) => {
             out.into_inner().sync_all().await?;
-            // hard_link fails with AlreadyExists rather than overwriting `dest`.
-            let linked = tokio::fs::hard_link(&part, &dest).await;
-            let _ = tokio::fs::remove_file(&part).await;
-            linked.with_context(|| format!("saving {}", dest.display()))?;
+            if let Err(e) = place_unique(&part, dir, &name).await {
+                let _ = tokio::fs::remove_file(&part).await;
+                return Err(e).with_context(|| format!("saving {}", dir.join(&name).display()));
+            }
+            // Only remove the server copy once the local file is safely at its final path.
+            // If cleanup fails, warn and still succeed so the command is acknowledged and
+            // won't be re-downloaded as a duplicate (the blob expires on its own).
+            if let Err(e) = s.client.delete_blob(&file.blob_id).await {
+                eprintln!(
+                    "{}: saved locally, but could not remove server copy: {e}",
+                    clean_terminal(&file.name)
+                );
+            }
         }
         // Cancelled by the sender, or expired: nothing to save, and
         // acknowledging the command is all that is left.
         Err(e) if e.status() == Some(reqwest::StatusCode::NOT_FOUND) => {
             drop(out);
             let _ = tokio::fs::remove_file(&part).await;
-            eprintln!("{}: gone from the server, not saved", clean_terminal(&file.name));
+            eprintln!(
+                "{}: gone from the server, not saved",
+                clean_terminal(&file.name)
+            );
         }
         Err(e) => {
             drop(out);
@@ -244,30 +374,25 @@ async fn save_received_file(
     Ok(())
 }
 
-/// Refuses plain `http://` to non-local hosts, matching the browser extension's rule.
+/// Refuses plain `http://` to non-local hosts and any userinfo, matching the browser extension's rule.
 pub(crate) fn check_server_url(url: &str) -> anyhow::Result<()> {
-    let trimmed = url.trim();
-    if trimmed.starts_with("https://") {
-        return Ok(());
-    }
-    let Some(rest) = trimmed.strip_prefix("http://") else {
-        anyhow::bail!("server URL must start with https:// or http://");
-    };
-    let host_port = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = if host_port.starts_with('[') {
-        host_port
-            .split(']')
-            .next()
-            .map(|h| format!("{h}]"))
-            .unwrap_or_default()
-    } else {
-        host_port.split(':').next().unwrap_or("").to_owned()
-    };
+    let parsed = reqwest::Url::parse(url.trim()).context("invalid server URL")?;
     anyhow::ensure!(
-        is_private_host(&host),
-        "refusing plain http:// to non-local host {host:?}; use https://"
+        parsed.username().is_empty() && parsed.password().is_none(),
+        "server URL must not include credentials"
     );
-    Ok(())
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" => {
+            let host = parsed.host_str().context("server URL has no host")?;
+            anyhow::ensure!(
+                is_private_host(host),
+                "refusing plain http:// to non-local host {host:?}; use https://"
+            );
+            Ok(())
+        }
+        _ => anyhow::bail!("server URL must start with https:// or http://"),
+    }
 }
 
 fn is_private_host(host: &str) -> bool {
@@ -277,9 +402,7 @@ fn is_private_host(host: &str) -> bool {
     }
     if let Ok(ip) = h.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
         return match ip {
-            std::net::IpAddr::V4(v4) => {
-                v4.is_loopback() || v4.is_private() || v4.is_link_local()
-            }
+            std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
             std::net::IpAddr::V6(v6) => {
                 v6.is_loopback()
                     || (v6.segments()[0] & 0xfe00) == 0xfc00
@@ -297,9 +420,23 @@ mod tests {
     #[test]
     fn sanitize_filename_strips_paths_dots_and_bidi() {
         assert_eq!(sanitize_filename("../../.bashrc"), "bashrc");
-        assert_eq!(sanitize_filename("report_\u{202e}fdp.exe"), "report_fdp.exe");
+        assert_eq!(
+            sanitize_filename("report_\u{202e}fdp.exe"),
+            "report_fdp.exe"
+        );
         assert_eq!(sanitize_filename("..."), "file");
+        assert_eq!(sanitize_filename("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_filename("nul"), "_nul");
+        let cjk = format!("{}.txt", "中".repeat(90));
+        let sanitized = sanitize_filename(&cjk);
+        assert!(
+            sanitized.len() <= 120,
+            "byte len {} exceeds 120",
+            sanitized.len()
+        );
+        assert!(sanitized.ends_with(".txt"));
         assert_eq!(clean_terminal("hi\x1b[31mred"), "hi [31mred");
+        assert_eq!(clean_terminal("a\u{202e}b"), "ab");
     }
 
     #[test]
@@ -309,5 +446,9 @@ mod tests {
         assert!(check_server_url("http://localhost:8080").is_ok());
         assert!(check_server_url("http://192.168.1.10:8080").is_ok());
         assert!(check_server_url("http://sync.example.com").is_err());
+        assert!(check_server_url("http://localhost:x@evil.invalid").is_err());
+        assert!(check_server_url("http://[::1]@evil.invalid").is_err());
+        assert!(check_server_url("http://evil.invalid\\.local").is_err());
+        assert!(check_server_url("https://user:pass@sync.example.com").is_err());
     }
 }

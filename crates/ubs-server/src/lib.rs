@@ -188,17 +188,63 @@ fn middleware_stack(router: Router<AppState>, state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Cuts off a request body that stops sending (`Limits::request_body_idle_timeout`);
-/// handlers reading it then fail instead of waiting forever.
+/// Cuts off a request body that stops sending (`Limits::request_body_idle_timeout`)
+/// or trickles past a total deadline (4× the idle timeout).
 async fn body_idle_timeout(
     State(state): State<AppState>,
     req: axum::extract::Request,
     next: middleware::Next,
 ) -> axum::response::Response {
     let idle = state.settings.limits.request_body_idle_timeout;
-    let req =
-        req.map(|body| axum::body::Body::new(tower_http::timeout::TimeoutBody::new(idle, body)));
+    let total = idle.saturating_mul(4);
+    let req = req.map(|body| {
+        let idle_bounded = tower_http::timeout::TimeoutBody::new(idle, body);
+        axum::body::Body::new(DeadlineBody::new(total, idle_bounded))
+    });
     next.run(req).await
+}
+
+struct DeadlineBody<B> {
+    inner: std::pin::Pin<Box<B>>,
+    sleep: std::pin::Pin<Box<tokio::time::Sleep>>,
+}
+
+impl<B> DeadlineBody<B> {
+    fn new(limit: std::time::Duration, inner: B) -> Self {
+        Self {
+            inner: Box::pin(inner),
+            sleep: Box::pin(tokio::time::sleep(limit)),
+        }
+    }
+}
+
+impl<B> hyper::body::Body for DeadlineBody<B>
+where
+    B: hyper::body::Body<Error = Box<dyn std::error::Error + Send + Sync>>,
+{
+    type Data = B::Data;
+    type Error = Box<dyn std::error::Error + Send + Sync>;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        if self.sleep.as_mut().poll(cx).is_ready() {
+            return std::task::Poll::Ready(Some(Err(Box::new(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "request body deadline exceeded",
+            )))));
+        }
+        self.inner.as_mut().poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.inner.size_hint()
+    }
 }
 
 /// Router for the metrics listener (`UBS_METRICS_BIND`).

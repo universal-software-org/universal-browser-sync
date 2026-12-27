@@ -23,8 +23,12 @@ pub struct Client {
 impl Client {
     /// `base` is the server origin, e.g. `https://sync.example.com`.
     pub fn new(base: impl Into<String>) -> Self {
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("http client");
         Client {
-            http: reqwest::Client::new(),
+            http,
             base: base.into().trim_end_matches('/').to_owned(),
             token: None,
         }

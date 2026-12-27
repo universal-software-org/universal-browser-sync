@@ -152,9 +152,31 @@ Fixed:
     startup, `sanitizeFilename` strips Unicode bidi/format characters,
     `PageLink` guards `href` with `isSyncableUrl`, and `clearAccountData`
     resets the in-memory history queue session key.
-20. **Fixed.** The `ubs` CLI now sanitizes received filenames, refuses to
-    overwrite existing files, uses exclusive random temp files, strips control
-    characters from printed remote text, and refuses public `http://` servers.
+20. **Fixed.** The `ubs` CLI now sanitizes received filenames (including
+    Windows reserved names and UTF-8 byte limits), picks unique filenames
+    without overwriting or losing the server copy on filesystems without hard
+    links, continues past individual file-save errors in `commands --ack`,
+    strips control and bidi characters from all printed remote text, disables
+    HTTP redirects, and parses server URLs with `reqwest::Url` (refusing
+    userinfo and public `http://`).
+21. **Fixed.** Unauthenticated WebSockets capped `max_message_size` but not
+    `max_frame_size`, allowing 16 MiB frame buffering per pending socket;
+    `push::ws` now sets `.max_frame_size(MAX_TUNNEL_REQUEST)`.
+22. **Fixed.** In-flight write requests opened before device revocation could
+    still commit if their body trickled slowly. Device-authenticated write
+    transactions that carry a request body (as well as `delete_collection`,
+    `ack_command`, and `delete_blob`) now re-verify device existence inside the
+    write transaction, and request bodies have a total deadline (4× the idle
+    timeout).
+23. **Fixed.** Concurrent HTTP/2 record page reads could buffer gigabytes of
+    16 MiB responses on slow-reading streams, and accounts could create
+    unlimited collections. `serve` now caps HTTP/2 `max_concurrent_streams` to
+    32, `get_records` enforces a 64 MiB per-account buffered-response budget
+    tied to each response buffer until it is flushed and dropped (waiting up to
+    2 s before returning 429), and accounts are capped at 64 collections.
+24. **Fixed.** The extension's `readOn` helper in `browse.ts` followed `next`
+    page cursors without checking cursor progress or a page limit; it now
+    enforces cursor advancement, page size, and a 1,000-page cap.
 
 Accepted:
 
@@ -162,6 +184,10 @@ Accepted:
   are careful not to. Telling a person the name is taken is the point of the
   answer; probing is held to the sign-in rate limit, and needs a valid invite
   on invite-only servers.
+- **Per-login sign-in throttling** caps failed login/recovery attempts per
+  login (10/min), so someone who knows a login can temporarily block sign-in
+  or recovery for that minute. This trades temporary lockout for stopping
+  distributed online password guessing.
 - **A device token is the whole account, short of the passphrase.** A stolen
   token can read ciphertext, upload or delete records, add another device
   (without the decryption key), and revoke the other devices, as in Firefox
