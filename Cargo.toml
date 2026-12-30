@@ -9,7 +9,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 [workspace.package]
 edition = "2024"
 license = "AGPL-3.0-or-later"
-version = "0.3.2"
+version = "0.3.3"
 
 [workspace.dependencies]
 ubs-crypto = { path = "crates/ubs-crypto" }
