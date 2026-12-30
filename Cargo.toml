@@ -4,6 +4,7 @@ members = ["crates/ubs-cli", "crates/ubs-crypto", "crates/ubs-proto", "crates/ub
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [workspace.package]
 edition = "2024"

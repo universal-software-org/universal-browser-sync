@@ -105,22 +105,25 @@ pub fn encode_frame(published: &Published) -> Vec<u8> {
     buf
 }
 
+/// Payload length of the first whole frame in `buf`, or `None` until one has arrived.
+fn frame_len(buf: &[u8]) -> Option<usize> {
+    let len = u32::from_be_bytes(buf.get(..4)?.try_into().ok()?) as usize;
+    (buf.len() - 4 >= len).then_some(len)
+}
+
 /// Takes the first whole frame off `buf`: `None` until one has arrived,
 /// `Some(None)` for a keepalive.
 pub fn decode_frame(buf: &mut Vec<u8>) -> Option<Result<Option<Published>, String>> {
-    let len = u32::from_be_bytes(buf.get(..4)?.try_into().ok()?) as usize;
-    if buf.len() < 4 + len {
-        return None;
-    }
-    let frame: Vec<u8> = buf.drain(..4 + len).skip(4).collect();
-    if frame.is_empty() {
-        return Some(Ok(None));
-    }
-    Some(
-        ciborium::from_reader(frame.as_slice())
+    let len = frame_len(buf)?;
+    let result = if len == 0 {
+        Ok(None)
+    } else {
+        ciborium::from_reader(&buf[4..4 + len])
             .map(Some)
-            .map_err(|e| e.to_string()),
-    )
+            .map_err(|e| e.to_string())
+    };
+    buf.drain(..4 + len);
+    Some(result)
 }
 
 /// Why a storage operation failed. A backend answers with these, never with
@@ -673,6 +676,61 @@ mod tests {
             if (tail.len() as u64) < u64::from(len) {
                 proptest::prop_assert!(decode_frame(&mut buf).is_none());
             }
+        }
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn verify_frame_len() {
+        let raw: [u8; 8] = kani::any();
+        let buf_len: usize = kani::any();
+        kani::assume(buf_len <= raw.len());
+        let buf = &raw[..buf_len];
+
+        match frame_len(buf) {
+            None => {
+                if buf_len >= 4 {
+                    let claimed = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+                    assert!(buf_len - 4 < claimed);
+                }
+            }
+            Some(len) => {
+                assert!(buf_len >= 4);
+                let claimed = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+                assert_eq!(len, claimed);
+                assert!(4 + len <= buf_len);
+                // Slicing the payload and draining the frame are always in bounds.
+                let _ = &buf[4..4 + len];
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn verify_event_is_for() {
+        let target: Option<u128> = kani::any();
+        let exclude: Option<u128> = kani::any();
+        let device: u128 = kani::any();
+
+        let event = Event {
+            account: Uuid::nil(),
+            target: target.map(Uuid::from_u128),
+            exclude: exclude.map(Uuid::from_u128),
+            message: PushMessage::Ready,
+            detail: None,
+        };
+        let d = Uuid::from_u128(device);
+        let delivered = event.is_for(d);
+
+        if exclude == Some(device) {
+            assert!(!delivered);
+        } else if let Some(t) = target {
+            assert_eq!(delivered, t == device);
+        } else {
+            assert!(delivered);
         }
     }
 }

@@ -26,11 +26,16 @@ pub fn batch_cost(batch: &[RecordUpload]) -> i64 {
 /// The account's usage after a write that adds `added` bytes and replaces
 /// `replaced`. Shrinking writes (deletions, smaller records) are always allowed.
 pub fn usage_after(used: i64, replaced: i64, added: i64, quota: i64) -> Result<i64, StoreError> {
-    let after = used - replaced + added;
-    if added > replaced && after > quota {
-        return Err(StoreError::QuotaExceeded);
+    let base = used - replaced;
+    if added > replaced {
+        let after = base.checked_add(added).ok_or(StoreError::QuotaExceeded)?;
+        if after > quota {
+            return Err(StoreError::QuotaExceeded);
+        }
+        Ok(after)
+    } else {
+        Ok(base + added)
     }
-    Ok(after)
 }
 
 impl AccountLimits {
@@ -136,6 +141,11 @@ mod tests {
         assert_eq!(usage_after(50, 0, 51, 100), Err(StoreError::QuotaExceeded));
         // Over quota already, but this write shrinks usage: allowed.
         assert_eq!(usage_after(200, 80, 30, 100).unwrap(), 150);
+        // Overflowing i64 on a growing write is rejected rather than panicking.
+        assert_eq!(
+            usage_after(i64::MAX - 10, 0, 20, i64::MAX),
+            Err(StoreError::QuotaExceeded)
+        );
     }
 
     #[test]
@@ -200,5 +210,113 @@ mod tests {
         // Records kept forever stay so: bookmarks have no TTL.
         assert_eq!(clamp_ttl(None, 90), None);
         assert_eq!(clamp_ttl(Some(u32::MAX), u32::MAX), Some(u32::MAX));
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn verify_next_modified() {
+        let now_ms: i64 = kani::any();
+        let account_last: i64 = kani::any();
+        kani::assume(account_last < i64::MAX);
+        let res = next_modified(now_ms, account_last);
+        assert!(res >= now_ms);
+        assert!(res > account_last);
+    }
+
+    #[kani::proof]
+    fn verify_usage_after() {
+        let used: i64 = kani::any();
+        let replaced: i64 = kani::any();
+        let added: i64 = kani::any();
+        let quota: i64 = kani::any();
+        kani::assume(used >= 0 && replaced >= 0 && replaced <= used && added >= 0 && quota >= 0);
+
+        match usage_after(used, replaced, added, quota) {
+            Ok(after) => {
+                assert!(after >= 0);
+                if added <= replaced {
+                    assert!(after <= used);
+                } else {
+                    assert!(after <= quota);
+                }
+            }
+            Err(StoreError::QuotaExceeded) => {
+                assert!(added > replaced);
+            }
+            Err(_) => unreachable!(),
+        }
+    }
+
+    #[kani::proof]
+    fn verify_blob_cost() {
+        let size: u64 = kani::any();
+        let size2: u64 = kani::any();
+        kani::assume(size <= MAX_FILE_BYTES_CEILING as u64);
+        kani::assume(size2 <= MAX_FILE_BYTES_CEILING as u64);
+        kani::assume(size <= size2);
+
+        let cost = blob_cost(size);
+        let cost2 = blob_cost(size2);
+        assert!(cost >= MIN_BLOB_COST);
+        assert!(cost as u64 >= size);
+        assert!(cost2 >= cost);
+    }
+
+    #[kani::proof]
+    fn verify_check_file_size() {
+        let size: u64 = kani::any();
+        let max_file_bytes: i64 = kani::any();
+
+        match check_file_size(size, max_file_bytes) {
+            Ok(()) => {
+                assert!(max_file_bytes > 0);
+                assert!(size <= max_file_bytes as u64);
+            }
+            Err(StoreError::FileTooLarge) => {
+                assert!(max_file_bytes <= 0 || size > max_file_bytes as u64);
+            }
+            Err(_) => unreachable!(),
+        }
+    }
+
+    #[kani::proof]
+    fn verify_clamp_ttl() {
+        let ttl_secs: Option<u32> = kani::any();
+        let retention_days: u32 = kani::any();
+
+        let res = clamp_ttl(ttl_secs, retention_days);
+        let max = retention_days.saturating_mul(24 * 3600);
+        match (ttl_secs, res) {
+            (None, None) => {}
+            (Some(t), Some(c)) => {
+                assert!(c <= t);
+                assert!(c <= max);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn verify_check_collection() {
+        let replaced: i64 = kani::any();
+        let added: i64 = kani::any();
+        let is_denied: bool = kani::any();
+
+        let denied = if is_denied {
+            vec!["history".to_owned()]
+        } else {
+            vec!["tabs".to_owned()]
+        };
+
+        match check_collection(&denied, "history", replaced, added) {
+            Ok(()) => assert!(added <= replaced || !is_denied),
+            Err(StoreError::CollectionDenied) => assert!(added > replaced && is_denied),
+            Err(_) => unreachable!(),
+        }
     }
 }
