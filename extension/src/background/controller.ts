@@ -87,6 +87,10 @@ export class Controller {
   /** Decrypted bookmarks and history for the options page; memory only. */
   private readonly browse = new BrowseCache();
   private push: PushChannel | undefined;
+  /** The OS screen is locked (Chromium only; Firefox `idle` never reports `'locked'`): keep push closed and skip background sync. */
+  private screenLocked = false;
+  /** Resolves once the initial `idle.queryState` check completes. */
+  private idleReady: Promise<void> = Promise.resolve();
   private changeTimer: ReturnType<typeof setTimeout> | undefined;
   /** The push channel said anything may have changed. */
   private missedChanges = false;
@@ -131,6 +135,7 @@ export class Controller {
       afterSync: (usedState) => this.afterSync(usedState),
       afterPartialSync: () => this.afterPartialSync(),
       pushConnected: () => this.push?.connected ?? false,
+      paused: () => this.screenLocked,
     });
     // Mobile browsers have no context menus, and some no notifications.
     browser.contextMenus?.onClicked.addListener((info, tab) => void this.onMenuClick(info, tab));
@@ -170,21 +175,23 @@ export class Controller {
    * Firefox for Android has neither `idle` nor `windows`; there the network and suspend events remain.
    */
   private watchPowerAndWindows(): void {
-    const flush = () => this.syncer.flush();
+    const flush = () => void this.syncer.flush();
     if (browser.idle) {
-      void isAndroid().then((android) => {
+      this.idleReady = isAndroid().then(async (android) => {
         // On Firefox for Android, re-registering `idle.onStateChanged` after event-page suspend
         // fires `"idle"` immediately and wakes the background every ~31 s in a loop; `onSuspend`
         // already flushes there.
         if (this.browserName === 'firefox' && android) return;
+        let stateEventSeen = false;
         browser.idle.setDetectionInterval(60);
         browser.idle.onStateChanged.addListener((state) => {
-          if (state === 'active') {
-            if (this.push && !this.push.usable) this.push.reconnectNow(true);
-          } else {
-            flush();
-          }
+          stateEventSeen = true;
+          this.onIdleState(state);
         });
+        if (browser.idle.queryState) {
+          const state = await browser.idle.queryState(60).catch(() => 'active' as const);
+          if (!stateEventSeen && state === 'locked') this.screenLocked = true;
+        }
       });
     }
     browser.windows?.onRemoved.addListener(flush);
@@ -192,16 +199,44 @@ export class Controller {
     // or a dead push connection; a window taking focus is the one event it can be woken by. Without
     // this, a sent tab waits for the next alarm, up to five minutes.
     browser.windows?.onFocusChanged.addListener((windowId) => {
-      if (windowId === browser.windows.WINDOW_ID_NONE) return;
+      if (windowId === browser.windows.WINDOW_ID_NONE || this.screenLocked) return;
       if (this.push && !this.push.usable) this.push.reconnectNow(true);
     });
     // The network coming back: don't wait out the push channel's retry delay. Not every
     // browser delivers this to a background worker; the retry timer and alarm still cover it.
     globalThis.addEventListener?.('online', () => {
+      if (this.screenLocked) return;
       if (this.push) this.push.reconnectNow();
       else void this.syncer.syncAll();
     });
     browser.runtime.onSuspend?.addListener(flush);
+  }
+
+  private onIdleState(state: string): void {
+    const wasLocked = this.screenLocked;
+    this.screenLocked = state === 'locked';
+    if (this.screenLocked) {
+      clearTimeout(this.changeTimer);
+      // Flush any last-second local edits over the open channel, then disconnect while locked.
+      void this.syncer.flush().finally(() => {
+        if (this.screenLocked) {
+          this.push?.stop();
+          this.push = undefined;
+        }
+      });
+    } else if (wasLocked) {
+      if (this.push) {
+        if (this.push.usable) void this.syncer.syncAll();
+        else this.push.reconnectNow(true);
+      } else {
+        this.syncer.waitForPush();
+        void this.refreshPush();
+      }
+    } else if (state === 'active') {
+      if (this.push && !this.push.usable) this.push.reconnectNow(true);
+    } else {
+      void this.syncer.flush();
+    }
   }
 
   /** The toolbar icon says when sync is paused (locked) or the last sync failed. */
@@ -829,11 +864,12 @@ export class Controller {
     await this.rebuildMenus([]);
   }
 
-  /** Connects the push channel while unlocked, and disconnects otherwise. */
+  /** Connects the push channel while unlocked and the OS screen is not locked, and disconnects otherwise. */
   private async refreshPush(): Promise<void> {
+    await this.idleReady;
     const status = await this.account.status();
     const account = await accountItem.getValue();
-    if (status.state !== 'unlocked' || !account) {
+    if (status.state !== 'unlocked' || !account || this.screenLocked) {
       this.push?.stop();
       this.push = undefined;
       return;
@@ -844,6 +880,7 @@ export class Controller {
     const stayAwake = this.browserName !== 'firefox' || !(await isAndroid());
     const watched = await this.syncer.watched();
     // Nothing may wait between here and the new channel, or two calls could each open one.
+    if (this.screenLocked) return;
     const url = pushUrl(account.serverUrl, account.deviceToken);
     if (this.push?.url === url && this.push.token === account.deviceToken) return;
     this.push?.stop();
@@ -852,7 +889,10 @@ export class Controller {
       onReady: ({ afterDrop, state }) => {
         if (state) void this.syncer.syncAll({ token: account.deviceToken, state });
         else if (!afterDrop) void this.syncer.syncAll();
-        else setTimeout(() => void this.syncer.syncAll(), Math.random() * CATCH_UP_SPREAD_MS);
+        else
+          setTimeout(() => {
+            if (!this.screenLocked) void this.syncer.syncAll();
+          }, Math.random() * CATCH_UP_SPREAD_MS);
       },
       onChanged: (collections) => {
         if (collections.length === 0) this.missedChanges = true;
@@ -885,6 +925,7 @@ export class Controller {
   private syncChanged(): void {
     clearTimeout(this.changeTimer);
     this.changeTimer = setTimeout(() => {
+      if (this.screenLocked) return;
       const all = this.missedChanges;
       this.missedChanges = false;
       // A sync that ran meanwhile took the news it needed.

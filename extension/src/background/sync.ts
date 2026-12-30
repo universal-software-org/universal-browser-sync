@@ -107,6 +107,8 @@ export interface SyncHooks {
   afterPartialSync?: () => Promise<void>;
   /** Whether the push channel is up, so the periodic sync can run less often. */
   pushConnected?: () => boolean;
+  /** Whether background sync is paused (e.g. OS screen locked / sleeping). */
+  paused?: () => boolean;
 }
 
 /** The server is from before the state this extension reads. */
@@ -128,9 +130,12 @@ export class Syncer {
   private afterSync: (usedState: boolean) => Promise<void> = async () => undefined;
   private afterPartialSync: () => Promise<void> = async () => undefined;
   private pushConnected: () => boolean = () => false;
+  private paused: () => boolean = () => false;
   /** In-flight `syncAll` run, so concurrent triggers take turns and queue at most one follow-up. */
   private fullSyncRun: Promise<LastSync> | undefined;
   private fullSyncAgain = false;
+  /** In-flight `syncSome` runs, so `flush()` waits for uploads already underway. */
+  private readonly partialSyncRuns = new Set<Promise<LastSync>>();
   /** For the next full sync to use instead of asking. */
   private brought: BroughtState | undefined;
   /** What the push channel said other devices wrote. */
@@ -179,6 +184,7 @@ export class Syncer {
     if (hooks.afterSync) this.afterSync = hooks.afterSync;
     if (hooks.afterPartialSync) this.afterPartialSync = hooks.afterPartialSync;
     if (hooks.pushConnected) this.pushConnected = hooks.pushConnected;
+    if (hooks.paused) this.paused = hooks.paused;
     void browser.alarms.get(PERIODIC_ALARM).then((existing) => {
       if (!existing) void browser.alarms.create(PERIODIC_ALARM, { periodInMinutes: 5 });
     });
@@ -212,15 +218,25 @@ export class Syncer {
       this.watchBookmarks();
       this.watchHistory();
     });
-    this.startTimer = setTimeout(() => void this.syncAll(), START_SYNC_MS);
+    this.waitForPush();
+  }
+
+  /** Falls back to an HTTP sync if the push channel doesn't come up in time. */
+  waitForPush(): void {
+    clearTimeout(this.startTimer);
+    this.startTimer = setTimeout(() => {
+      this.startTimer = undefined;
+      if (!this.paused()) void this.syncAll();
+    }, START_SYNC_MS);
   }
 
   /** The push channel did not come up: a start that waits for it syncs now. */
   pushFailed(): void {
-    if (this.startTimer !== undefined) void this.syncAll();
+    if (this.startTimer !== undefined && !this.paused()) void this.syncAll();
   }
 
   private async periodicSync(): Promise<void> {
+    if (this.paused()) return;
     if (this.pushConnected()) {
       if (Date.now() - (await lastFullSyncItem.getValue()) < FULL_SYNC_WHILE_PUSH_UP_MS) return;
     }
@@ -255,9 +271,9 @@ export class Syncer {
     if (await record()) this.schedule(HISTORY_CHANGE_DEBOUNCE_MS, 'history');
   }
 
-  /** Runs the debounced syncs now, if any wait. For moments the browser may be about to stop. */
-  flush(): void {
-    this.runPending(Infinity);
+  /** Runs debounced syncs and waits for any in-flight sync. For moments the browser may be about to stop. */
+  async flush(): Promise<void> {
+    await Promise.allSettled([this.runPending(Infinity, true), this.fullSyncRun, ...this.partialSyncRuns]);
   }
 
   /** Syncs `collection` after `ms`, unless due sooner. */
@@ -275,18 +291,19 @@ export class Syncer {
     this.timer = undefined;
     if (next === Infinity) return;
     this.timerDue = next;
-    this.timer = setTimeout(() => this.runPending(Date.now() + TOGETHER_MS), Math.max(0, next - Date.now()));
+    this.timer = setTimeout(() => void this.runPending(Date.now() + TOGETHER_MS), Math.max(0, next - Date.now()));
   }
 
   /** Syncs the waiting collections due before `until`. */
-  private runPending(until: number): void {
+  private runPending(until: number, force = false): Promise<LastSync | undefined> {
     clearTimeout(this.timer);
     this.timer = undefined;
+    if (!force && this.paused()) return Promise.resolve(undefined);
     const names = [...this.pending].filter(([, due]) => due <= until).map(([name]) => name);
     for (const name of names) this.pending.delete(name);
     this.arm();
     // These changes are local, so an upload can go first.
-    if (names.length > 0) void this.syncSome(names, { uploadFirst: true });
+    return names.length > 0 ? this.syncSome(names, { uploadFirst: true }) : Promise.resolve(undefined);
   }
 
   /** Offline is expected now and then, so it is shown quietly until it has lasted a while. */
@@ -335,10 +352,15 @@ export class Syncer {
    * work. With `uploadFirst`, for local changes: a collection with nothing to
    * upload makes no request. Never throws; the outcome is recorded as LastSync.
    */
-  async syncSome(names: string[], options: SyncOptions = {}): Promise<LastSync> {
-    const { outcome } = await this.syncCollections(new Set(names), options);
-    await this.afterPartialSync().catch((err: unknown) => console.warn('[ubs] after-sync hook failed', err));
-    return outcome;
+  syncSome(names: string[], options: SyncOptions = {}): Promise<LastSync> {
+    const run = (async () => {
+      const { outcome } = await this.syncCollections(new Set(names), options);
+      await this.afterPartialSync().catch((err: unknown) => console.warn('[ubs] after-sync hook failed', err));
+      return outcome;
+    })();
+    this.partialSyncRuns.add(run);
+    void run.finally(() => this.partialSyncRuns.delete(run));
+    return run;
   }
 
   /** The collections whose changes on other devices matter here. Tabs are only published; pages that show them ask. */
