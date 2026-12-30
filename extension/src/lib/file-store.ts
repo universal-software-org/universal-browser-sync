@@ -151,3 +151,11 @@ export async function clearFileStore(): Promise<void> {
     tx.done,
   ]);
 }
+
+/** Storage quota or disk-full error from IndexedDB; retrying won't free space. */
+export function isQuotaError(err: unknown): boolean {
+  const name = err instanceof Error ? err.name : (err as { name?: unknown } | null)?.name;
+  if (name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED') return true;
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /failed to write blobs|ioerror|no space left/i.test(msg);
+}

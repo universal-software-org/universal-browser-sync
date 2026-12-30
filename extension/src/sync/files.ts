@@ -8,7 +8,7 @@
 import { ApiError, isNetworkError } from '@/api/client';
 import { type AccountKey, FileKey } from '@/crypto';
 import { decodeJson, fromBase64, toBase64 } from '@/lib/bytes';
-import { inboxChunkSizes, putInboxChunk, removeInboxFile } from '@/lib/file-store';
+import { inboxChunkSizes, isQuotaError, putInboxChunk, removeInboxFile } from '@/lib/file-store';
 import type { PendingFile } from '@/lib/storage';
 
 import {
@@ -195,14 +195,6 @@ type Outcome = 'saved' | 'dropped' | 'retry' | 'offline';
  */
 /** How often a long download touches an extension API so Firefox/Chrome won't suspend the background mid-transfer. */
 const DOWNLOAD_KEEPALIVE_MS = 10_000;
-
-/** Storage quota or disk-full error from IndexedDB; retrying won't free space. */
-function isQuotaError(err: unknown): boolean {
-  const name = err instanceof Error ? err.name : (err as { name?: unknown } | null)?.name;
-  if (name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED') return true;
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  return /failed to write blobs|ioerror|no space left/i.test(msg);
-}
 
 export class FileReceiver {
   private running: Promise<ReceiveResult> | undefined;

@@ -49,7 +49,7 @@ async function sending(size: number) {
   ]);
   const [id] = await addToOutbox([new File([new Uint8Array(size).fill(7)], 'file.bin')]);
   const handlers = controller.handlers();
-  const internals = controller as unknown as { uploads: Promise<void> };
+  const files = (controller as unknown as { files: { uploads: Promise<void> } }).files;
   return {
     controller,
     other,
@@ -59,9 +59,9 @@ async function sending(size: number) {
     entry: async () => (await shareHistoryItem.getValue()).find((e) => e.id === id)!,
     send: async () => {
       await handlers.sendFiles({ type: 'sendFiles', deviceId: other.deviceId, fileIds: [id!] });
-      await internals.uploads;
+      await files.uploads;
     },
-    settle: () => internals.uploads,
+    settle: () => files.uploads,
   };
 }
 
@@ -163,13 +163,14 @@ describe('sending a file from the background', () => {
     const data = new Uint8Array(3 * FILE_CHUNK_LEN - 7).fill(7);
     const [id] = await addToOutbox([new File([data], 'big.bin')]);
     const handlers = controller.handlers();
-    const internals = controller as unknown as { uploads: Promise<void>; resumeFileSends(): Promise<void> };
+    const files = (controller as unknown as { files: { uploads: Promise<void>; resumeFileSends(): Promise<void> } })
+      .files;
     const entry = async () => (await shareHistoryItem.getValue()).find((e) => e.id === id)!;
 
     // Cut off at the third chunk: queued, to carry on by itself.
     watchUploads((i) => i === 2);
     await handlers.sendFiles({ type: 'sendFiles', deviceId: other.deviceId, fileIds: [id!] });
-    await internals.uploads;
+    await files.uploads;
     expect(await entry()).toMatchObject({
       status: 'queued',
       error: 'Couldn’t reach the server',
@@ -180,15 +181,15 @@ describe('sending a file from the background', () => {
 
     // Still failing after each sync: after a few tries it waits for Retry.
     for (let tries = 2; tries <= 5; tries++) {
-      await internals.resumeFileSends();
-      await internals.uploads;
+      await files.resumeFileSends();
+      await files.uploads;
       expect(await entry()).toMatchObject(tries < 5 ? { status: 'queued', tries } : { status: 'failed' });
     }
 
     vi.restoreAllMocks();
     const put = watchUploads(() => false);
     await handlers.sendFiles({ type: 'sendFiles', deviceId: other.deviceId, fileIds: [id!] });
-    await internals.uploads;
+    await files.uploads;
     expect(put).toEqual([2]);
     expect(await entry()).toMatchObject({ status: 'sent', sentBytes: data.length });
     // Done with: the file and its upload state go.
@@ -204,14 +205,14 @@ describe('sending a file from the background', () => {
       { id: other.deviceId, name: 'Phone', browser: 'firefox', receivesFiles: true, last_seen: 0, current: false },
     ]);
     const [id] = await addToOutbox([new File(['hello'], 'small.txt')]);
-    const internals = controller as unknown as { uploads: Promise<void>; afterSync(): Promise<void> };
+    const internals = controller as unknown as { files: { uploads: Promise<void> }; afterSync(): Promise<void> };
     let offline = true;
     watchUploads(() => offline);
     await controller.handlers().sendFiles({ type: 'sendFiles', deviceId: other.deviceId, fileIds: [id!] });
-    await internals.uploads;
+    await internals.files.uploads;
     offline = false;
     await internals.afterSync();
-    await internals.uploads;
+    await internals.files.uploads;
     expect((await shareHistoryItem.getValue()).find((e) => e.id === id)).toMatchObject({ status: 'sent' });
   });
 });

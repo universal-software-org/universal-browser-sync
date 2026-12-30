@@ -8,10 +8,14 @@ import { ApiError, type AccountKeys, type SessionResponse, SyncClient } from '@/
 import { AccountKey, PairingChannel, PairingCode, PairingKeypair, initCrypto } from '@/crypto';
 import { fromBase64, sha256, toBase64, toBase64Url } from '@/lib/bytes';
 import { channelCell, joinToken } from '@/lib/cell';
-import type { DeviceMetaData } from '@/lib/device-meta';
+import { type DeviceMetaData, UNNAMED_DEVICE } from '@/lib/device-meta';
+import type { Handlers } from '@/lib/messages';
 import { pairingLink } from '@/lib/pairing-link';
 import { type OfferMetaData, openOfferMeta, openPairingMeta, sealPairingMeta } from '@/lib/pairing-meta';
 import { normalizeServerUrl } from '@/lib/server-url';
+
+import type { AccountManager, BrowserName } from './account';
+import { wipeLocalData } from './wipe';
 
 /** Wrong numbers allowed before the offer is withdrawn. */
 export const SAS_TRIES = 3;
@@ -236,5 +240,113 @@ export class JoinFlow {
     this.keypair?.free();
     this.channel?.free();
     this.pairingCode.free();
+  }
+}
+
+export type PairingHandlers = Pick<
+  Handlers,
+  'offerStart' | 'offerPoll' | 'offerConfirm' | 'offerCancel' | 'joinStart' | 'joinAccept' | 'joinPoll' | 'joinCancel'
+>;
+
+/** Holds the active offer or join flow for the background controller's message handlers. */
+export class PairingSession {
+  private offer: OfferFlow | undefined;
+  private joining:
+    | { flow: JoinFlow; serverUrl: string; deviceName: string; replaceLocal: boolean; accepted: boolean }
+    | undefined;
+
+  constructor(
+    private readonly account: AccountManager,
+    private readonly browserName: BrowserName,
+    private readonly refreshDevices: () => Promise<void>,
+    private readonly onUnlocked: () => Promise<void>,
+  ) {}
+
+  endOffer(): void {
+    this.offer?.dispose();
+    this.offer = undefined;
+  }
+
+  private endJoin(): void {
+    this.joining?.flow.dispose();
+    this.joining = undefined;
+  }
+
+  handlers(): PairingHandlers {
+    return {
+      offerStart: async () => {
+        const { account, client } = await this.account.requireUnlocked();
+        this.endOffer();
+        const meta = { login: account.login, name: account.deviceName, browser: this.browserName };
+        this.offer = await OfferFlow.start(client, account.serverUrl, meta);
+        return { code: this.offer.code, link: this.offer.link, expires: this.offer.expires };
+      },
+      offerPoll: async () => {
+        if (!this.offer) return { state: 'none' };
+        const progress = await this.offer.poll();
+        if (progress.state === 'gone') this.endOffer();
+        if (progress.state !== 'joined') return { state: progress.state };
+        return { state: 'joined', deviceName: progress.device?.name ?? UNNAMED_DEVICE };
+      },
+      offerConfirm: async ({ sas, replaces }) => {
+        const offer = this.offer;
+        if (!offer) return { state: 'cancelled' };
+        const { key } = await this.account.requireUnlocked();
+        const result = await offer.confirm(sas, key, replaces);
+        if (result.state === 'wrong') return result;
+        this.endOffer();
+        if (result.state === 'cancelled') return result;
+        void this.refreshDevices();
+        return { state: 'added', deviceName: offer.device?.name ?? UNNAMED_DEVICE };
+      },
+      offerCancel: async () => {
+        const offer = this.offer;
+        this.endOffer();
+        await offer?.cancel();
+        return {};
+      },
+      joinStart: async ({ serverUrl, code, deviceName, replaceLocal }) => {
+        this.endJoin();
+        const flow = await JoinFlow.join(serverUrl, code, { name: deviceName, browser: this.browserName });
+        this.joining = { flow, serverUrl, deviceName, replaceLocal: replaceLocal === true, accepted: false };
+        return { login: flow.offer.login, deviceName: flow.offer.name };
+      },
+      joinAccept: async () => {
+        if (!this.joining) throw new Error('No pairing in progress');
+        this.joining.accepted = true;
+        return {};
+      },
+      joinPoll: async () => {
+        const pending = this.joining;
+        if (!pending?.accepted) return { state: 'none' };
+        let progress;
+        try {
+          progress = await pending.flow.poll();
+        } catch (err) {
+          if (!(err instanceof ApiError && err.status === 404)) throw err;
+          this.endJoin();
+          return { state: 'gone' };
+        }
+        if (progress.state !== 'done') {
+          const sas = pending.flow.sas;
+          return sas ? { state: progress.state, sas } : progress;
+        }
+        this.endJoin();
+        await this.account.adoptPairedSession(
+          pending.serverUrl,
+          pending.deviceName,
+          progress.session,
+          progress.keys,
+          progress.accountKey,
+        );
+        if (pending.replaceLocal) await wipeLocalData();
+        await this.onUnlocked();
+        return { state: 'done' };
+      },
+      joinCancel: async () => {
+        this.endJoin();
+        return {};
+      },
+    };
   }
 }

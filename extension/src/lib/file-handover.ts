@@ -1,6 +1,8 @@
 // Handing files from a page to the background over a port (the typed request/response protocol is in `messages.ts`).
 import { browser } from 'wxt/browser';
 
+import { isQuotaError } from './file-store';
+
 /**
  * A page sending files hands them to the background over a port, since a `File` can't travel in
  * a message and the page may close at any moment. It announces them, so the history lists them at
@@ -21,12 +23,7 @@ type HandoverReply = { ok: true } | { ok: false; error: string };
 function copyErrorMessage(err: unknown): string {
   const name = err instanceof Error ? err.name : (err as { name?: unknown } | null)?.name;
   const msg = err instanceof Error ? err.message : String(err ?? '');
-  if (
-    name === 'QuotaExceededError' ||
-    name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
-    name === 'AbortError' ||
-    /failed to write blobs|ioerror|no space left|disk full|quota/i.test(msg)
-  ) {
+  if (isQuotaError(err) || name === 'AbortError' || /disk full|quota/i.test(msg)) {
     return 'Not enough storage space to queue this file';
   }
   return msg;

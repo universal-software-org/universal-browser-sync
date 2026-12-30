@@ -1,0 +1,368 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+use ubs_server::config::Registration;
+use ubs_server::store::DefaultLimits;
+
+/// Where the image keeps its database (its `/data` volume).
+pub const DEFAULT_DATABASE: &str = "/data/ubs.db";
+
+#[derive(Parser)]
+#[command(version, about = "Universal Browser Sync server")]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Subcommand)]
+pub enum Command {
+    /// Open (or create) the database, run migrations and serve the API.
+    Serve(Box<ServeArgs>),
+    /// Serve the database to sync servers with UBS_STORE=remote, so several
+    /// can share it. Keep it private.
+    StoreServe(StoreServeArgs),
+    /// Print the OpenAPI document as JSON.
+    Openapi,
+    /// Exit successfully if the server on this machine answers /healthz (it
+    /// can read its database). The container's HEALTHCHECK.
+    Healthcheck {
+        #[arg(long, env = "UBS_BIND", default_value = "0.0.0.0:8080")]
+        bind: SocketAddr,
+    },
+    /// Operator commands against the database.
+    Admin {
+        #[arg(long, env = "UBS_DATABASE", default_value = DEFAULT_DATABASE)]
+        database: PathBuf,
+        /// The server's UBS_SERVER_SECRET; `create-invite` keys its codes with it.
+        #[arg(long, env = "UBS_SERVER_SECRET", hide_env_values = true)]
+        server_secret: Option<String>,
+        #[command(subcommand)]
+        command: AdminCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum AdminCommand {
+    /// Print a new code to put in UBS_INVITE_CODES (reusable; nothing is stored).
+    /// Needs no database or secret.
+    GenerateInviteCode,
+    /// Create single-use invite codes (for UBS_REGISTRATION=invite). Needs
+    /// UBS_SERVER_SECRET: codes are keyed with it and stop working if it changes.
+    CreateInvite {
+        #[arg(long, default_value_t = 1)]
+        count: u32,
+        #[arg(long, default_value_t = 30)]
+        days: u32,
+    },
+    /// Change an account's limits. Each takes a value, or `default` for the
+    /// server's (UBS_QUOTA_MIB, UBS_DENY_COLLECTIONS, UBS_RETENTION_DAYS, UBS_MAX_FILE_MIB).
+    SetLimits {
+        login: String,
+        /// Storage quota in MiB.
+        #[arg(long)]
+        quota_mib: Option<String>,
+        /// Collections the account may not grow, comma-separated; "" for none.
+        #[arg(long)]
+        deny: Option<String>,
+        /// The longest a record may be kept, in days.
+        #[arg(long)]
+        retention_days: Option<String>,
+        /// The largest file a device may send, in MiB (at most 2048); 0 turns files off.
+        #[arg(long)]
+        max_file_mib: Option<String>,
+    },
+    /// List accounts with device counts and storage use.
+    ListAccounts,
+    /// Delete an account and all of its data.
+    DeleteAccount { login: String },
+    /// Run the cleanup of expired data once.
+    Purge,
+    /// Tell devices the database was restored from a backup, so they upload
+    /// what it lacks. Not needed for the server's own backups, which are
+    /// marked as backups; needed for any other copy.
+    Restored {
+        /// Only this account, after restoring it alone (an export of it, say).
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// Stop writes to an account while it is copied to another server.
+    FreezeAccount { login: String },
+    /// Let writes to an account through again.
+    UnfreezeAccount { login: String },
+    /// Write everything an account holds to a file (CBOR), to import elsewhere.
+    /// Freeze the account first, or it may change after the copy.
+    ExportAccount {
+        login: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Add an account from `export-account`. It arrives frozen: unfreeze it
+    /// once its devices come here.
+    ImportAccount { file: PathBuf },
+    /// After importing a frozen account elsewhere, delete it here and send its
+    /// devices to `cell`, the other server's UBS_CELL_ID.
+    MarkMoved {
+        login: String,
+        #[arg(long)]
+        cell: String,
+    },
+    /// Show a running server's metrics (UBS_METRICS) live, refreshing until Ctrl-C.
+    /// Needs no database or secret.
+    Metrics {
+        /// The server's /metrics, at UBS_METRICS_BIND.
+        #[arg(
+            long,
+            env = "UBS_METRICS_URL",
+            default_value = "http://127.0.0.1:9100/metrics"
+        )]
+        url: String,
+        /// Seconds between refreshes.
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u64).range(1..))]
+        every: u64,
+        /// Print one snapshot and exit (also what happens when not on a terminal).
+        #[arg(long)]
+        once: bool,
+    },
+    /// Take, list and restore backups of the database.
+    Backup {
+        /// Where the backups are (UBS_BACKUP_DIR, as the server uses).
+        #[arg(long, env = "UBS_BACKUP_DIR", global = true)]
+        dir: Option<PathBuf>,
+        #[command(subcommand)]
+        command: BackupCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum BackupCommand {
+    /// Take a backup now, as the server does every UBS_BACKUP_EVERY_HOURS.
+    Create {
+        /// Backups to keep in the directory, this one included.
+        #[arg(long, env = "UBS_BACKUP_KEEP", default_value_t = 14)]
+        keep: usize,
+    },
+    /// List the backups, newest first.
+    List,
+    /// Replace the database with a backup. Stop the server first: this
+    /// refuses while one runs. The replaced database is kept beside it, and
+    /// every account starts a new sync epoch, so devices upload what the
+    /// backup lacks.
+    Restore {
+        /// `latest`, a name from `list`, or the path of any copy of the database.
+        backup: String,
+    },
+}
+
+/// Where a server keeps accounts.
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum StoreKind {
+    /// The SQLite database at UBS_DATABASE.
+    Sqlite,
+    /// A storage service at UBS_STORE_URL (`ubs-server store-serve`, or
+    /// another implementation of the storage protocol).
+    Remote,
+}
+
+/// What accounts without limits of their own get. The store applies them, so the process that holds
+/// the database takes these: `serve` with the SQLite store, or `store-serve`.
+#[derive(clap::Args)]
+pub struct AccountDefaultArgs {
+    /// Default storage quota per account, in MiB.
+    #[arg(long, env = "UBS_QUOTA_MIB", default_value = "2048", value_parser = parse_quota_mib)]
+    pub quota_mib: i64,
+    /// Collections accounts may not grow unless set per account, comma-separated.
+    #[arg(long, env = "UBS_DENY_COLLECTIONS", value_delimiter = ',')]
+    pub deny_collections: Vec<String>,
+    /// The longest a record is kept unless set per account, in days.
+    #[arg(long, env = "UBS_RETENTION_DAYS", default_value = "90", value_parser = parse_retention_days)]
+    pub retention_days: u32,
+    /// The largest file a device may send unless set per account, in MiB (at most 2048).
+    /// 0 turns sending files off. Files waiting for their device count against the quota.
+    #[arg(long, env = "UBS_MAX_FILE_MIB", default_value = "1024", value_parser = parse_file_mib)]
+    pub max_file_mib: i64,
+}
+
+impl AccountDefaultArgs {
+    pub fn limits(&self) -> anyhow::Result<DefaultLimits> {
+        Ok(DefaultLimits {
+            quota_bytes: self.quota_mib * 1024 * 1024,
+            denied_collections: parse_collections(&self.deny_collections.join(","))?,
+            retention_days: self.retention_days,
+            max_file_bytes: self.max_file_mib * 1024 * 1024,
+        })
+    }
+}
+
+/// SQLite pool, disk reserve, periodic backup and logging flags shared by `serve` and `store-serve`.
+#[derive(clap::Args)]
+pub struct SqliteServeArgs {
+    /// Connections reading the database at once. Writes go through one more.
+    #[arg(long, env = "UBS_DB_READERS", default_value_t = 8)]
+    pub db_readers: u32,
+    /// Free disk to keep, in MiB: writes that add data are refused (507 server_full)
+    /// rather than leave less. 0 holds nothing back.
+    #[arg(long, env = "UBS_MIN_FREE_MIB", default_value_t = 1024)]
+    pub min_free_mib: u64,
+    /// Back up the database into this directory (see `admin backup create`). Unset: no backups.
+    #[arg(long, env = "UBS_BACKUP_DIR")]
+    pub backup_dir: Option<PathBuf>,
+    #[arg(long, env = "UBS_BACKUP_EVERY_HOURS", default_value_t = 24)]
+    pub backup_every_hours: u64,
+    /// Backups to keep; older ones are deleted.
+    #[arg(long, env = "UBS_BACKUP_KEEP", default_value_t = 14)]
+    pub backup_keep: usize,
+    /// Log as JSON lines (for log aggregators).
+    #[arg(long, env = "UBS_LOG_JSON")]
+    pub log_json: bool,
+}
+
+#[derive(clap::Args)]
+pub struct StoreServeArgs {
+    #[command(flatten)]
+    pub account_defaults: AccountDefaultArgs,
+    #[arg(long, env = "UBS_DATABASE", default_value = DEFAULT_DATABASE)]
+    pub database: PathBuf,
+    #[arg(long, env = "UBS_STORE_BIND", default_value = "127.0.0.1:8090")]
+    pub bind: SocketAddr,
+    /// At least 32 characters; what servers send as UBS_STORE_TOKEN.
+    #[arg(long, env = "UBS_STORE_TOKEN", hide_env_values = true)]
+    pub store_token: String,
+    #[command(flatten)]
+    pub sqlite: SqliteServeArgs,
+}
+
+#[derive(clap::Args)]
+pub struct ServeArgs {
+    /// Where accounts are kept.
+    #[arg(long, env = "UBS_STORE", value_enum, default_value = "sqlite")]
+    pub store: StoreKind,
+    /// The SQLite database file, with UBS_STORE=sqlite. Created, with its
+    /// directory's write-ahead log beside it, if it doesn't exist.
+    #[arg(long, env = "UBS_DATABASE", default_value = DEFAULT_DATABASE)]
+    pub database: PathBuf,
+    /// The storage service, with UBS_STORE=remote, e.g. http://store:8090.
+    #[arg(long, env = "UBS_STORE_URL")]
+    pub store_url: Option<String>,
+    /// The storage service's token, with UBS_STORE=remote.
+    #[arg(long, env = "UBS_STORE_TOKEN", hide_env_values = true)]
+    pub store_token: Option<String>,
+    #[arg(long, env = "UBS_BIND", default_value = "0.0.0.0:8080")]
+    pub bind: SocketAddr,
+    /// At least 32 characters; keys the fake salts returned for unknown logins.
+    /// Keep it stable across restarts, or account existence becomes detectable.
+    #[arg(long, env = "UBS_SERVER_SECRET", hide_env_values = true)]
+    pub server_secret: String,
+    #[arg(long, env = "UBS_REGISTRATION", value_enum, default_value = "open")]
+    pub registration: Registration,
+    /// Which cell this server is, `c1` to `c1023`. Only matters with several
+    /// servers behind a router; every token it makes starts with it.
+    #[arg(long, env = "UBS_CELL_ID", default_value = ubs_proto::cell::DEFAULT)]
+    pub cell_id: String,
+    /// Reusable invite codes, comma-separated, accepted with UBS_REGISTRATION=invite
+    /// besides single-use ones. At least 12 characters each.
+    #[arg(
+        long,
+        env = "UBS_INVITE_CODES",
+        value_delimiter = ',',
+        hide_env_values = true
+    )]
+    pub invite_codes: Vec<String>,
+    #[command(flatten)]
+    pub account_defaults: AccountDefaultArgs,
+    /// Trust X-Forwarded-For for client IPs. Only behind a reverse proxy that sets it.
+    #[arg(long, env = "UBS_TRUST_PROXY")]
+    pub trust_proxy: bool,
+    #[arg(long, env = "UBS_AUTH_RATE_PER_MIN", default_value_t = 30)]
+    pub auth_rate_per_min: u32,
+    #[arg(long, env = "UBS_RATE_PER_MIN", default_value_t = 1200)]
+    pub rate_per_min: u32,
+    /// File chunks (1 MiB each) per minute per client IP, counted apart from UBS_RATE_PER_MIN.
+    #[arg(long, env = "UBS_FILE_CHUNKS_PER_MIN", default_value_t = 12_000)]
+    pub file_chunks_per_min: u32,
+    /// MiB of files per second one account may upload, after a first 32; faster uploads
+    /// are slowed down. 0 doesn't pace them.
+    #[arg(long, env = "UBS_FILE_MIB_PER_SEC", default_value_t = 0)]
+    pub file_mib_per_sec: u32,
+    /// Failed password checks per login per minute, across servers sharing a store, before it is locked for the rest of the minute.
+    #[arg(long, env = "UBS_LOGIN_FAILURES_PER_MIN", default_value_t = 10)]
+    pub login_failures_per_min: u32,
+    /// Wrong invite codes per minute across servers sharing a store, from any address.
+    #[arg(long, env = "UBS_INVITE_FAILURES_PER_MIN", default_value_t = 60)]
+    pub invite_failures_per_min: u32,
+    /// Count requests and serve Prometheus metrics on UBS_METRICS_BIND.
+    #[arg(long, env = "UBS_METRICS")]
+    pub metrics: bool,
+    /// Where to serve metrics, with UBS_METRICS (keep it private).
+    #[arg(long, env = "UBS_METRICS_BIND", default_value = "127.0.0.1:9100")]
+    pub metrics_bind: SocketAddr,
+    /// Serve the admin API, for moving accounts between cells, on this address
+    /// (keep it private). Needs UBS_ADMIN_TOKEN.
+    #[arg(long, env = "UBS_ADMIN_BIND")]
+    pub admin_bind: Option<SocketAddr>,
+    /// At least 32 characters; the admin API's bearer token.
+    #[arg(long, env = "UBS_ADMIN_TOKEN", hide_env_values = true)]
+    pub admin_token: Option<String>,
+    #[command(flatten)]
+    pub sqlite: SqliteServeArgs,
+}
+
+fn parse_mib_range(s: &str, ceiling: i64) -> Result<i64, String> {
+    let mib: i64 = s.trim().parse().map_err(|e| format!("{e}"))?;
+    if !(0..=ceiling).contains(&mib) {
+        return Err(format!("must be 0 to {ceiling} MiB"));
+    }
+    Ok(mib)
+}
+
+/// A storage quota in MiB: not negative, and small enough to count in bytes.
+pub fn parse_quota_mib(s: &str) -> Result<i64, String> {
+    parse_mib_range(s, i64::MAX / (1024 * 1024))
+}
+
+/// How long records are kept, in days: at least one, or they would expire as
+/// they arrive.
+pub fn parse_retention_days(s: &str) -> Result<u32, String> {
+    match s.trim().parse::<u32>().map_err(|e| format!("{e}"))? {
+        0 => Err("must be at least 1 day".into()),
+        days => Ok(days),
+    }
+}
+
+/// A file size limit in MiB: 0 (no files) up to the ceiling.
+pub fn parse_file_mib(s: &str) -> Result<i64, String> {
+    parse_mib_range(
+        s,
+        ubs_server::store::rules::MAX_FILE_BYTES_CEILING / (1024 * 1024),
+    )
+}
+
+/// Comma-separated collection names to deny; empty for none.
+pub fn parse_collections(list: &str) -> anyhow::Result<Vec<String>> {
+    list.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            ubs_server::routes::validate_deniable(name)
+                .map(|()| name.to_owned())
+                .map_err(|e| anyhow::anyhow!("{e}"))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limits_are_checked() {
+        assert_eq!(parse_quota_mib(" 500 "), Ok(500));
+        assert_eq!(parse_quota_mib("0"), Ok(0));
+        assert!(parse_quota_mib("-5").is_err());
+        // Would overflow once counted in bytes.
+        assert!(parse_quota_mib(&(i64::MAX / 1024).to_string()).is_err());
+        assert_eq!(parse_retention_days("365"), Ok(365));
+        assert!(parse_retention_days("0").is_err());
+        assert!(parse_retention_days("-1").is_err());
+    }
+}
