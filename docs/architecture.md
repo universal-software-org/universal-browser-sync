@@ -145,18 +145,19 @@ through typed messages (`lib/messages.ts`) and never hold keys.
 
 | Module | Role |
 |---|---|
-| `background/controller.ts` | Wires everything: message handlers, alarms, context menus, notifications, tab and history listeners |
+| `background/controller.ts` | Wires everything: message handlers, context menus, notifications, power/screen-lock pausing, command dispatch |
 | `background/account.ts` | Sign-up, login, recovery, lock/unlock, passphrase change, deletion. Keeps the unlocked account key in `storage.session` only (memory, never disk) |
-| `background/sync.ts` | Runs a sync cycle per enabled collection |
-| `background/push.ts` | WebSocket client with ping and backoff; a five-minute alarm is the fallback if the socket is suspended |
-| `background/pairing.ts` | Both sides of device pairing |
+| `background/sync.ts` | Runs a sync cycle per enabled collection; manages alarms, debouncing, and pausing while the OS screen is locked (Chromium) |
+| `background/push.ts` | WebSocket client with ping, tunnelled API requests, and backoff; pauses while the OS screen is locked, with a five-minute alarm as fallback |
+| `background/file-sharing.ts`, `background/downloads.ts` | File-sharing orchestration (outbox/inbox pruning, resumable uploads, cancellation, receipts) and saving into Downloads (on Chrome through `entrypoints/offscreen`) |
+| `background/pairing.ts` | Both sides of device pairing (`OfferFlow`, `JoinFlow`, and session handlers) |
 | `sync/engine.ts` | The generic pull → merge → push loop |
 | `sync/commands.ts` | Commands to other devices: encrypt, send, receive, de-duplicate |
-| `sync/files.ts`, `background/downloads.ts` | Send files: chunked upload, and receiving into Downloads (on Chrome through an offscreen document, `entrypoints/offscreen`) |
-| `collections/` | `tabs`, `history`, `bookmarks`: what each syncs and how it merges |
-| `api/client.ts` | Typed REST client generated from the server's OpenAPI document |
+| `sync/files.ts`, `sync/chunk-transfer.ts` | Encrypted chunked file upload and `FileReceiver` download/decryption |
+| `collections/` | `tabs` (+ `tabs-delta`), `history`, `bookmarks` (+ `bookmark-tree`): what each syncs and how it merges |
+| `api/client.ts`, `api/tunnel.ts` | Typed REST client generated from the server's OpenAPI document, tunnelled over the push WebSocket when usable |
 | `crypto/` | Loads the WebAssembly module |
-| `lib/db.ts`, `lib/storage.ts` | IndexedDB for mirrors and change logs, sealed on disk (see [crypto.md](crypto.md#what-stays-on-the-device)); extension storage for account state |
+| `lib/db.ts`, `lib/storage.ts`, `lib/file-store.ts` | IndexedDB for mirrors, change logs, and file outbox/inbox, sealed on disk (see [crypto.md](crypto.md#what-stays-on-the-device)); extension storage for account state |
 
 **Sync cycle** (per collection, under a lock):
 
