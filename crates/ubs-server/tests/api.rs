@@ -2134,6 +2134,31 @@ async fn commands(dbs: &Databases) {
     b.client.ack_command(&sent.id).await.unwrap();
     assert!(b.client.commands().await.unwrap().is_empty());
 
+    // Commands stay strictly FIFO even within the same millisecond or across a clock step back.
+    let first = a
+        .client
+        .send_command(&b.device_id, b"first".to_vec())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE commands SET created_at = created_at + 60000 WHERE id = $1")
+        .bind(uuid::Uuid::parse_str(&first.id).unwrap())
+        .execute(&srv.db)
+        .await
+        .unwrap();
+    let second = a
+        .client
+        .send_command(&b.device_id, b"second".to_vec())
+        .await
+        .unwrap();
+    let ordered = b.client.commands().await.unwrap();
+    assert_eq!(
+        ordered.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+        vec![first.id.as_str(), second.id.as_str()]
+    );
+    assert!(ordered[1].created > ordered[0].created);
+    b.client.ack_command(&first.id).await.unwrap();
+    b.client.ack_command(&second.id).await.unwrap();
+
     // Expired commands are hidden; revoking the target drops its queue.
     a.client
         .send_command(&b.device_id, b"old".to_vec())

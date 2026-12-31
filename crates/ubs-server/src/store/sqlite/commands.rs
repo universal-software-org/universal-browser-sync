@@ -29,9 +29,10 @@ impl CommandStore for SqliteStore {
         if !found {
             return Err(ApiError::Store(StoreError::NotFound));
         }
-        let (pending, pending_bytes): (i64, i64) = sqlx::query_as(
+        let (pending, pending_bytes, last_created): (i64, i64, i64) = sqlx::query_as(
             "SELECT (SELECT count(*) FROM commands WHERE target_device = $1 AND expires_at > $3),
-                    (SELECT coalesce(sum(length(payload)), 0) FROM commands WHERE account_id = $2 AND expires_at > $3)",
+                    (SELECT coalesce(sum(length(payload)), 0) FROM commands WHERE account_id = $2 AND expires_at > $3),
+                    (SELECT coalesce(max(created_at), 0) FROM commands WHERE target_device = $1)",
         )
         .bind(target)
         .bind(account_id)
@@ -52,6 +53,7 @@ impl CommandStore for SqliteStore {
         }
 
         let id = Uuid::new_v4();
+        let created = ubs_store_proto::rules::next_modified(now, last_created);
         sqlx::query(
             "INSERT INTO commands (id, account_id, target_device, sender_device, payload, created_at, expires_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -61,7 +63,7 @@ impl CommandStore for SqliteStore {
         .bind(target)
         .bind(sender)
         .bind(payload)
-        .bind(now)
+        .bind(created)
         .bind(now + i64::from(self.commands.command_ttl_secs) * 1000)
         .execute(&mut *tx)
         .await?;
@@ -69,7 +71,7 @@ impl CommandStore for SqliteStore {
         let command = Command {
             id: id.to_string(),
             sender_device: sender.to_string(),
-            created: now,
+            created,
             payload: payload.to_vec(),
         };
         Ok(Committed {
