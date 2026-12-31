@@ -69,10 +69,6 @@ impl OfferedPairing<'_> {
                 "pairing key does not match its commitment",
             ));
         }
-        let peer: [u8; 32] = peer
-            .as_slice()
-            .try_into()
-            .map_err(|_| ClientError::Protocol("bad public key"))?;
         let keypair = self
             .keypair
             .take()
@@ -195,10 +191,6 @@ impl JoinedPairing {
             let Some(peer) = result.existing_public_key else {
                 return Ok(None);
             };
-            let peer: [u8; 32] = peer
-                .as_slice()
-                .try_into()
-                .map_err(|_| ClientError::Protocol("bad public key"))?;
             // Taken only after the reveal succeeds, so a failed call can be retried.
             let keypair = self
                 .keypair

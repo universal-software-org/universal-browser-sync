@@ -18,6 +18,9 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use data_encoding::BASE32_NOPAD;
 use hkdf::Hkdf;
+use ml_kem::{
+    B32, Ciphertext, Decapsulate, DecapsulationKey, EncapsulationKey, KeyExport, MlKem768, Seed,
+};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -26,6 +29,10 @@ use crate::labels;
 use crate::{Error, KEY_LEN, Result, aead};
 
 const CODE_SECRET_LEN: usize = 16;
+pub const X25519_PUBLIC_KEY_LEN: usize = 32;
+pub const MLKEM768_EK_LEN: usize = 1184;
+pub const MLKEM768_CT_LEN: usize = 1088;
+pub const PUBLIC_KEY_LEN: usize = X25519_PUBLIC_KEY_LEN + MLKEM768_EK_LEN;
 
 /// What the existing device shows: `<channel_id>.<base32 secret>`.
 #[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
@@ -167,10 +174,11 @@ pub enum Role {
     ExistingDevice,
 }
 
-/// Ephemeral X25519 key pair for one pairing attempt.
+/// Ephemeral hybrid X25519 + ML-KEM-768 key pair for one pairing attempt.
 pub struct PairingKeypair {
     secret: StaticSecret,
     public: PublicKey,
+    kem_dk: Box<DecapsulationKey<MlKem768>>,
 }
 
 impl PairingKeypair {
@@ -179,27 +187,56 @@ impl PairingKeypair {
         let secret = StaticSecret::from(bytes);
         bytes.zeroize();
         let public = PublicKey::from(&secret);
-        PairingKeypair { secret, public }
+
+        let mut seed_bytes: [u8; 64] = crate::random_bytes();
+        let kem_dk = Box::new(DecapsulationKey::<MlKem768>::from_seed(Seed::from(
+            seed_bytes,
+        )));
+        seed_bytes.zeroize();
+
+        PairingKeypair {
+            secret,
+            public,
+            kem_dk,
+        }
     }
 
-    pub fn public_bytes(&self) -> [u8; 32] {
-        self.public.to_bytes()
+    /// Serialized public key: `x25519_pub (32 B) || mlkem768_ek (1184 B)`.
+    pub fn public_bytes(&self) -> [u8; PUBLIC_KEY_LEN] {
+        let mut out = [0u8; PUBLIC_KEY_LEN];
+        out[..X25519_PUBLIC_KEY_LEN].copy_from_slice(self.public.as_bytes());
+        out[X25519_PUBLIC_KEY_LEN..]
+            .copy_from_slice(self.kem_dk.encapsulation_key().to_bytes().as_slice());
+        out
     }
 
     pub fn finish(
         self,
         role: Role,
         code: &PairingCode,
-        peer_public: &[u8; 32],
+        peer_public: &[u8],
     ) -> Result<PairingChannel> {
-        let peer = PublicKey::from(*peer_public);
+        if peer_public.len() != PUBLIC_KEY_LEN {
+            return Err(Error::MalformedKey);
+        }
+        let (peer_x25519_bytes, peer_ek_bytes) = peer_public.split_at(X25519_PUBLIC_KEY_LEN);
+        let peer_x25519: [u8; X25519_PUBLIC_KEY_LEN] = peer_x25519_bytes
+            .try_into()
+            .map_err(|_| Error::MalformedKey)?;
+        let peer_ek_key = peer_ek_bytes.try_into().map_err(|_| Error::MalformedKey)?;
+        let peer_ek = Box::new(
+            EncapsulationKey::<MlKem768>::new(&peer_ek_key).map_err(|_| Error::MalformedKey)?,
+        );
+
+        let peer = PublicKey::from(peer_x25519);
         let shared = self.secret.diffie_hellman(&peer);
         if !shared.was_contributory() {
             return Err(Error::NonContributoryKey);
         }
-        let (new_pub, existing_pub) = match role {
-            Role::NewDevice => (self.public.to_bytes(), *peer_public),
-            Role::ExistingDevice => (*peer_public, self.public.to_bytes()),
+        let own_pub = self.public_bytes();
+        let (new_pub, existing_pub): (&[u8], &[u8]) = match role {
+            Role::NewDevice => (&own_pub, peer_public),
+            Role::ExistingDevice => (peer_public, &own_pub),
         };
 
         let mut ikm = [0u8; 32 + CODE_SECRET_LEN];
@@ -209,7 +246,7 @@ impl PairingKeypair {
         ikm.zeroize();
 
         let expand = |label: &[u8], out: &mut [u8]| {
-            hk.expand_multi_info(&[label, &new_pub, &existing_pub], out)
+            hk.expand_multi_info(&[label, new_pub, existing_pub], out)
                 .expect("requested length is valid for HKDF-SHA256");
         };
         let mut channel = PairingChannel {
@@ -217,6 +254,8 @@ impl PairingKeypair {
             to_existing: [0; KEY_LEN],
             to_new: [0; KEY_LEN],
             sas: String::new(),
+            own_dk: self.kem_dk,
+            peer_ek,
         };
         expand(b"new->existing", &mut channel.to_existing);
         expand(b"existing->new", &mut channel.to_new);
@@ -227,8 +266,8 @@ impl PairingKeypair {
     }
 }
 
-/// Authenticated channel between the two devices, with one key per direction
-/// so a message cannot be reflected back to its sender.
+/// Authenticated hybrid (X25519 + ML-KEM-768) channel between the two devices,
+/// with one base key per direction so a message cannot be reflected back to its sender.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct PairingChannel {
     #[zeroize(skip)]
@@ -236,6 +275,11 @@ pub struct PairingChannel {
     to_existing: [u8; KEY_LEN],
     to_new: [u8; KEY_LEN],
     sas: String,
+    // `DecapsulationKey` implements `ZeroizeOnDrop` internally.
+    #[zeroize(skip)]
+    own_dk: Box<DecapsulationKey<MlKem768>>,
+    #[zeroize(skip)]
+    peer_ek: Box<EncapsulationKey<MlKem768>>,
 }
 
 impl PairingChannel {
@@ -244,19 +288,58 @@ impl PairingChannel {
         &self.sas
     }
 
+    fn derive_message_key(base_key: &[u8; KEY_LEN], pq_shared: &[u8]) -> [u8; KEY_LEN] {
+        let mut msg_key = [0u8; KEY_LEN];
+        Hkdf::<Sha256>::new(Some(base_key), pq_shared)
+            .expand(labels::PAIR_PQ_SEAL.as_bytes(), &mut msg_key)
+            .expect("32 bytes is a valid HKDF-SHA256 output length");
+        msg_key
+    }
+
     pub fn seal(&self, plaintext: &[u8]) -> Vec<u8> {
-        let key = match self.role {
+        let base_key = match self.role {
             Role::NewDevice => &self.to_existing,
             Role::ExistingDevice => &self.to_new,
         };
-        aead::seal(key, &aead::aad(labels::PAIR_MESSAGE, &[]), plaintext)
+        let mut m: [u8; 32] = crate::random_bytes();
+        let (ct, mut ss_pq) = self.peer_ek.encapsulate_deterministic(&B32::from(m));
+        m.zeroize();
+
+        let mut msg_key = Self::derive_message_key(base_key, ss_pq.as_slice());
+        ss_pq.zeroize();
+        let envelope = aead::seal(
+            &msg_key,
+            &aead::aad(labels::PAIR_MESSAGE, &[ct.as_slice()]),
+            plaintext,
+        );
+        msg_key.zeroize();
+
+        let mut out = Vec::with_capacity(MLKEM768_CT_LEN + envelope.len());
+        out.extend_from_slice(ct.as_slice());
+        out.extend_from_slice(&envelope);
+        out
     }
 
-    pub fn open(&self, envelope: &[u8]) -> Result<Vec<u8>> {
-        let key = match self.role {
+    pub fn open(&self, message: &[u8]) -> Result<Vec<u8>> {
+        if message.len() < MLKEM768_CT_LEN {
+            return Err(Error::Decrypt);
+        }
+        let (ct_bytes, envelope) = message.split_at(MLKEM768_CT_LEN);
+        let ct = Ciphertext::<MlKem768>::try_from(ct_bytes).map_err(|_| Error::Decrypt)?;
+
+        let base_key = match self.role {
             Role::NewDevice => &self.to_new,
             Role::ExistingDevice => &self.to_existing,
         };
-        aead::open(key, &aead::aad(labels::PAIR_MESSAGE, &[]), envelope)
+        let mut ss_pq = self.own_dk.decapsulate(&ct);
+        let mut msg_key = Self::derive_message_key(base_key, ss_pq.as_slice());
+        ss_pq.zeroize();
+        let res = aead::open(
+            &msg_key,
+            &aead::aad(labels::PAIR_MESSAGE, &[ct_bytes]),
+            envelope,
+        );
+        msg_key.zeroize();
+        res
     }
 }

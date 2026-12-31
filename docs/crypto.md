@@ -116,9 +116,10 @@ command. Chunks are not padded; the server sees each file's size.
 The signed-in device shows the code and the new device scans it, as Firefox
 does:
 
-1. The existing device makes an ephemeral X25519 key pair and a 128-bit
-   secret. It opens a channel with its public key, its name and the account's
-   login sealed under the secret, and the SHA-256 of a **join token**
+1. The existing device makes an ephemeral hybrid X25519 + ML-KEM-768 key pair
+   (32-byte X25519 public key ‖ 1184-byte ML-KEM-768 encapsulation key) and a
+   128-bit secret. It opens a channel with its name and the account's login
+   sealed under the secret, and the SHA-256 of a **join token**
    (`HKDF(secret, "ubs/v1/pair/join")`). It shows the code
    `CHANNELID.SECRET` (a channel ID from the server and the secret, both
    base32), and as a QR code the link `<server>/pair#CHANNELID.SECRET`:
@@ -127,21 +128,26 @@ does:
    (its number in base32: `AB` is `c1`), so a router can send the new
    device's requests there, then 80 random bits.
 2. The new device enters the code, presents the join token (so a channel ID
-   alone can't join), and sends the **SHA-256 of its public key** (a
+   alone can't join), and sends the **SHA-256 of its hybrid public key** (a
    commitment) and its name. Only one device can join a channel.
-   The existing device, seeing the commitment, sends its public key. Only
+   The existing device, seeing the commitment, sends its hybrid public key. Only
    when the new device has that does it reveal its own key, and the existing
    device checks it against the commitment. Neither key can be chosen after
    seeing the other, so a relay can't grind keys until the six-digit codes
    agree, even if it learned the code's secret.
 3. Both compute
    `HKDF(salt="ubs/v1/pair", ikm=X25519(a,B) ‖ secret, info=label ‖ new_pub ‖ existing_pub)`
-   for two directional keys and a six-digit short code. Contributory
-   (non-low-order) shared secrets are required.
+   for two directional base keys and a six-digit short code, binding both
+   devices' full X25519 + ML-KEM-768 public keys into the short code.
+   Contributory (non-low-order) X25519 shared secrets and valid ML-KEM-768
+   encapsulation keys are required.
 4. The new device shows the account and device it is joining and asks the user
    to confirm, then shows the short code. The user **types** it on the
-   existing device, which checks it against its own and then seals AK with its
-   directional key. Three wrong codes withdraw the offer.
+   existing device, which checks it against its own and then encapsulates an
+   ML-KEM-768 shared secret to the new device's encapsulation key, derives
+   `HKDF(salt=base_key, ikm=ss_pq, info="ubs/v1/pair/pq-seal")`, seals AK with
+   the ML-KEM ciphertext bound in AAD, and sends `ct (1088 B) ‖ envelope`.
+   Three wrong codes withdraw the offer.
 
 The server relays the public keys. Without the secret, substituted keys give
 different derived keys: the sealed AK fails to open and the short codes

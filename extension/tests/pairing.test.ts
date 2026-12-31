@@ -4,7 +4,7 @@ import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { SyncClient } from '@/api/client';
 import { AccountManager } from '@/background/account';
 import { JoinFlow, OfferFlow } from '@/background/pairing';
-import { LoginKeys, generateSalt } from '@/crypto';
+import { LoginKeys, PairingKeypair, generateSalt } from '@/crypto';
 import { fromBase64, toBase64 } from '@/lib/bytes';
 import { openDevices } from '@/lib/device-meta';
 import { parsePairingLink } from '@/lib/pairing-link';
@@ -128,7 +128,9 @@ describe('device pairing through the real server', () => {
     const { offer, join } = await offerAndJoin(existing);
     // The relay answers the new device's poll with a key of its own instead of the offering device's.
     const real = globalThis.fetch;
-    const own = crypto.getRandomValues(new Uint8Array(32));
+    const ownKeypair = PairingKeypair.generate();
+    const own = ownKeypair.publicKey();
+    ownKeypair.free();
     const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const response = await real(input, init);
       if (!new URL(input instanceof Request ? input.url : String(input)).pathname.endsWith('/result')) return response;

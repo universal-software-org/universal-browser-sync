@@ -324,11 +324,8 @@ impl PairingKeypair {
         code: &PairingCode,
         peer_public: &[u8],
     ) -> Result<PairingChannel, JsError> {
-        let peer: [u8; 32] = peer_public
-            .try_into()
-            .map_err(|_| js_err(c::Error::MalformedKey))?;
         self.0
-            .finish(role(is_new_device), &code.0, &peer)
+            .finish(role(is_new_device), &code.0, peer_public)
             .map(PairingChannel)
             .map_err(js_err)
     }

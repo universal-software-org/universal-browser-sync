@@ -352,8 +352,41 @@ fn pairing_resists_server_key_substitution() {
 #[test]
 fn pairing_rejects_low_order_peer_key() {
     let code = PairingCode::new("chan").unwrap();
-    let result = PairingKeypair::generate().finish(Role::NewDevice, &code, &[0u8; 32]);
+    let mut peer = PairingKeypair::generate().public_bytes();
+    peer[..32].fill(0);
+    let result = PairingKeypair::generate().finish(Role::NewDevice, &code, &peer);
     assert_eq!(result.err().map(|_| ()), Some(()));
+}
+
+#[test]
+fn pairing_uses_hybrid_x25519_mlkem768() {
+    let code = PairingCode::new("chan234").unwrap();
+    let new_dev = PairingKeypair::generate();
+    let existing = PairingKeypair::generate();
+    let new_pub = new_dev.public_bytes();
+    let existing_pub = existing.public_bytes();
+
+    // 32-byte X25519 public key || 1184-byte ML-KEM-768 encapsulation key
+    assert_eq!(new_pub.len(), 32 + 1184);
+    assert_eq!(existing_pub.len(), 32 + 1184);
+
+    let new_chan = new_dev
+        .finish(Role::NewDevice, &code, &existing_pub)
+        .unwrap();
+    let existing_chan = existing
+        .finish(Role::ExistingDevice, &code, &new_pub)
+        .unwrap();
+    assert_eq!(new_chan.sas(), existing_chan.sas());
+
+    let ak = AccountKey::generate();
+    let mut sealed = existing_chan.seal(ak.as_bytes());
+    // 1088-byte ML-KEM-768 ciphertext || XChaCha20-Poly1305 envelope
+    assert!(sealed.len() > 1088);
+    assert_eq!(new_chan.open(&sealed).unwrap(), ak.as_bytes());
+
+    // Tampering with the ML-KEM-768 ciphertext must break decryption.
+    sealed[0] ^= 1;
+    assert_eq!(new_chan.open(&sealed).unwrap_err(), Error::Decrypt);
 }
 
 #[test]

@@ -26,7 +26,11 @@ use crate::store::PairingStore;
 
 /// Short: the code on screen is an offer of the account to whoever scans it.
 const TTL_SECS: i64 = 2 * 60;
-const PUBLIC_KEY_LEN: usize = 32;
+/// Hybrid X25519 (32 B) || ML-KEM-768 encapsulation key (1184 B).
+const PUBLIC_KEY_LEN: usize = 32 + 1184;
+/// ML-KEM-768 ciphertext (1088 B) || encrypted account key envelope.
+const SEALED_KEY_LEN: std::ops::RangeInclusive<usize> =
+    (1088 + *WRAPPED_KEY_LEN.start())..=(1088 + *WRAPPED_KEY_LEN.end());
 const HASH_LEN: usize = 32;
 pub const JOIN_HEADER: &str = "x-pairing-join";
 pub const TOKEN_HEADER: &str = "x-pairing-token";
@@ -194,9 +198,9 @@ pub async fn complete(
     Path(id): Path<String>,
     Json(req): Json<PairingComplete>,
 ) -> ApiResult<StatusCode> {
-    if !WRAPPED_KEY_LEN.contains(&req.sealed.len()) {
+    if !SEALED_KEY_LEN.contains(&req.sealed.len()) {
         return Err(ApiError::bad_request(
-            "sealed must be an encrypted 32-byte key",
+            "sealed must be a hybrid-encrypted 32-byte key",
         ));
     }
     let replaces = match req.replaces.as_deref() {

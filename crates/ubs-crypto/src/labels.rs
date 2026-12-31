@@ -20,9 +20,10 @@ pub const RECORD: &str = "ubs/v1/rec";
 /// A file chunk (AAD).
 pub const FILE_CHUNK: &str = "ubs/v1/file";
 
-/// Pairing: the HKDF salt, the messages' AAD, the device details (used as both AAD and HKDF info, which are different roles) and the join token.
+/// Pairing: the HKDF salt, the messages' AAD, the PQ message key info, the device details (used as both AAD and HKDF info, which are different roles) and the join token.
 pub const PAIR_SALT: &str = "ubs/v1/pair";
 pub const PAIR_MESSAGE: &str = "ubs/v1/pair/msg";
+pub const PAIR_PQ_SEAL: &str = "ubs/v1/pair/pq-seal";
 pub const PAIR_DEVICE_INFO: &str = "ubs/v1/pair/device-info";
 pub const PAIR_JOIN: &str = "ubs/v1/pair/join";
 
@@ -39,6 +40,7 @@ const ALL: &[&str] = &[
     FILE_CHUNK,
     PAIR_SALT,
     PAIR_MESSAGE,
+    PAIR_PQ_SEAL,
     PAIR_DEVICE_INFO,
     PAIR_JOIN,
 ];

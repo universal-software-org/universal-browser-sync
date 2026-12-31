@@ -1757,7 +1757,7 @@ async fn pairing(dbs: &Databases) {
         .unwrap();
     let other_key = existing
         .client
-        .pairing_respond(&channel_id, vec![9; 32])
+        .pairing_respond(&channel_id, vec![9; ubs_crypto::pairing::PUBLIC_KEY_LEN])
         .await;
     assert_eq!(rejection(other_key).1, "not_found");
     srv.client()
@@ -1901,7 +1901,7 @@ async fn pairing_access(dbs: &Databases) {
     // Nobody else can complete it, even from the same account.
     let hijack = other_device
         .client
-        .pairing_complete(&channel, vec![0; 73], None)
+        .pairing_complete(&channel, vec![0; ubs_crypto::pairing::MLKEM768_CT_LEN + 73], None)
         .await;
     assert_eq!(rejection(hijack).1, "not_found");
     // The result needs the new device's own token.
@@ -1912,10 +1912,12 @@ async fn pairing_access(dbs: &Databases) {
     let token = joined.token().to_owned();
     owner
         .client
-        .pairing_respond(&channel, vec![5; 32])
+        .pairing_respond(&channel, vec![5; ubs_crypto::pairing::PUBLIC_KEY_LEN])
         .await
         .unwrap();
-    let swapped = fresh.pairing_reveal(&channel, &token, vec![6; 32]).await;
+    let swapped = fresh
+        .pairing_reveal(&channel, &token, vec![6; ubs_crypto::pairing::PUBLIC_KEY_LEN])
+        .await;
     assert_eq!(rejection(swapped).1, "not_found");
 
     // Withdrawing (after a mistyped number) ends it for the new device too.
@@ -4494,19 +4496,27 @@ async fn pairing_token_reuse(dbs: &Databases) {
             .unwrap();
     }
     // These joiners have no real keys; mark them as revealed.
-    sqlx::query("UPDATE pairing_channels SET new_public_key = zeroblob(32)")
+    sqlx::query("UPDATE pairing_channels SET new_public_key = zeroblob(1216)")
         .execute(&srv.db)
         .await
         .unwrap();
     a.client
-        .pairing_complete(one.code.channel_id(), vec![0; 73], None)
+        .pairing_complete(
+            one.code.channel_id(),
+            vec![0; ubs_crypto::pairing::MLKEM768_CT_LEN + 73],
+            None,
+        )
         .await
         .unwrap();
     let in_use = (Some(409), "token_in_use".to_owned());
     assert_eq!(
         rejection(
             a.client
-                .pairing_complete(two.code.channel_id(), vec![0; 73], None)
+                .pairing_complete(
+                    two.code.channel_id(),
+                    vec![0; ubs_crypto::pairing::MLKEM768_CT_LEN + 73],
+                    None,
+                )
                 .await
         ),
         in_use
@@ -6438,7 +6448,7 @@ async fn pairing_channels_match_a_model(dbs: &Databases) {
     );
     let step = (0u8..7, any_bool(), any_bool(), 0u8..3);
     let meta = vec![2u8; ubs_crypto::ENVELOPE_OVERHEAD + 10];
-    let sealed = vec![9u8; 48];
+    let sealed = vec![9u8; ubs_crypto::pairing::MLKEM768_CT_LEN + 48];
     let hash = |bytes: &[u8]| Sha256::digest(bytes).to_vec();
     let anon = srv.client();
     let mut devices = a.client.devices().await.unwrap().len();
@@ -6468,8 +6478,8 @@ async fn pairing_channels_match_a_model(dbs: &Databases) {
             .await
             .unwrap();
         let channel = offered.channel_id;
-        let new_key = vec![opened as u8; 32];
-        let existing_key = vec![100 + opened as u8; 32];
+        let new_key = vec![opened as u8; ubs_crypto::pairing::PUBLIC_KEY_LEN];
+        let existing_key = vec![100 + opened as u8; ubs_crypto::pairing::PUBLIC_KEY_LEN];
         let secret = format!("secret-{opened}");
         let token = ubs_proto::cell::token(CELL, &secret);
         let mut phase = Phase::Offered;
