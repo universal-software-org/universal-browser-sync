@@ -5,6 +5,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
 use ubs_crypto::AccountKey;
 use ubs_crypto::pairing::{PairingChannel, PairingCode, PairingKeypair, Role};
+use zeroize::Zeroizing;
 
 use crate::*;
 
@@ -212,7 +213,8 @@ impl JoinedPairing {
         else {
             return Ok(None);
         };
-        let account_key = AccountKey::from_slice(&channel.open(&sealed)?)?;
+        let account_key_bytes = Zeroizing::new(channel.open(&sealed)?);
+        let account_key = AccountKey::from_slice(&account_key_bytes)?;
         let session = Session {
             client: self.client.clone().with_token(&self.token),
             login: self.offer.login.clone(),

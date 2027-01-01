@@ -20,6 +20,7 @@ mod kdf;
 mod keys;
 mod labels;
 pub mod pairing;
+pub mod queue;
 mod record;
 
 pub use aead::{ENVELOPE_OVERHEAD, ENVELOPE_V2};

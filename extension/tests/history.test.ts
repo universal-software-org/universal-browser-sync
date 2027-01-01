@@ -286,7 +286,7 @@ describe('history dirty tracking', () => {
     const store = createHistoryStore(name, queue.sealer);
     await store.markDirty({ url: 'https://secret.example/page', title: 'Secret title' });
     const raw = await (await openUbsDb(name)).getAll('historyDirty');
-    const text = new TextDecoder().decode(raw[0]!.ct);
+    const text = new TextDecoder().decode(raw[0]!.envelope);
     expect(JSON.stringify(raw)).not.toContain('secret');
     expect(text).not.toContain('secret');
     // Another device's key can't open it.

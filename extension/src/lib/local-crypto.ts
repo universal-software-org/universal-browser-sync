@@ -1,15 +1,25 @@
 // AES-GCM sealing with a WebCrypto key that lives on this device, for what the extension keeps locally (the persisted account key, see
-// keystore.ts). The sealed bytes are `[version(1), iv(12), ciphertext]`, with a label as additional data so a blob sealed for one purpose
-// does not open as another. Labels outside the Rust table in crates/ubs-crypto/src/labels.rs are listed in docs/crypto.md.
+// keystore.ts). The sealed bytes are `[version(1), iv(12), ciphertext]`, with `[version, utf8(label), 0]` as additional data so a blob
+// sealed for one purpose or version does not open as another. Labels outside the Rust table in crates/ubs-crypto/src/labels.rs are listed
+// in docs/crypto.md.
 
-const VERSION = 1;
+const VERSION = 2;
 const IV_BYTES = 12;
+
+function aad(version: number, label: string): Uint8Array<ArrayBuffer> {
+  const labelBytes = new TextEncoder().encode(label);
+  const out = new Uint8Array(1 + labelBytes.length + 1);
+  out[0] = version;
+  out.set(labelBytes, 1);
+  out[1 + labelBytes.length] = 0;
+  return out;
+}
 
 export async function sealLocal(key: CryptoKey, label: string, plain: Uint8Array): Promise<Uint8Array> {
   const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
   const ct = new Uint8Array(
     await crypto.subtle.encrypt(
-      { name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(label) },
+      { name: 'AES-GCM', iv, additionalData: aad(VERSION, label) },
       key,
       plain as BufferSource,
     ),
@@ -28,7 +38,7 @@ export async function openLocal(key: CryptoKey, label: string, sealed: Uint8Arra
     {
       name: 'AES-GCM',
       iv: sealed.slice(1, 1 + IV_BYTES) as BufferSource,
-      additionalData: new TextEncoder().encode(label),
+      additionalData: aad(VERSION, label),
     },
     key,
     sealed.slice(1 + IV_BYTES) as BufferSource,

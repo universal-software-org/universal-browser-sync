@@ -38,11 +38,11 @@ describe('client header', () => {
   });
 
   it('lets the real server turn away a client that is too old, and accept a current one', async () => {
-    withManifestVersion('0.0.1');
+    withManifestVersion('0.3.3');
     const old = await new SyncClient(serverUrl()).info().catch((e: unknown) => e);
     expect(old).toMatchObject({ status: 426, code: 'client_too_old' });
 
-    withManifestVersion('0.3.0');
+    withManifestVersion('0.4.0');
     expect(await new SyncClient(serverUrl()).info()).toMatchObject({ api: SUPPORTED_API });
   });
 });

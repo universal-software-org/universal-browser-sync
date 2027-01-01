@@ -18,6 +18,7 @@ getrandom = { workspace = true, features = ["wasm_js"] }
 wasm-bindgen = "0.2"
 
 [dev-dependencies]
+base64.workspace = true
 wasm-bindgen-test = "0.3"
 
 # The extension always passes the .wasm URL explicitly; dropping the default

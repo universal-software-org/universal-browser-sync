@@ -1,4 +1,8 @@
 use ubs_crypto::pairing::{PairingCode, PairingKeypair, Role};
+use ubs_crypto::queue::{
+    QUEUE_ENCAP_LEN, QUEUE_PRIVATE_KEY_LEN, QUEUE_PUBLIC_KEY_LEN, QUEUE_V1, QueueKeypair,
+    QueueOpener, QueueSealer,
+};
 use ubs_crypto::{AccountKey, Error, FileKey, KdfAlg, KdfParams, RecoveryKey, derive_login_keys};
 
 const SALT: [u8; 16] = *b"0123456789abcdef";
@@ -390,6 +394,58 @@ fn pairing_uses_hybrid_x25519_mlkem768() {
 }
 
 #[test]
+fn queue_sealer_uses_hybrid_x25519_mlkem768() {
+    let kp = QueueKeypair::generate();
+    assert_eq!(kp.public_bytes().len(), QUEUE_PUBLIC_KEY_LEN);
+    assert_eq!(kp.public_bytes()[0], QUEUE_V1);
+    assert_eq!(kp.private_bytes().len(), QUEUE_PRIVATE_KEY_LEN);
+    assert_eq!(kp.private_bytes()[0], QUEUE_V1);
+
+    let sealer = QueueSealer::start(kp.public_bytes()).unwrap();
+    assert_eq!(sealer.encap().len(), QUEUE_ENCAP_LEN);
+    assert_eq!(sealer.encap()[0], QUEUE_V1);
+
+    let e1 = sealer.seal(b"https://one.example/");
+    let e2 = sealer.seal(b"https://two.example/");
+    assert_ne!(e1, sealer.seal(b"https://one.example/"));
+
+    let mut opener = QueueOpener::from_private_key(kp.private_bytes().as_ref()).unwrap();
+    assert_eq!(
+        opener.open(sealer.encap(), &e1).unwrap(),
+        b"https://one.example/"
+    );
+    assert_eq!(
+        opener.open(sealer.encap(), &e2).unwrap(),
+        b"https://two.example/"
+    );
+
+    // Wrong key fails.
+    let other = QueueKeypair::generate();
+    let mut wrong_opener = QueueOpener::from_private_key(other.private_bytes().as_ref()).unwrap();
+    assert_eq!(
+        wrong_opener.open(sealer.encap(), &e1).unwrap_err(),
+        Error::Decrypt
+    );
+
+    // Tampering with either X25519 epk or ML-KEM-768 ciphertext fails.
+    let mut bad_x25519 = *sealer.encap();
+    bad_x25519[1] ^= 1;
+    assert_eq!(opener.open(&bad_x25519, &e1).unwrap_err(), Error::Decrypt);
+
+    let mut bad_kem = *sealer.encap();
+    bad_kem[33] ^= 1;
+    assert_eq!(opener.open(&bad_kem, &e1).unwrap_err(), Error::Decrypt);
+
+    // Unsupported version rejected.
+    let mut bad_ver = *kp.public_bytes();
+    bad_ver[0] = 99;
+    assert_eq!(
+        QueueSealer::start(&bad_ver).err().map(|e| e),
+        Some(Error::UnsupportedVersion(99))
+    );
+}
+
+#[test]
 fn pairing_code_parsing() {
     assert!(PairingCode::new("has.dot").is_err());
     assert!(PairingCode::new("").is_err());
@@ -407,20 +463,54 @@ pub mod vectors {
     pub const AUTH_KEY_HEX: &str =
         "c420c48d662134a25e90873c3622c3245ec2f0f63ff6807a4677060f5a3292e1";
     pub const HISTORY_RECORD_ID: &str = "hXSO3QCYOkpQR2CxIBfD67";
+    /// Pinned v2 record envelope for `HISTORY_RECORD_ID`, schema 1, plaintext `{"url":"https://example.com/"}`.
+    pub const RECORD_ENVELOPE_B64: &str = "AtTKojV1OGZGMUIlk8Rkz2zp1Egn0n6WeMBE69IbLJGjgPNrlY2ng9EMShyClD8nrGCMsGAKB9IhwrdnvV3uvaA7Mj5uFPD/aK1UISWeqoPTeSX99Hj1BmOtVfgII4oBeUS61W3VKkOGBqgqGH0ueQPXXb0NvISe4344G1BQHxGNBPkKph2oYm+UNzmlznTOjwdDfYVlknKwMAsG15M3LUYaoFtmqmr4j5Brlquv6KcS3qor7g/Zr3tJ3l6UWKc1LdZPdohLON04sEGO3QZV+V1aKqOwCtPL3u1A7phdPfs81h4w7vPuauQZr14qw8McPTZNsvfNd0jwossufv8ygc+QMoLlweRK2mx5FkCiuaVuSRtaUeNoyrZ35EZxK/LedMGSKkiO8TCM";
+    /// Pinned v1 file chunk envelope for key `[0x55; 32]`, blob `"blob-vec"`, index 0, last `true`, plaintext `"pinned-chunk"`.
+    pub const FILE_CHUNK_B64: &str =
+        "ARBg1afQfdPauTKyre4DhBec5XVANwFUNXk1mS5PBvljA/DZ+N6reFn+nPdKCrJIf1k2lbw=";
+    /// Pinned hybrid X25519 + ML-KEM-768 history queue vector, plaintext `"https://pinned.example/"`.
+    pub const QUEUE_PRIV_B64: &str = "AQyk93mlm/pO1Gka+CE0g0JhsKbiiyiHe2c/y4/lhkW1ab7r0tp9kuikwpjYDbTigBEhS3LA/C769L1mse3P/46b7EwVvNgTqSWs2SogMWMzWEyP64hJqTo/n60m2IqrfQ==";
+    pub const QUEUE_ENCAP_B64: &str = "Af0w44VZuir8xnYoBYpwrm5y3S0AqpPEEDTWzUmR7jUHLoYa9BCP6VshddnC/V+FeyBkxwtHhIWo3yoiGObWkY81uwG7VK6cmf+C7PhbeMGP1G7v/601KvNsL5eHctWJm3aebaGm5YsPEJiK3sAzVh1UFrK7R/HC8fKZCr2ZlTjsPIZCQ364gYNivIV6lmcSEtynEle7Q1qIUWXjfBvqv/5o2k6Upf77nWj1Ha0+Q6COfgTb1l1LqFDmLmlrdCoBa8LbHL97J1eRQkWys3XepbDzfpN+JBnCCoouiLHpSFhGib+k7Ed7VhEZ5QvxAO/HkYgz1PNcWOPu0k2/q/DOFxYoE1J3Q93LTeIsipCxJ2IGaMY1bQDHoqkR+efua/C4uuHSAIu9VzcL71q10lkDzrBYE31aAEGlIKlH48RdVQWbqmYTfEGH8JdeX7cYXgTa8c03xt6Gj8UuxhLOuvGHuzZWCkYvjoEcfxA1ZgUvVdHgoO2Rzjtfz/s9e0vMXsWN8PPSDtVitmpb7vvo8eLzt9V59qVYjKDxglz1hFe+mQfgGWR8SAzphJvKIrQLqpeIH1hlk+0eNKmD0+E/VOJBmOdpJT3kHH/51vDN88PtpZwY0BNcku7VQ3/iJD6/SUbMKRcexp/RV+hMzn5Gmsx0WQkxqda5XKPcgmi4BCwzJCToLAw95NlYtuYMlnNCSZ1GvazY9bAIOrPCx67bBPL0ElXhJYcFT3KM7wJszRYZC19UL8KXcvQI5D72tcLBmB8pkMAH+P/my80kud++27MGIsrGWwPMO/gQDMuq3Gvyo/WcaMeFDzBrQ6UUMdT7KY8Dpbs/OCYYk+Xc7s2IMwsqrOySbArIDs4ktsutMWxdvo3i27TJ/W0hhDuJ/ONuMXegr5ouHW3jOIoBgCAUO6UfwuWD0I1n5jiqmSoEoJmJ3LhKESk8NFJpS1gLc05IE6IjlAWnpi1U5HlLGJBhSeAyyF5n6mYWoORj01xIC833AVdqAyiQmiUEtqihBJJrcz0UFY2W9IECmCUqfWf69XYv2QQkDhFHJeoAZBIfXeLo8e2amFEWgFcvlzJKE2z18IOH9ZEEKEeIi/ZgR2YpNr0ZF2wMhFkPuj8DMbg9ARmh+kAJjPdyF305J6DiWE0v4N/u5M5JrZ2utQkW4hd2jNW/dc3ig19dg1zYX1xxz6PO/JT0OhGT3kv+5kL2VEmHoNEw/4h0rLFhsNG/b+s56TKfAhVujRloB9KVM37UkZDbxtwtGapC179HZT0qkkzd0dKrlxHV78K2AR5aHLNQRQ+MWgKJvYcpfnqAfY81+eCvm8ckU/08AO2TczEGnHylUlu8dtTPU/eugBV0FvnakLAqCfcEDDwP9G6FOfJYi/dUF6txCHaBRwElGgW+s1D0MxqCmMV+qGq0a8BkUa2ANk9F0OJ18ArYIkOQBq0Iu9y5qgLQLSuEwrlU3gdb8EJow+KbUnZ+/mDcx0Hp6jl3IDZ9sp8=";
+    pub const QUEUE_ENV_B64: &str =
+        "AViYoEYbjXlkDoZbQQdTS5D/0rV4lMTCXZWDyggS0aOX5NRpAxcDXJV6fYbjC0acDYjsO62h8M68ss89B8EWcw==";
 }
 
 #[test]
 fn known_answer_vectors() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
     let keys = derive_login_keys(vectors::PASSPHRASE, &vectors::SALT, &KdfParams::MIN).unwrap();
     let ak = AccountKey::from_bytes(vectors::ACCOUNT_KEY);
-    let id = ak
-        .collection_keys("history")
-        .record_id("https://example.com/");
+    let history = ak.collection_keys("history");
+    let id = history.record_id("https://example.com/");
     assert_eq!(
         data_encoding::HEXLOWER.encode(&*keys.auth_key),
         vectors::AUTH_KEY_HEX
     );
     assert_eq!(id, vectors::HISTORY_RECORD_ID);
+
+    let rec_env = STANDARD.decode(vectors::RECORD_ENVELOPE_B64).unwrap();
+    assert_eq!(
+        history.decrypt(&id, 1, &rec_env).unwrap(),
+        br#"{"url":"https://example.com/"}"#
+    );
+
+    let fk = FileKey::from_slice(&[0x55; 32]).unwrap();
+    let chunk_env = STANDARD.decode(vectors::FILE_CHUNK_B64).unwrap();
+    assert_eq!(
+        fk.open_chunk("blob-vec", 0, true, &chunk_env).unwrap(),
+        b"pinned-chunk"
+    );
+
+    let q_priv = STANDARD.decode(vectors::QUEUE_PRIV_B64).unwrap();
+    let q_encap = STANDARD.decode(vectors::QUEUE_ENCAP_B64).unwrap();
+    let q_env = STANDARD.decode(vectors::QUEUE_ENV_B64).unwrap();
+    let mut opener = QueueOpener::from_private_key(&q_priv).unwrap();
+    assert_eq!(
+        opener.open(&q_encap, &q_env).unwrap(),
+        b"https://pinned.example/"
+    );
 }
 
 #[test]

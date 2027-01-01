@@ -1,20 +1,31 @@
-// Seals history queue entries to a public key. Visits are queued even while the extension is
-// locked, when there is no account key, so entries can't be sealed under it; only an unlocked
-// device, which can open the private key, reads the queue back.
+// Seals history queue entries to a hybrid X25519 + ML-KEM-768 public key (in ubs-crypto WASM).
+// Visits are queued even while the extension is locked, when there is no account key, so entries
+// can't be sealed under it; only an unlocked device, which can open the private key, reads the
+// queue back.
 //
-// ECDH P-256, HKDF-SHA256 and AES-256-GCM, all WebCrypto. Each background lifetime makes one
-// ephemeral key pair and derives one AES key from it, kept in memory only, so queueing a visit is
-// one AES encryption. The private key is stored sealed under the account key.
+// Each background lifetime performs one hybrid encapsulation and derives one XChaCha20-Poly1305
+// key, kept in memory only, so queueing a visit is a single symmetric encryption. The private key
+// is stored sealed under the account key.
 import { storage } from 'wxt/utils/storage';
 
 import { fromBase64, toBase64 } from './bytes';
 
-import type { AccountKey } from '@/crypto';
+import {
+  type AccountKey,
+  QueueKeypair,
+  QueueOpener as WasmQueueOpener,
+  QueueSealer as WasmQueueSealer,
+  initCrypto,
+} from '@/crypto';
+
+const KEY_VERSION = 2;
+const ENTRY_VERSION = 1;
 
 export interface QueueKeyPair {
-  /** base64 raw P-256 public key. */
+  version: typeof KEY_VERSION;
+  /** base64 hybrid public key (`[version(1) || x25519_pub(32) || mlkem768_ek(1184)]`). */
   publicKey: string;
-  /** base64 PKCS#8 private key, sealed under the account key. */
+  /** base64 hybrid private key, sealed under the account key. */
   sealedPrivateKey: string;
 }
 
@@ -24,14 +35,15 @@ export const historyQueueKeyItem = storage.defineItem<QueueKeyPair | null>('loca
 });
 
 export interface SealedEntry {
-  /** base64 raw ephemeral public key. */
-  epk: string;
-  iv: Uint8Array;
-  ct: Uint8Array;
+  version: typeof ENTRY_VERSION;
+  /** Hybrid encapsulation header (`[version(1) || eph_x25519_pub(32) || mlkem768_ct(1088)]`). */
+  encap: Uint8Array;
+  /** Version-1 XChaCha20-Poly1305 envelope bound to `encap`. */
+  envelope: Uint8Array;
 }
 
 export interface QueueSealer {
-  /** null when there is no key pair yet (never unlocked since signing in). */
+  /** null when there is no current-version key pair yet (never unlocked since signing in). */
   seal(plaintext: Uint8Array): Promise<SealedEntry | null>;
 }
 
@@ -44,20 +56,18 @@ interface Item<T> {
   setValue(value: T): Promise<void>;
 }
 
-const CURVE = { name: 'ECDH', namedCurve: 'P-256' } as const;
-const INFO = new TextEncoder().encode('ubs/v1/local/history-queue');
 /** The private key is sealed like a record of this (local-only) collection. */
 const KEY_COLLECTION = 'local/history-queue-key';
 const KEY_RECORD = 'private-key';
-const KEY_SCHEMA = 1;
+const KEY_SCHEMA = 2;
 
 export class HistoryQueueKey implements QueueSealer {
-  private session: Promise<{ epk: string; aes: CryptoKey } | null> | undefined;
+  private session: Promise<{ encap: Uint8Array; sealer: WasmQueueSealer } | null> | undefined;
   private creating: Promise<void> | undefined;
 
   constructor(private readonly item: Item<QueueKeyPair | null> = historyQueueKeyItem) {}
 
-  /** Makes the key pair if there is none. */
+  /** Makes the key pair if there is none (or replaces an older format). */
   ensure(accountKey: AccountKey): Promise<void> {
     this.creating ??= this.create(accountKey).finally(() => (this.creating = undefined));
     return this.creating;
@@ -65,25 +75,34 @@ export class HistoryQueueKey implements QueueSealer {
 
   private async create(accountKey: AccountKey): Promise<void> {
     const stored = await this.item.getValue();
-    if (stored) return;
-    const pair = await crypto.subtle.generateKey(CURVE, true, ['deriveBits']);
-    const publicKey = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
-    const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey));
+    if (stored?.version === KEY_VERSION) return;
+    await initCrypto();
+    const pair = QueueKeypair.generate();
     const keys = accountKey.collection(KEY_COLLECTION);
+    let privateKey: Uint8Array | undefined;
     try {
-      const sealed = keys.encrypt(KEY_RECORD, KEY_SCHEMA, pkcs8);
-      await this.item.setValue({ publicKey: toBase64(publicKey), sealedPrivateKey: toBase64(sealed) });
+      const publicKey = pair.publicKey();
+      privateKey = pair.privateKey();
+      const sealed = keys.encrypt(KEY_RECORD, KEY_SCHEMA, privateKey);
+      await this.item.setValue({
+        version: KEY_VERSION,
+        publicKey: toBase64(publicKey),
+        sealedPrivateKey: toBase64(sealed),
+      });
     } finally {
+      pair.free();
       keys.free();
-      pkcs8.fill(0);
+      privateKey?.fill(0);
     }
     // A session started before (with no key, or another account's) must not be reused.
-    this.session = undefined;
+    this.reset();
   }
 
   /** Drops the in-memory ephemeral session key (called on sign-out). */
   reset(): void {
+    const prev = this.session;
     this.session = undefined;
+    void prev?.then((s) => s?.sealer.free());
   }
 
   async seal(plaintext: Uint8Array): Promise<SealedEntry | null> {
@@ -93,79 +112,48 @@ export class HistoryQueueKey implements QueueSealer {
       this.session = undefined;
       return null;
     }
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = await crypto.subtle.encrypt(
-      { name: 'AES-GCM', iv, additionalData: INFO },
-      session.aes,
-      plaintext as BufferSource,
-    );
-    return { epk: session.epk, iv, ct: new Uint8Array(ct) };
+    return {
+      version: ENTRY_VERSION,
+      encap: session.encap,
+      envelope: session.sealer.seal(plaintext),
+    };
   }
 
-  private async startSession(): Promise<{ epk: string; aes: CryptoKey } | null> {
+  private async startSession(): Promise<{ encap: Uint8Array; sealer: WasmQueueSealer } | null> {
     const stored = await this.item.getValue();
-    if (!stored) return null;
-    const recipient = await crypto.subtle.importKey(
-      'raw',
-      fromBase64(stored.publicKey) as BufferSource,
-      CURVE,
-      false,
-      [],
-    );
-    const ephemeral = await crypto.subtle.generateKey(CURVE, true, ['deriveBits']);
-    const epk = toBase64(new Uint8Array(await crypto.subtle.exportKey('raw', ephemeral.publicKey)));
-    return { epk, aes: await deriveAes(ephemeral.privateKey, recipient, epk, 'encrypt') };
+    if (stored?.version !== KEY_VERSION) return null;
+    await initCrypto();
+    const sealer = WasmQueueSealer.start(fromBase64(stored.publicKey));
+    return { encap: sealer.encap(), sealer };
   }
 
   /** Opens entries for one sync. The private key is unsealed here and goes with the opener. */
   async opener(accountKey: AccountKey): Promise<QueueOpener> {
     const stored = await this.item.getValue();
-    if (!stored) throw new Error('The history queue has no key yet');
+    if (stored?.version !== KEY_VERSION) throw new Error('The history queue has no key yet');
+    await initCrypto();
     const keys = accountKey.collection(KEY_COLLECTION);
-    let pkcs8: Uint8Array;
+    let privateKey: Uint8Array;
     try {
-      pkcs8 = keys.decrypt(KEY_RECORD, KEY_SCHEMA, fromBase64(stored.sealedPrivateKey));
+      privateKey = keys.decrypt(KEY_RECORD, KEY_SCHEMA, fromBase64(stored.sealedPrivateKey));
     } finally {
       keys.free();
     }
-    const privateKey = await crypto.subtle.importKey('pkcs8', pkcs8 as BufferSource, CURVE, false, ['deriveBits']);
-    pkcs8.fill(0);
-    const aesByEpk = new Map<string, Promise<CryptoKey>>();
+    let wasmOpener: WasmQueueOpener;
+    try {
+      wasmOpener = WasmQueueOpener.fromPrivateKey(privateKey);
+    } finally {
+      privateKey.fill(0);
+    }
     return {
       async open(entry) {
-        let aes = aesByEpk.get(entry.epk);
-        if (!aes) {
-          aes = crypto.subtle
-            .importKey('raw', fromBase64(entry.epk) as BufferSource, CURVE, false, [])
-            .then((sender) => deriveAes(privateKey, sender, entry.epk, 'decrypt'));
-          aesByEpk.set(entry.epk, aes);
+        if (entry.version !== ENTRY_VERSION) {
+          throw new Error('unknown history queue entry version');
         }
-        const plain = await crypto.subtle.decrypt(
-          { name: 'AES-GCM', iv: entry.iv as BufferSource, additionalData: INFO },
-          await aes,
-          entry.ct as BufferSource,
-        );
-        return new Uint8Array(plain);
+        return wasmOpener.open(entry.encap, entry.envelope);
       },
     };
   }
-}
-
-async function deriveAes(
-  privateKey: CryptoKey,
-  publicKey: CryptoKey,
-  epk: string,
-  usage: 'encrypt' | 'decrypt',
-): Promise<CryptoKey> {
-  const shared = await crypto.subtle.deriveBits({ name: 'ECDH', public: publicKey }, privateKey, 256);
-  const ikm = await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveKey']);
-  return crypto.subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt: fromBase64(epk) as BufferSource, info: INFO },
-    ikm,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    [usage],
-  );
 }
 
 /** The background's one queue key; the history store and the syncer share it. */

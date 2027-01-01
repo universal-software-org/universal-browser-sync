@@ -122,3 +122,17 @@ impl StoreClient {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// Proves that `ubs-server` release builds (which depend on `ubs-store-proto/client`,
+    /// not `ubs-cli`) negotiate hybrid post-quantum TLS first when talking to a remote store.
+    #[test]
+    fn tls_prefers_post_quantum_key_exchange() {
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        assert_eq!(
+            provider.kx_groups[0].name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
+    }
+}

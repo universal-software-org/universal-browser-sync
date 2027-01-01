@@ -1,9 +1,10 @@
 //! Device pairing relay. See the protocol outline in `ubs_proto`.
 //!
 //! A signed-in device offers a channel and shows its code; a new device joins.
-//! The server relays public keys and encrypted blobs. It cannot read the
-//! account key: the blob is sealed under a key derived from both devices'
-//! X25519 keys *and* a secret in the pairing code, which the server never sees.
+//! The server relays hybrid X25519 + ML-KEM-768 public keys and encrypted blobs.
+//! It cannot read the account key: the blob is sealed under a key derived from
+//! both devices' hybrid keys *and* a secret in the pairing code, which the server
+//! never sees.
 
 use axum::Json;
 use axum::extract::{Path, State};

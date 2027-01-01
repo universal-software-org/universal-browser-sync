@@ -1,5 +1,5 @@
 // Device pairing, both sides. Mirrors `ubs_client::{OfferedPairing, JoinedPairing}`; the crypto
-// (X25519 + code secret, short code, sealing) lives in ubs-crypto.
+// (hybrid X25519 + ML-KEM-768 + code secret, short code, sealing) lives in ubs-crypto.
 //
 // The signed-in device offers: it shows a code (and a QR of its link). The new device joins with
 // it, confirms the account, and shows a six-digit number that the user types on the offering

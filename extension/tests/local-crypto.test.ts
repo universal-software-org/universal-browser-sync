@@ -8,7 +8,7 @@ describe('local-crypto', () => {
   it('opens what it sealed, under the same label', async () => {
     const key = await newKey();
     const sealed = await sealLocal(key, 'a', new Uint8Array([1, 2, 3]));
-    expect(sealed[0]).toBe(1);
+    expect(sealed[0]).toBe(2);
     expect([...(await openLocal(key, 'a', sealed))]).toEqual([1, 2, 3]);
   });
 
@@ -18,7 +18,7 @@ describe('local-crypto', () => {
     await expect(openLocal(key, 'b', sealed)).rejects.toThrow();
     await expect(openLocal(await newKey(), 'a', sealed)).rejects.toThrow();
     const other = sealed.slice();
-    other[0] = 2;
+    other[0] = 1;
     await expect(openLocal(key, 'a', other)).rejects.toThrow();
   });
 

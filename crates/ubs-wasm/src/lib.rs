@@ -6,6 +6,7 @@
 
 use ubs_crypto as c;
 use ubs_crypto::pairing as p;
+use ubs_crypto::queue as q;
 use wasm_bindgen::prelude::*;
 
 fn js_err(e: c::Error) -> JsError {
@@ -346,6 +347,63 @@ impl PairingChannel {
 
     pub fn open(&self, envelope: &[u8]) -> Result<Vec<u8>, JsError> {
         self.0.open(envelope).map_err(js_err)
+    }
+}
+
+#[wasm_bindgen]
+pub struct QueueKeypair(q::QueueKeypair);
+
+#[wasm_bindgen]
+impl QueueKeypair {
+    pub fn generate() -> QueueKeypair {
+        QueueKeypair(q::QueueKeypair::generate())
+    }
+
+    #[wasm_bindgen(js_name = publicKey)]
+    pub fn public_key(&self) -> Vec<u8> {
+        self.0.public_bytes().to_vec()
+    }
+
+    #[wasm_bindgen(js_name = privateKey)]
+    pub fn private_key(&self) -> Vec<u8> {
+        self.0.private_bytes().to_vec()
+    }
+}
+
+#[wasm_bindgen]
+pub struct QueueSealer(q::QueueSealer);
+
+#[wasm_bindgen]
+impl QueueSealer {
+    pub fn start(recipient_public: &[u8]) -> Result<QueueSealer, JsError> {
+        q::QueueSealer::start(recipient_public)
+            .map(QueueSealer)
+            .map_err(js_err)
+    }
+
+    pub fn encap(&self) -> Vec<u8> {
+        self.0.encap().to_vec()
+    }
+
+    pub fn seal(&self, plaintext: &[u8]) -> Vec<u8> {
+        self.0.seal(plaintext)
+    }
+}
+
+#[wasm_bindgen]
+pub struct QueueOpener(q::QueueOpener);
+
+#[wasm_bindgen]
+impl QueueOpener {
+    #[wasm_bindgen(js_name = fromPrivateKey)]
+    pub fn from_private_key(private_bytes: &[u8]) -> Result<QueueOpener, JsError> {
+        q::QueueOpener::from_private_key(private_bytes)
+            .map(QueueOpener)
+            .map_err(js_err)
+    }
+
+    pub fn open(&mut self, encap: &[u8], envelope: &[u8]) -> Result<Vec<u8>, JsError> {
+        self.0.open(encap, envelope).map_err(js_err)
     }
 }
 

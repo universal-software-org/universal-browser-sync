@@ -9,7 +9,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 [workspace.package]
 edition = "2024"
 license = "AGPL-3.0-or-later"
-version = "0.3.3"
+version = "0.4.0"
 
 [workspace.dependencies]
 ubs-crypto = { path = "crates/ubs-crypto" }
@@ -17,9 +17,9 @@ ubs-proto = { path = "crates/ubs-proto" }
 ubs-store-proto = { path = "crates/ubs-store-proto" }
 ubs-store-conformance = { path = "crates/ubs-store-conformance" }
 ubs-cli = { path = "crates/ubs-cli" }
-argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
 base64 = "0.23"
-chacha20poly1305 = "0.11"
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 data-encoding = "2"
 getrandom = "0.4"
 hkdf = "0.13"

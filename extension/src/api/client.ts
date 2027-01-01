@@ -66,7 +66,7 @@ export type PairingResult = Schemas['PairingResult'];
 /** The protocol generation (`/v1`) this client speaks. The server reports its own at `/v1/info`. */
 export const SUPPORTED_API = 1;
 /** The oldest server this extension works with. Raised by hand when it needs something new. */
-export const MIN_SERVER_VERSION = '0.3.0';
+export const MIN_SERVER_VERSION = '0.4.0';
 
 /** Sent with every request so a server that has outgrown this client can say so (426). */
 export function clientHeader(): string | null {

@@ -204,8 +204,8 @@ Accepted:
 | Record encryption | XChaCha20-Poly1305, random 24-byte nonces | libsodium's recommended AEAD; random nonces safe at any volume | Meets |
 | Size hiding | Padding to buckets, after compression | Standard defence against length leaks. Each tab is compressed on its own, so none reveals another: see [crypto.md](crypto.md#records) | Meets |
 | Key commitment | Poly1305 is not key-committing | Partitioning oracles need a password-derived key opening attacker ciphertexts; only the wrapped account key qualifies, and a hostile server already gets `auth_key` for offline guessing | Optional |
-| Pairing | X25519 plus a 128-bit out-of-band secret, typed 6-digit code | Server can't sit in the middle without the secret | Meets |
-| Quantum resistance | 256-bit symmetric keys at rest; pairing and TLS key exchange are classical | Stored data is safe; pairing and TLS can be recorded now and broken later (see [Post-quantum review](#post-quantum-review-december-2026)) | Partly |
+| Pairing | Hybrid X25519 + ML-KEM-768 plus a 128-bit out-of-band secret, commit-reveal, typed 6-digit code | Post-quantum resistant; server can't sit in the middle without the secret | Exceeds |
+| Quantum resistance | 256-bit symmetric keys at rest; hybrid X25519 + ML-KEM-768 for pairing and history queue; PQ-first TLS (`X25519MLKEM768`) | Stored data, pairing, history queue and client/store TLS resist harvest-now-decrypt-later (see [Post-quantum review](#post-quantum-review-december-2026)) | Meets |
 | Rollback, withholding | Not detected | Needs freshness checks such as a signed hash tree; rare in consumer sync | Known gap |
 
 ## Post-quantum review, December 2026
@@ -222,35 +222,29 @@ quantum computers exist. Reviewed at `b219225`.
 | Key derivation, record IDs, token hashes | Argon2id, HKDF/HMAC/SHA-256 | Safe |
 | Account key, recovery key, device tokens | 256-bit random | Safe |
 | Signatures | None in the app | Nothing to migrate |
-| Pairing | X25519 and the 128-bit code secret | Falls back to the secret alone (finding 1) |
-| `ubs` CLI's TLS | rustls (aws-lc-rs) | Fixed: offers `X25519MLKEM768` first (finding 2) |
+| Pairing | Hybrid X25519 + ML-KEM-768 and the 128-bit code secret | Fixed: hybrid PQ key exchange (finding 1) |
+| `ubs` CLI and remote-store TLS | rustls (`aws-lc-rs`, `prefer-post-quantum`) | Fixed: offers `X25519MLKEM768` first (finding 2) |
 | Extension's TLS | The browser, and the self-hoster's proxy | Depends on the proxy (finding 3) |
-| History queue on the device | ECDH P-256 (WebCrypto) | Breakable from a copied profile (finding 4) |
+| History queue on the device | Hybrid X25519 + ML-KEM-768 + XChaCha20-Poly1305 (`ubs-crypto` WASM) | Fixed: migrated off standalone P-256 (finding 4) |
 
-1. **Pairing** (open). The key that carries the account key to a new device
-   comes from `X25519 ‖ code secret`. With X25519 broken, only the 128-bit
-   secret is left, and the server stores `SHA-256(join token)`, an offline test
-   for guesses of it. A server that learned the secret (a code opened on a
-   page it controls) and recorded the pairing gets the account key later, and
-   the account key never changes. Fix: a hybrid key exchange (X25519 with
-   ML-KEM-768, or X-Wing) under new pairing labels; the commitment step already
-   fits a KEM.
-2. **The CLI preferred classical TLS** (fixed). rustls was built without
-   `prefer-post-quantum`, so it sent an X25519 key share first, and servers
-   following the client's order used it. The workspace now turns the feature
-   on, and a test in `ubs-cli` checks the order.
+1. **Pairing** (fixed). Pairing now exchanges ephemeral hybrid X25519 +
+   ML-KEM-768 public keys under a commit-then-reveal protocol, binds both full
+   public keys into the 6-digit SAS, and encapsulates an ML-KEM-768 shared
+   secret bound in AAD when sealing the account key.
+2. **CLI and remote-store TLS preferred classical KEX** (fixed). Both `ubs-cli`
+   and `ubs-store-proto/client` (used by `ubs-server`) enable `rustls`'s
+   `prefer-post-quantum` feature and test that `X25519MLKEM768` is offered first.
 3. **Proxies** (documented). The server speaks plain http behind a proxy or
    tunnel, which decides the key exchange. [Self-hosting](self-hosting.md#post-quantum-tls)
    says which proxies offer `X25519MLKEM768` and how to check.
-4. **History queue** (accepted). A copied profile plus a quantum computer opens
-   the queued visits without the account key. The same profile holds the
-   browser's own history in plaintext, so this adds little; revisit if pairing
-   brings ML-KEM into the WASM module.
+4. **History queue** (fixed). Migrated from standalone WebCrypto ECDH P-256 to
+   a versioned hybrid X25519 + ML-KEM-768 + XChaCha20-Poly1305 construction in
+   `ubs-crypto` WASM, eliminating the last standalone `<384-bit` curve in
+   software ahead of the Dec 31, 2027 deprecation deadline (Dec 30, 2026 joint
+   NSA/CISA/NIST advisory).
 
 Strict CNSA 2.0 would also mean AES-256 for XChaCha20, SHA-384 for SHA-256,
-ML-KEM-1024 alone and no Argon2id. None of that changes the risk above, and
-NIST's civilian schedule (IR 8547: classical public-key algorithms deprecated
-by 2030, disallowed after 2035) is met once finding 1 is fixed.
+ML-KEM-1024 alone and no Argon2id. None of that changes the HNDL risk above.
 
 ## Sources
 

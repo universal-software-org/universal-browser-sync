@@ -5,14 +5,16 @@
 //!    [`PairingCode`] (relay channel ID + 128-bit secret) and shows the code as a
 //!    QR code or text. It registers the channel with the hash of the code's
 //!    [`join_token`](PairingCode::join_token), so a channel ID alone can't join.
-//! 2. The new device scans or types the code and joins with its own public key.
-//! 3. Each side calls [`PairingKeypair::finish`]. The shared key mixes the X25519
-//!    result with the code secret. The server never sees the code secret, so a
-//!    server that swaps in its own public keys derives different keys and every
-//!    message fails to authenticate.
+//! 2. The new device scans or types the code, joins with the SHA-256 commitment of
+//!    its hybrid X25519 + ML-KEM-768 public key, receives the offering device's key,
+//!    and then reveals its own key (commit-then-reveal).
+//! 3. Each side calls [`PairingKeypair::finish`]. The base key mixes the X25519
+//!    result with the code secret and binds both full hybrid public keys into the
+//!    six-digit [`PairingChannel::sas`].
 //! 4. The new device shows [`PairingChannel::sas`] and the user types it on the
 //!    existing device, which checks it against its own.
-//! 5. The existing device sends the account key with [`PairingChannel::seal`].
+//! 5. The existing device seals the account key with [`PairingChannel::seal`],
+//!    encapsulating an ML-KEM-768 shared secret bound in AAD.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -23,7 +25,7 @@ use ml_kem::{
 };
 use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::labels;
 use crate::{Error, KEY_LEN, Result, aead};
@@ -78,11 +80,11 @@ impl PairingCode {
     /// registers only its SHA-256, so the server can check a joiner without
     /// learning the secret, and knowing the channel ID alone is not enough.
     pub fn join_token(&self) -> String {
-        let mut token = [0u8; KEY_LEN];
+        let mut token = Zeroizing::new([0u8; KEY_LEN]);
         Hkdf::<Sha256>::new(None, &self.secret)
-            .expand(labels::PAIR_JOIN.as_bytes(), &mut token)
+            .expand(labels::PAIR_JOIN.as_bytes(), token.as_mut())
             .expect("32 bytes is a valid HKDF-SHA256 output length");
-        URL_SAFE_NO_PAD.encode(token)
+        URL_SAFE_NO_PAD.encode(token.as_ref())
     }
 
     /// Seals what `role`'s device tells the other one about itself (its name and
@@ -116,10 +118,10 @@ impl PairingCode {
         aead::aad(labels::PAIR_DEVICE_INFO, &[role])
     }
 
-    fn device_info_key(&self) -> [u8; KEY_LEN] {
-        let mut key = [0u8; KEY_LEN];
+    fn device_info_key(&self) -> Zeroizing<[u8; KEY_LEN]> {
+        let mut key = Zeroizing::new([0u8; KEY_LEN]);
         Hkdf::<Sha256>::new(None, &self.secret)
-            .expand(labels::PAIR_DEVICE_INFO.as_bytes(), &mut key)
+            .expand(labels::PAIR_DEVICE_INFO.as_bytes(), key.as_mut())
             .expect("32 bytes is a valid HKDF-SHA256 output length");
         key
     }
@@ -257,10 +259,13 @@ impl PairingKeypair {
             own_dk: self.kem_dk,
             peer_ek,
         };
-        expand(b"new->existing", &mut channel.to_existing);
-        expand(b"existing->new", &mut channel.to_new);
+        expand(
+            labels::PAIR_TO_EXISTING.as_bytes(),
+            &mut channel.to_existing,
+        );
+        expand(labels::PAIR_TO_NEW.as_bytes(), &mut channel.to_new);
         let mut sas = [0u8; 4];
-        expand(b"sas", &mut sas);
+        expand(labels::PAIR_SAS.as_bytes(), &mut sas);
         channel.sas = format!("{:06}", u32::from_be_bytes(sas) % 1_000_000);
         Ok(channel)
     }

@@ -35,24 +35,26 @@ pub async fn authenticate(store: &Store, token: &str) -> Result<DeviceAuth, ApiE
     store.authenticate(&hash).await
 }
 
-/// A fresh bearer token for a device in `cell`, `<cell>.<256-bit secret>`, and
-/// the hash stored in place of it. The secret is high-entropy, so a plain
-/// SHA-256 is enough to make a DB leak useless.
 /// The fewest characters accepted in a static bearer token (`UBS_ADMIN_TOKEN`, `UBS_STORE_TOKEN`).
 pub const MIN_TOKEN_LEN: usize = 32;
 
-/// Whether the request carries `Authorization: Bearer <token>` for the token whose SHA-256 is `expected`. Digests are compared, so the
-/// comparison leaks nothing about the token through timing.
+/// Whether the request carries `Authorization: Bearer <token>` for the token whose SHA-256 is
+/// `expected`. Compares digests in constant time.
 pub fn bearer_matches(headers: &HeaderMap, expected: &[u8; 32]) -> bool {
-    headers
+    let Some(got) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(|t| <[u8; 32]>::from(Sha256::digest(t.as_bytes())))
-        .as_ref()
-        == Some(expected)
+    else {
+        return false;
+    };
+    got.iter().zip(expected).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0
 }
 
+/// A fresh bearer token for a device in `cell`, `<cell>.<256-bit secret>`, and
+/// the hash stored in place of it. The secret is high-entropy, so a plain
+/// SHA-256 is enough to make a DB leak useless.
 pub fn new_device_token(cell: &str) -> (String, [u8; 32]) {
     let mut raw = [0u8; 32];
     getrandom::fill(&mut raw).expect("system random number generator");

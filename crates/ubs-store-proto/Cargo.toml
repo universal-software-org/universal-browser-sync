@@ -9,7 +9,7 @@ version.workspace = true
 workspace = true
 
 [features]
-client = ["dep:reqwest", "dep:tokio", "dep:futures-util"]
+client = ["dep:reqwest", "dep:rustls", "dep:tokio", "dep:futures-util"]
 
 [dependencies]
 ubs-proto.workspace = true
@@ -20,6 +20,7 @@ thiserror.workspace = true
 uuid.workspace = true
 futures-util = { workspace = true, optional = true }
 reqwest = { workspace = true, features = ["stream"], optional = true }
+rustls = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
