@@ -134,7 +134,7 @@ export class TabsCollection implements Collection {
     if (!tabs.some((t) => !t.incognito)) return [];
     const windows = snapshotWindows(tabs);
     const last = await this.deps.lastUpload.getValue();
-    const updated = (this.deps.now ?? Date.now)();
+    const updated = this.deps.now ? this.deps.now() : Date.now();
     const digest = await snapshotDigest(this.deps.deviceName, windows, updated);
     if (digest === last) return [];
     // If the answer is lost the server may hold a snapshot this device never heard of, not the one it

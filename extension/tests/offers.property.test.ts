@@ -50,7 +50,10 @@ async function write(
 
 const latest = (c: MemoryCollection) => {
   const state = new Map<string, unknown>();
-  for (const r of c.received) r.deleted ? state.delete(r.id) : state.set(r.id, r.data);
+  for (const r of c.received) {
+    if (r.deleted) state.delete(r.id);
+    else state.set(r.id, r.data);
+  }
   return Object.fromEntries(state);
 };
 

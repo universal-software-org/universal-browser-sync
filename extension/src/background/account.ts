@@ -357,7 +357,7 @@ export class AccountManager {
   /** Renames a device; renaming this one also updates the name it publishes. */
   async renameDevice(deviceId: string, name: string): Promise<void> {
     const trimmed = name.trim();
-    if (trimmed.length < 1 || [...trimmed].length > MAX_DEVICE_NAME)
+    if (trimmed.length < 1 || Array.from(trimmed).length > MAX_DEVICE_NAME)
       throw new Error(`Use 1 to ${MAX_DEVICE_NAME} characters`);
     const { account, key, client } = await this.requireUnlocked();
     const current = deviceId === account.deviceId;

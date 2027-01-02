@@ -156,6 +156,6 @@ export async function clearFileStore(): Promise<void> {
 export function isQuotaError(err: unknown): boolean {
   const name = err instanceof Error ? err.name : (err as { name?: unknown } | null)?.name;
   if (name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED') return true;
-  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
   return /failed to write blobs|ioerror|no space left/i.test(msg);
 }

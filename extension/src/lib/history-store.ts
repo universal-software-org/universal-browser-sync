@@ -168,7 +168,9 @@ export function createHistoryStore(dbName = DEFAULT_NAME, sealer: QueueSealer = 
       const tx = (await db()).transaction('historyDirty');
       const keys = await tx.store.getAllKeys();
       const values = await Promise.all(keys.filter((k) => !Number.isInteger(k)).map((seq) => tx.store.get(seq)));
-      const marks = await Promise.all(values.map((sealed) => sealed && tryOpen<DirtyHistoryEntry>(opener, sealed)));
+      const marks = await Promise.all(
+        values.map((sealed) => (sealed ? tryOpen<DirtyHistoryEntry>(opener, sealed) : Promise.resolve(undefined))),
+      );
       // In the order made, so the latest of a page's deletions counts. `dirty` drops the unreadable.
       return new Map(marks.flatMap((mark) => (mark ? [[mark.url, mark.removedAt ?? 0] as const] : [])));
     },

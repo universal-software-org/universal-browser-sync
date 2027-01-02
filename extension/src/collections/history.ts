@@ -110,7 +110,7 @@ export class HistoryCollection implements Collection {
   constructor(private readonly deps: HistoryDeps) {}
 
   private now(): number {
-    return (this.deps.now ?? Date.now)();
+    return this.deps.now ? this.deps.now() : Date.now();
   }
 
   private get windowMs(): number {
@@ -139,7 +139,9 @@ export class HistoryCollection implements Collection {
     for (let i = 0; i < pages.length; i += LOOKUPS_AT_ONCE) {
       const group = pages.slice(i, i + LOOKUPS_AT_ONCE);
       const held = await Promise.allSettled(
-        group.map((p) => (p.rec.deletedAt === undefined ? localVisits(this.deps.history, p.rec.url) : undefined)),
+        group.map((p) =>
+          p.rec.deletedAt === undefined ? localVisits(this.deps.history, p.rec.url) : Promise.resolve(undefined),
+        ),
       );
       for (const [j, page] of group.entries()) {
         const { id, rec, visits } = page;

@@ -8,7 +8,7 @@ import type { AccountManager } from '@/background/account';
 import { Controller } from '@/background/controller';
 import { PushChannel } from '@/background/push';
 import type { Syncer } from '@/background/sync';
-import { encodeJson, toBase64 } from '@/lib/bytes';
+import { encodeJson } from '@/lib/bytes';
 import { openDevices } from '@/lib/device-meta';
 import { idbHistoryStore } from '@/lib/history-store';
 import { type LastSync, accountItem, devicesItem, receiveFilesItem } from '@/lib/page-state';
@@ -52,10 +52,6 @@ async function quiet(requests: () => string[], ms = 400): Promise<string[]> {
     all.push(...more);
   }
 }
-
-/** Where `onReady(ws, state)` can be watched. */
-const PushHandlersOf = () =>
-  PushChannel.prototype as unknown as { onReady(ws: WebSocket, state?: StateResponse): void };
 
 function controller(): Controller {
   const c = new Controller('firefox');
@@ -229,7 +225,7 @@ describe('requests', () => {
 
     // A page visited here: one request for the tabs and the history.
     const url = 'https://visited.example/';
-    await (visited as unknown as (item: object) => void)({ id: '1', url, title: 'Visited', lastVisitTime: Date.now() });
+    (visited as unknown as (item: object) => void)({ id: '1', url, title: 'Visited', lastVisitTime: Date.now() });
     vi.mocked(fakeBrowser.tabs.query).mockResolvedValue([
       { windowId: 1, index: 0, url, pinned: false, incognito: false },
     ] as never);

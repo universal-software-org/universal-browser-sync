@@ -37,7 +37,7 @@ describe('probeServer version handshake', () => {
   /** Answers /healthz with ok and /v1/info with `info` (a status, or a JSON body). */
   const serverWith = (info: number | object) =>
     (async (input: RequestInfo | URL) => {
-      const url = String(input);
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
       if (url.endsWith('/healthz')) return { status: 200, ok: true, type: 'basic', text: async () => 'ok' } as Response;
       return typeof info === 'number'
         ? ({ status: info, ok: false, type: 'basic', text: async () => '' } as Response)

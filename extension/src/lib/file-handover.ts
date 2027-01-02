@@ -22,7 +22,7 @@ type HandoverReply = { ok: true } | { ok: false; error: string };
 
 function copyErrorMessage(err: unknown): string {
   const name = err instanceof Error ? err.name : (err as { name?: unknown } | null)?.name;
-  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
   if (isQuotaError(err) || name === 'AbortError' || /disk full|quota/i.test(msg)) {
     return 'Not enough storage space to queue this file';
   }

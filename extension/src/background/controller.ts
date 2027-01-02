@@ -24,7 +24,6 @@ import {
 import {
   collectionSettingsItem,
   historyImportedItem,
-  pendingFilesItem,
   saveAccountLimits,
   seenCommandsItem,
   sendQueueItem,

@@ -292,7 +292,7 @@ export class CommandProcessor {
     const result: ProcessResult = { opened: 0, files: 0, receipts: 0, rejected: 0 };
     const pending = await this.deps.api.commands();
     if (pending.length === 0) return result;
-    const now = (this.deps.now ?? Date.now)();
+    const now = this.deps.now ? this.deps.now() : Date.now();
     const seen = new Set(await this.deps.seen.getValue());
     const keys = this.deps.key.collection(COMMANDS_COLLECTION);
     try {

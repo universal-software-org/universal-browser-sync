@@ -78,8 +78,11 @@ export class Together implements RecordApi {
       }
     }
     // Alone, or nothing was written: each finds out for itself.
-    for (const { upload, resolve, reject } of waiting) {
-      await this.api.uploadRecords(upload.collection, upload.records, upload.since).then(resolve, reject);
+    for (const w of waiting) {
+      await this.api.uploadRecords(w.upload.collection, w.upload.records, w.upload.since).then(
+        (r) => w.resolve(r),
+        (err) => w.reject(err),
+      );
     }
   }
 }

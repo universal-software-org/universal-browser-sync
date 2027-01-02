@@ -61,7 +61,7 @@ export function openUbsDb(name = DEFAULT_NAME): Promise<IDBPDatabase<UbsDb>> {
   db = openDB<UbsDb>(name, 7, {
     upgrade(database, oldVersion) {
       if (oldVersion < OLDEST_KEPT) {
-        for (const store of [...database.objectStoreNames]) database.deleteObjectStore(store);
+        for (const store of Array.from(database.objectStoreNames)) database.deleteObjectStore(store);
       }
       for (const store of STORES) {
         if (!database.objectStoreNames.contains(store)) database.createObjectStore(store);

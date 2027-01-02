@@ -457,7 +457,7 @@ export class Syncer {
     key: AccountKey;
     settings: CollectionSettings;
     limits: AccountLimits;
-    wanted(name: string): boolean;
+    wanted: (name: string) => boolean;
     /** Keys the collections hold, freed once the sync ends. */
     freeLater: Array<{ free(): void }>;
   }): Promise<Collection[]> {

@@ -1,6 +1,7 @@
 // Making a file name chosen by another device safe to save under.
 
 /** Characters Windows, macOS or the browsers' download APIs refuse in a file name. */
+// oxlint-disable-next-line no-control-regex
 const UNSAFE_CHARS = /[\u0000-\u001f\u007f<>:"/\\|?*~]/g;
 const RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
 const MAX_NAME = 120;

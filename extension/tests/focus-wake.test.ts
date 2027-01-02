@@ -20,21 +20,21 @@ describe('a browser window coming to the front', () => {
   beforeEach(() => fakeBrowser.reset());
   afterEach(() => vi.restoreAllMocks());
 
-  it('replaces a push connection that is not up (a frozen browser wakes)', () => {
+  it('replaces a push connection that is not up (a frozen browser wakes)', async () => {
     const reconnectNow = controllerWithPush(false);
-    fakeBrowser.windows.onFocusChanged.trigger(1);
+    await fakeBrowser.windows.onFocusChanged.trigger(1);
     expect(reconnectNow).toHaveBeenCalledOnce();
   });
 
-  it('leaves a working push connection alone', () => {
+  it('leaves a working push connection alone', async () => {
     const reconnectNow = controllerWithPush(true);
-    fakeBrowser.windows.onFocusChanged.trigger(1);
+    await fakeBrowser.windows.onFocusChanged.trigger(1);
     expect(reconnectNow).not.toHaveBeenCalled();
   });
 
-  it('ignores focus leaving every window', () => {
+  it('ignores focus leaving every window', async () => {
     const reconnectNow = controllerWithPush(false);
-    fakeBrowser.windows.onFocusChanged.trigger(fakeBrowser.windows.WINDOW_ID_NONE);
+    await fakeBrowser.windows.onFocusChanged.trigger(fakeBrowser.windows.WINDOW_ID_NONE);
     expect(reconnectNow).not.toHaveBeenCalled();
   });
 });

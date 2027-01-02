@@ -124,15 +124,6 @@ const assertReached = (...names: string[]) => {
 
 const okUrl = (u: unknown, max: number) => typeof u === 'string' && /^https?:\/\//i.test(u) && u.length <= max;
 
-function noThrow(parse: (data: unknown) => unknown, inputs: fc.Arbitrary<unknown>) {
-  fc.assert(
-    fc.property(inputs, (data) => {
-      parse(data);
-    }),
-    params,
-  );
-}
-
 describe('parsers of server data', () => {
   const HISTORY_KEYS = ['url', 'title', 'visits', 'deletedAt'];
 
@@ -309,6 +300,7 @@ describe('parsers of server data', () => {
         const clean = sanitizeFilename(name);
         expect(clean.length).toBeGreaterThan(0);
         expect(clean.length).toBeLessThanOrEqual(120);
+        // oxlint-disable-next-line no-control-regex
         expect(clean).not.toMatch(/[\u0000-\u001f\u007f<>:"/\\|?*~]/);
         expect(clean).not.toMatch(/^\.|[.\s]$|^\s/);
         expect(clean).not.toMatch(/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i);

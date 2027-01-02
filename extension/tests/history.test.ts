@@ -8,8 +8,8 @@ import { encodeJson } from '@/lib/bytes';
 import { cursorsItem } from '@/lib/storage';
 import { openUbsDb } from '@/lib/db';
 import { createHistoryStore } from '@/lib/history-store';
-import { HistoryQueueKey, type QueueKeyPair, type QueueOpener } from '@/lib/history-queue-key';
-import { type RecordApi, SyncEngine } from '@/sync/engine';
+import { HistoryQueueKey } from '@/lib/history-queue-key';
+import { SyncEngine } from '@/sync/engine';
 
 import { queueKeyFor, browserDevice, type ProfileOptions } from './history-profile';
 import { type TestDevice, addDevice, memoryCursors, memoryItem, restorableServer, signupDevice } from './helpers';

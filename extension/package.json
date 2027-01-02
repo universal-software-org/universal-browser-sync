@@ -23,7 +23,7 @@
     "dev:server": "cargo run --release -p ubs-server --example dev_server",
     "format": "biome format --write .",
     "format:check": "biome format .",
-    "lint": "oxlint --type-aware"
+    "lint": "oxlint --type-aware --deny-warnings"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.4",

@@ -96,7 +96,7 @@ export class BookmarksCollection implements Collection {
   constructor(private readonly deps: BookmarksDeps) {}
 
   private newGuid(): string {
-    return (this.deps.newGuid ?? randomGuid)();
+    return this.deps.newGuid ? this.deps.newGuid() : randomGuid();
   }
 
   async applyIncoming(records: Incoming[]): Promise<void> {
@@ -238,7 +238,7 @@ export class BookmarksCollection implements Collection {
     // lets first-sync matching adopt the node into the remote record it duplicates, instead of
     // creating a second copy beside it.
     const provisional = await store.provisional();
-    for (const [guid, id] of [...tree.map]) {
+    for (const [guid, id] of Array.from(tree.map)) {
       if (!provisional.has(guid) || mirror.has(guid) || staged.has(guid)) continue;
       await store.deleteMap(guid);
       tree.map.delete(guid);
