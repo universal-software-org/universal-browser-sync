@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  COMMANDS_COLLECTION,
+  COMMAND_SCHEMA,
   CommandProcessor,
   MAX_FILE_BYTES,
   type OpenTabCommand,
@@ -13,6 +15,8 @@ import {
   parseReceipt,
   sendTab,
 } from '@/sync/commands';
+
+import commandVectors from '../../docs/command-vectors.json';
 
 import { ApiError } from '@/api/client';
 import type { QueuedCommand } from '@/lib/storage';
@@ -301,5 +305,42 @@ describe('send tab queue', () => {
     await queue.add('d', new Uint8Array([1]));
     const unauth = { sendCommand: async () => Promise.reject(new ApiError(401, 'unauthorized', 'no')) };
     expect(await queue.flush(unauth)).toMatchObject({ sent: 0, remaining: 1 });
+  });
+});
+
+// `docs/command-vectors.json` is run by ubs_client::DeviceCommand too, checking wire parity.
+describe('shared command vectors', () => {
+  it('agrees with Rust on constants, every variant and round-trip JSON', () => {
+    expect(COMMANDS_COLLECTION).toBe(commandVectors.collection);
+    expect(COMMAND_SCHEMA).toBe(commandVectors.schema);
+
+    const seen = new Set<string>();
+    for (const raw of commandVectors.commands) {
+      const parsed =
+        raw.kind === 'openTab'
+          ? parseOpenTab(raw, commandVectors.now)
+          : raw.kind === 'file'
+            ? parseFile(raw, commandVectors.now)
+            : raw.kind === 'receipt'
+              ? parseReceipt(raw, commandVectors.now)
+              : null;
+      expect(parsed, raw.kind).not.toBeNull();
+      expect(JSON.parse(JSON.stringify(parsed)), raw.kind).toEqual(raw);
+      seen.add(raw.kind);
+    }
+    expect(seen).toEqual(new Set(['openTab', 'file', 'receipt']));
+
+    for (const status of commandVectors.receipt_statuses) {
+      const raw = {
+        kind: 'receipt',
+        id: 'r-status',
+        ref: 'cmd-tab-1',
+        status,
+        senderDeviceId: 'dev-receiver-1',
+        senderName: 'Phone',
+        sent: commandVectors.now,
+      };
+      expect(parseReceipt(raw, commandVectors.now), status).toEqual(raw);
+    }
   });
 });

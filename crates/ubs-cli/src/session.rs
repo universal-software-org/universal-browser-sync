@@ -675,3 +675,59 @@ where
         again = true;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The command payloads the extension validates too (`docs/command-vectors.json`).
+    #[derive(serde::Deserialize)]
+    struct CommandVectors {
+        collection: String,
+        schema: u16,
+        receipt_statuses: Vec<String>,
+        commands: Vec<serde_json::Value>,
+    }
+
+    #[test]
+    fn commands_agree_with_shared_vectors() {
+        let vectors: CommandVectors =
+            serde_json::from_str(include_str!("../../../docs/command-vectors.json")).unwrap();
+        assert_eq!(vectors.collection, COMMANDS_COLLECTION);
+        assert_eq!(vectors.schema, COMMAND_SCHEMA);
+
+        let (mut open_tab, mut file, mut receipt) = (false, false, false);
+        for expected in &vectors.commands {
+            let cmd: DeviceCommand = serde_json::from_value(expected.clone()).unwrap();
+            match &cmd {
+                DeviceCommand::OpenTab(_) => open_tab = true,
+                DeviceCommand::File(_) => file = true,
+                DeviceCommand::Receipt(r) => {
+                    assert!(
+                        vectors.receipt_statuses.contains(&r.status),
+                        "unknown receipt status {}",
+                        r.status
+                    );
+                    receipt = true;
+                }
+            }
+            let round_tripped = serde_json::to_value(&cmd).unwrap();
+            assert_eq!(&round_tripped, expected);
+        }
+        assert!(open_tab && file && receipt, "fixture must cover every DeviceCommand variant");
+
+        for status in &vectors.receipt_statuses {
+            let raw = serde_json::json!({
+                "kind": "receipt",
+                "id": "r-status",
+                "ref": "cmd-tab-1",
+                "status": status,
+                "senderDeviceId": "dev-receiver-1",
+                "senderName": "Phone",
+                "sent": 1_700_000_000_000_i64,
+            });
+            let cmd: DeviceCommand = serde_json::from_value(raw.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&cmd).unwrap(), raw);
+        }
+    }
+}

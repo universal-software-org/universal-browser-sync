@@ -1,0 +1,39 @@
+{
+  "_": "Cases for encrypted DeviceCommand JSON payloads. Both implementations run them: crates/ubs-cli/src/session.rs and extension/src/sync/commands.ts.",
+  "collection": "commands",
+  "schema": 1,
+  "now": 1700000000000,
+  "receipt_statuses": ["opened", "received", "saved", "refused", "failed"],
+  "commands": [
+    {
+      "kind": "openTab",
+      "id": "cmd-tab-1",
+      "url": "https://example.com/article?a=1&b=2",
+      "title": "Example Article",
+      "senderDeviceId": "dev-sender-1",
+      "senderName": "Laptop",
+      "sent": 1700000000000
+    },
+    {
+      "kind": "file",
+      "id": "cmd-file-1",
+      "blobId": "blob-1",
+      "name": "report.pdf",
+      "size": 123456,
+      "mime": "application/pdf",
+      "key": "a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=",
+      "senderDeviceId": "dev-sender-1",
+      "senderName": "Laptop",
+      "sent": 1700000000000
+    },
+    {
+      "kind": "receipt",
+      "id": "cmd-receipt-1",
+      "ref": "cmd-tab-1",
+      "status": "opened",
+      "senderDeviceId": "dev-receiver-1",
+      "senderName": "Phone",
+      "sent": 1700000000000
+    }
+  ]
+}
